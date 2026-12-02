@@ -25,6 +25,11 @@ wasm. Read this before changing anything.
   re-entrant `&mut` use; every scan and build→broadcast must go through the
   queue. The message-driven service worker has MORE concurrency than the web
   wallet page had, not less.
+- **A close of the wallet's own channel is signed by every device signer**: each one, built in the
+  service worker (`src/ln.js`) or in the offscreen document (`offscreen.js`, which asks the worker
+  for them), is told the scripts of the wallet's own receive addresses (`engine.ownCloseScripts`,
+  through `vendor/seqln.js` `setOwnCloseScripts`), so a close another device of the wallet started
+  does not stop the node.
 - **Own-tx ring**: after every `applyUpdate`, recent own broadcasts the scan
   did not return are re-applied (a stale backend Update otherwise reverts them
   and later builds re-select spent inputs). Never one the wollet already holds:
@@ -86,7 +91,8 @@ wasm. Read this before changing anything.
   for at most six catch-ups or a day (`catchUpWait`, `catchUpSyncIn`, `src/leaf-schedule.js`,
   which the web wallet's `leaves.js` mirrors); a refusal only ever brings the next tick forward. The payment name's link with the name service
   (`vendor/lnaddr.js` `mountLnAddress`) lives in `offscreen-ark.js` beside the ark that makes
-  its invoices; it leaves the name's stock of signed receive codes with the service and tops it
+  its invoices, each committed to the LNURL-pay metadata the payer was served (`invoiceCommitted`
+  over `metadataHash`); it leaves the name's stock of signed receive codes with the service and tops it
   up (`vendor/name-stock.js`), each code made by the service worker at the index the stock picks
   (`default.nameCode`, from `default.nameIndices`). Every wallet in default mode holds a name made with nothing asked
   (`nameEnsure`, from the popup and the once-a-minute alarm: the name its key holds, else its

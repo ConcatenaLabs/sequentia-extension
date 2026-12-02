@@ -47,7 +47,7 @@ import { decodeBolt11 } from './vendor/bolt11.js';
 import { HDKey, mnemonicToSeedSync, btc } from './vendor/btc.js';
 import { BTC_ARK, T4_API, BTC_FEERATE } from './src/config.js';
 import { toWire, fromWire } from './src/wire.js';
-import { mountLnAddress, nameKey } from './vendor/lnaddr.js';
+import { mountLnAddress, nameKey, metadataHash } from './vendor/lnaddr.js';
 import { LSP, LNADDR_DOMAIN } from './src/config.js';
 
 const BTC_DUST = 294n;
@@ -103,8 +103,10 @@ function startName(fp) {
   A.name = mountLnAddress({
     base: LSP.url, domain: LNADDR_DOMAIN,
     key: () => { if (!A.phrase) return null; if (!A.nameKey) A.nameKey = nameKey(A.phrase); return A.nameKey; },
-    invoice: async (msat) => {
-      const inv = await A.ark.invoice(String(BigInt(msat) / 1000n), 'Payment to ' + A.name.address());
+    // The invoice commits to the LNURL-pay metadata the payer was served (LUD-06: its `h` is the
+    // sha256 of exactly that string), so a payer that checks it pays the name.
+    invoice: async (msat, metadata) => {
+      const inv = await A.ark.invoiceCommitted(String(BigInt(msat) / 1000n), metadataHash(metadata));
       followNameInvoice(inv);
       return inv.invoice;
     },

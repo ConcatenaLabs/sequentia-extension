@@ -784,12 +784,15 @@ const uiMethods = {
     return { ok: true };
   },
   'approval.decide': async ({ id, approve, shown }) => await router.decideApproval(id, !!approve, shown ?? null),
+  // The scripts a close of this wallet's own channel may pay, for the offscreen document's signers.
+  'ownCloseScripts': async () => ((await engine.ensureOpen()) ? engine.ownCloseScripts() : []),
 };
 
 // ---- message dispatch ----
 // The popup's reads, which a person opening it does not count as asking for anything.
 const PASSIVE_UI = new Set(['default.nameCode', 'default.nameIndices', 'default.name', 'default.nameEnsure', 'default.receiveChoices', 'default.assetInvoiceState', 'state', 'overview', 'stakingOverview', 'rewardsOverview', 'stakes', 'history', 'feeAssets', 'getMode',
-  'default.joined', 'default.leafInfo', 'default.assetMeta', 'default.btcAtAddress', 'leaves.state', 'leaves.channels', 'leaves.home', 'getSettings', 'sites', 'sync']);
+  'default.joined', 'default.leafInfo', 'default.assetMeta', 'default.btcAtAddress', 'leaves.state', 'leaves.channels', 'leaves.home', 'getSettings', 'sites', 'sync',
+  'ownCloseScripts']);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The leaf wallet's events, from its host in the offscreen document: relayed to
   // connected sites (an open wallet page hears the same message itself).
