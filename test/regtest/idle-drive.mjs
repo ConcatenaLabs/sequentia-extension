@@ -7,10 +7,10 @@
 //     Delegate opens the join's review, the join is mined, the node lends the
 //     stake to that pool, and the question is not asked again.
 //  C  Take back when it unlocks: nothing is signed; once the chain's clock passes
-//     the lock, the popup shows the unbond's review when it is opened (once per
-//     opening: cancelled, it does not come back until the next), and once the
-//     unbonding depth has passed, the claim's review; each confirmed, the coins
-//     are back.
+//     the lock, the popup shows a notice when it is opened (nothing built), whose
+//     button opens the take-back's review (once per opening: cancelled, it does
+//     not come back until the next), and once the unbonding depth has passed, the
+//     return's notice and review; each confirmed, the coins are back.
 //  D  Not now: not asked again; the pool card says the stake earns nothing and
 //     names the coin an earlier join left at the staking key, and Delegate
 //     finishes that join with one transaction, paying nothing more.
@@ -230,7 +230,7 @@ const P = randomKey(), Q = randomKey(), R = randomKey(), S = randomKey(), M = ra
 const pool = (signer, weight, made, inForce = true) => ({ signer, weight: String(weight), declared: true, eligible: true, blocks_produced: made,
   delegators: 1, ...(made ? { reliability: 0.97 } : {}),
   payout: inForce ? 'pays one delegator per block (lottery), operator commission 2.00%' : 'no policy committed: this pool keeps everything the blocks it produces earn',
-  ...(inForce ? { policy_in_force: { activation: 1, mode: 'lottery', commission_bp: 200 } } : {}) });
+  ...(inForce ? { policy_in_force: { activation: 1, mode: 'lottery', commission_bp: 200 } } : {}), policy_pending: [] });
 // The board: two producing pools under a third of all stake with a policy in force,
 // one holding more than a third, one that has produced nothing, and the smallest of
 // all, producing, whose policy is only announced.
@@ -336,6 +336,13 @@ async function notAskedAgain(page, what) {
   check(`${what}: not asked again`, !(await page.eval("!!document.querySelector('#idleStakeQ')")));
 }
 const mempool = () => seq.call('getrawmempool');
+// A due step: a notice first, with nothing built or sent; its button opens the step's review.
+async function dueNotice(page, what, title) {
+  await page.waitFor("!!document.querySelector('#stakeStepNotice')", 120000);
+  const text = await page.text('#stakeStepNotice');
+  check(`${what}: a notice, nothing built or sent`, text.includes(title) && !(await page.eval("!!document.querySelector('#btnStakeConfirm')")) && (await mempool()).length === 0, text.slice(0, 200));
+  return text;
+}
 function wordsPlain(text, what) {
   check(`${what}: the question's words are plain (none a default screen may not show)`, forbiddenIn(text).length === 0, forbiddenIn(text));
 }
@@ -476,7 +483,7 @@ async function main() {
     await importWallet(page, w);
     await questionShown(page);
     const t = await questionText(page);
-    check('B: no pool is producing, and Delegate is disabled', t.includes(W.noPools) && await page.eval("document.querySelector('#idleDelegate').disabled"));
+    check('B: no pool is making blocks, said so, and Join is disabled', t.includes(W.noPoolProducing) && await page.eval("document.querySelector('#idleDelegate').disabled"));
     check('B: the lock has passed: Take back, now', (await page.text('#idleWithdraw')) === W.takeBackButton && t.includes(W.takeBackNow));
     wordsPlain(t, 'B');
     await shot(page, 'B1-question');
@@ -489,9 +496,12 @@ async function main() {
     await mined(mp, 'B: the unbond');
     await until('B\'s stake claimable', async () => { await produce(); const s = await stakeOf(w); return s && s.state === 'claimable'; }, 300000, 0);
     await reopen(page);   // the popup opened again
+    await dueNotice(page, 'B: opened again, the return', W.returnDueTitle);
+    await shot(page, 'B3-return-notice');
+    await page.click('#stepNoticeGo');
     await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
-    check('B: opened again, the popup shows the claim\'s review; nothing is sent before it is confirmed', (await mempool()).length === 0);
-    await shot(page, 'B3-claim-review');
+    check('B: the return\'s review; nothing is sent before it is confirmed', (await mempool()).length === 0);
+    await shot(page, 'B3b-return-review');
     await page.click('#btnStakeConfirm');
     const claim = await until('B\'s claim in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
     await mined(claim, 'B: the claim, confirmed in its review');
@@ -510,8 +520,11 @@ async function main() {
     const start = await seqBalance(w);
     const page = await launch('C');
     await unlock(page);
+    await dueNotice(page, 'C: opened, the lock has passed', W.dueTitle);
+    await shot(page, 'C3-take-back-notice');
+    await page.click('#stepNoticeGo');
     await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
-    check('C: opened, the popup shows the unbond\'s review; nothing is signed by itself', (await mempool()).length === 0);
+    check('C: the take-back\'s review; nothing is sent before it is confirmed', (await mempool()).length === 0);
     await page.eval("[...document.querySelectorAll('.modal button')].find((b) => b.textContent === 'Cancel').click()");
     await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
     await page.waitFor("!!document.querySelector('#stakeList [data-unbond]')", 60000);
@@ -519,19 +532,23 @@ async function main() {
     check('C: cancelled, it is not shown again while the popup stays open', !(await page.eval("!!document.querySelector('.modal')")) && (await mempool()).length === 0);
     check('C: the stake line offers Take back now and Keep staked',
       (await page.text('#stakeList [data-unbond]')) === W.takeBackNowButton && await page.eval("!!document.querySelector('#stakeList [data-keep]')"));
-    await shot(page, 'C3-line-withdraw-now');
+    await shot(page, 'C3b-line-take-back-now');
     await reopen(page);
+    await dueNotice(page, 'C: opened again', W.dueTitle);
+    await page.click('#stepNoticeGo');
     await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
-    await shot(page, 'C4-unbond-review');
+    await shot(page, 'C4-take-back-review');
     await page.click('#btnStakeConfirm');
     const unbond = await until('C\'s unbond in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
     await mined(unbond, 'C: the unbond, confirmed in its review');
     check('C: the question was not asked again', !(await page.eval("!!document.querySelector('#idleStakeQ')")));
     await until('C\'s stake claimable', async () => { await produce(); const s = await stakeOf(w); return s && s.state === 'claimable'; }, 300000, 0);
     await reopen(page);
+    await dueNotice(page, 'C: opened again, the return', W.returnDueTitle);
+    await page.click('#stepNoticeGo');
     await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
-    check('C: opened again, the claim\'s review', (await mempool()).length === 0);
-    await shot(page, 'C5-claim-review');
+    check('C: the return\'s review', (await mempool()).length === 0);
+    await shot(page, 'C5-return-review');
     await page.click('#btnStakeConfirm');
     const claim = await until('C\'s claim in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
     await mined(claim, 'C: the claim, confirmed in its review');
@@ -555,8 +572,8 @@ async function main() {
     check('E: nothing is offered or signed once the lock passes', !(await page.eval("!!document.querySelector('.modal')")) && (await mempool()).length === 0);
     await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
     await page.waitFor("(document.querySelector('#stakeList')||{}).innerText && document.querySelector('#stakeList').innerText.includes('its lock has passed')", 120000);
-    { const lines = await page.text('#stakeList');
-      check('E: the choice to take it back is dropped', !lines.includes(W.reminderSet) && !lines.includes(W.reminderDue)); }
+    { const gone = await page.waitFor(`(() => { const t = (document.querySelector('#stakeList')||{}).innerText || ''; return t.includes('its lock has passed') && !t.includes(${JSON.stringify(W.reminderSet)}) && !t.includes(${JSON.stringify(W.reminderDue)}); })()`, 60000).catch(() => false);
+      check('E: the choice to take it back is dropped', !!gone, gone ? undefined : await page.text('#stakeList')); }
     check('E: still delegated, and the stake still counts', (await delegationOf(w.key)) === P && (await stakeOf(w)).state === 'unbondable');
     await shot(page, 'E2-still-staked');
     await close();

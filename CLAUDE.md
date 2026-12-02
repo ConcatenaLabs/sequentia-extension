@@ -398,12 +398,13 @@ token (already public in sequentia-web-wallet) — not a secret.
   follows a moved membership and needs no hint), and what this wallet paid to its
   staking key counts in the balance whether or not a membership is live. Every
   staking transaction pays tSEQ's rate on the node (`A.policyFeeRate`, read again
-  before each review) and a leave may fall to the node's minimum
-  (`A.policyFloorRate`). A scan is
+  before each review), and the shared module prices the node's minimum and dust
+  from tSEQ's rate (`policyRate`) when a leave runs short. A scan is
   begun before a join's payment is built, the question to ask (`idleQuestion`,
   on a complete reading), the answer kept once carried out (`answerIdle`), and
   the steps due for a stake set to be taken back (`withdrawDue`), which the popup
-  shows as their reviews at most once per opening (`offerWithdrawStep`). Nothing
+  shows as a notice at most once per opening, which builds nothing; its button opens
+  the step's review (`offerWithdrawStep`, `showStepNotice`). Nothing
   about a stake is signed without its review; the `stakeUpkeep` alarm only
   finishes a join in flight. A move or leave is not built within three blocks of
   the height where record signatures change. `test/regtest/idle-drive.mjs`

@@ -331,7 +331,8 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   cancelled or failed one asks again. "Not now" is an answer too. The wallet
   signs no step of taking a stake back by itself: once the lock of a stake set
   to be taken back has passed, and again once it can return to the wallet, the
-  popup shows that step's review when it is opened, at most once per opening.
+  popup shows a notice when it is opened, at most once per opening, and only its
+  button builds that step and opens its review.
   Its line offers "Take back now" and "Keep staked", and the reminder is
   dropped once the stake is in a pool again.
 

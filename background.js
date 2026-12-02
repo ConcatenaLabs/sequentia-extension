@@ -512,9 +512,10 @@ const uiMethods = {
     // Read completely: a lookup that does not answer is said, never taken for "not in a pool".
     let delegation = null, delegationUnread = false;
     try { delegation = await staking.findDelegation(board, { strict: true }); } catch { delegationUnread = true; }
-    // What this wallet paid to its staking key and no membership spent.
-    let waiting = 0n;
-    try { waiting = await staking.waitingAtoms(); } catch {}
+    // What this wallet paid to its staking key and no membership spent, and
+    // whether the next join can be finished from it.
+    let waiting = 0n, waitingJoinable = false;
+    try { ({ atoms: waiting, joinable: waitingJoinable } = await staking.keptCoins()); } catch {}
     return {
       supported: true,
       board,
@@ -525,6 +526,7 @@ const uiMethods = {
       stakerKey: engine.getSigner().stakerPublicKey(),
       joined,
       waiting: waiting.toString(),
+      waitingJoinable,
     };
   },
   // --- staking rewards, and converting them --------------------------------

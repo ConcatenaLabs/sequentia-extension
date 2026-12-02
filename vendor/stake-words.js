@@ -92,7 +92,7 @@ export const STAKE_WORDS = Object.freeze({
   // A join's review.
   joinTitle: (pool) => `Join ${pool}?`,
   joinBody: 'Your stake makes blocks through this pool. Your tSEQ does not move, and the pool can never spend it. '
-    + 'You can leave at any time, at once, without asking anyone.',
+    + 'Leaving returns what the membership holds, less a network fee.',
   joinKeeps: (amount) => `${amount} is kept with the pool while you are in it, and comes back when you leave`,
   joinUses: (amount) => `${amount} set aside by an earlier join is used, so nothing more is paid`,
 
@@ -123,11 +123,17 @@ export const STAKE_WORDS = Object.freeze({
   joining: 'Joining: waiting for the network to confirm it. Until it does, your stake counts for you alone.',
   poolCard: 'A pool makes blocks with your stake, so a stake too small to make blocks often, or a wallet you would rather '
     + 'keep closed, still earns. Your tSEQ never moves and the pool can never spend it: it may only make blocks with your '
-    + 'stake. You can leave the pool at any moment, without asking anyone.',
+    + 'stake. Leaving the pool returns what the membership holds, less a network fee, and needs no one\u2019s permission.',
   // The pool list, in the forms the reviews and the question use.
   share: (pct) => `${pct} of all stake`,
   members: (n) => (Number(n) === 1 ? '1 member' : `${n} members`),
   poolLine: (amount, share, members, verdict) => `${amount} · ${share} · ${members} · ${verdict}`,
+
+  // The pool card's warnings.
+  notOnBoard: 'This pool is not on the pool list right now, so what it has committed to pay cannot be shown.',
+  policyChange: (payout, date, blocks) => `This pool has announced a change to what it pays, from about ${date} (in ${blocks} blocks): `
+    + `${payout} If you do not accept it, leave the pool before then.`,
+  lowReliability: 'This pool has made far fewer blocks than its stake is owed. While that lasts, your stake earns you little through it.',
 
   // What a join that met another page's or device's join says.
   otherDevice: 'This wallet joined a pool from another page or device a moment ago. What this page set aside for it '

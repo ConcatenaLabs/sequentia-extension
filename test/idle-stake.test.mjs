@@ -26,7 +26,7 @@ test('the words are the web wallet\'s, unchanged, and plain', () => {
   assert.match(popup, /import \{ IDLE_WORDS \} from '\.\.\/vendor\/idle-stake\.js';/);
   assert.match(popup, /import \{ STAKE_WORDS, poolName, poolPayout, formatDate \} from '\.\.\/vendor\/stake-words\.js';/);
   assert.doesNotMatch(popup, /toLocaleDateString/, 'every staking date reads "1 Jan 2027" (formatDate)');
-  for (const k of ['title', 'why', 'ask', 'joinHead', 'joinNote', 'noPools', 'poolLine', 'joinButton', 'takeBackHead',
+  for (const k of ['title', 'why', 'whyMany', 'ask', 'joinHead', 'joinNote', 'noPoolFits', 'noPoolProducing', 'poolLine', 'joinButton', 'takeBackHead',
     'takeBackNow', 'takeBackLater', 'takeBackWhich', 'takeBackButton', 'takeBackLaterButton', 'notNow', 'set', 'checking', 'alreadyInPool', 'readFailed']) {
     assert.match(question, new RegExp(`W\\.${k}\\b`), k);
   }
@@ -77,8 +77,8 @@ test('asking signs nothing; an answer is kept only once it is carried out', () =
   assert.deepEqual((question.match(/answer(?:For\([^,]+,)?\(?\s*'[a-z-]+'/g) || []).map((x) => x.replace(/^answerFor\([^,]+,\s*/, 'answerFor ').replace(/^answer\('/, "answer '")).sort(),
     ["answer 'in-pool'", "answer 'join'", "answer 'later'", "answerFor 'take-back-later'"]);
   const q = fn(staking, 'export async function idleQuestion(');
-  assert.match(q, /if \(!r\.complete\) return null;/, 'every stake read');
-  assert.match(q, /try \{ \(\{ board, delegation \} = await strictDelegation\(ctx\)\); \} catch \{ return null; \}/, 'a failed read asks nothing');
+  assert.match(q, /if \(!r\.complete\) \{ console\.warn\([^\n]*\); return null; \}/, 'every stake read');
+  assert.match(q, /try \{ \(\{ board, delegation \} = await strictDelegation\(ctx\)\); \}\n  catch \(e\) \{ console\.warn\([^\n]*\); return null; \}/, 'a failed read asks nothing');
   assert.match(q, /idleStake\.toAsk\(/, 'only stakes not answered before');
   assert.match(q, /idleStake\.poolsToOffer\(board\)/, 'the board\'s own answer: policy in force, a third of all stake at most');
 });
@@ -86,7 +86,12 @@ test('asking signs nothing; an answer is kept only once it is carried out', () =
 test('a stake set to be taken back is never signed by itself: each step is a review, once per opening', () => {
   const o = fn(popup, 'async function offerWithdrawStep(');
   assert.match(o, /rpc\('stakeWithdrawDue'\)/);
-  assert.match(o, /remindedThisOpening\.add\(next\.txid \+ ':' \+ next\.step\);[\s\S]*stakeReview\(/);
+  assert.match(o, /remindedThisOpening\.add\(next\.txid \+ ':' \+ next\.step\);\n  showStepNotice\(next\);/);
+  // The notice builds and signs nothing: only its button opens the step's review.
+  const n = fn(popup, 'function showStepNotice(');
+  assert.match(n, /go\.onclick = async \(\) => \{[\s\S]*stakeReview\(unbond \? 'unbond' : 'claim', \{ txid: d\.txid \}\)/);
+  assert.equal((n.match(/rpc\('/g) || []).length, 1, 'its one call is Keep staked');
+  for (const k of ['dueTitle', 'dueBody', 'returnDueTitle', 'returnDueBody', 'takeBackNowButton', 'keepStaked', 'notNow']) assert.match(n, new RegExp(`W\\.${k}\\b`), k);
   const w = fn(staking, 'export async function withdrawDue(');
   assert.match(w, /idleStake\.withdrawDue\(/);
   assert.match(w, /if \(drop\.length\) setStakeFlag\(drop, false\);/, 'dropped silently once in a pool again');
@@ -96,8 +101,9 @@ test('a stake set to be taken back is never signed by itself: each step is a rev
   assert.match(fn(popup, 'async function renderStakes('), /rpc\('stakeSetFlag', \{ txids: \[s\.txid\], withdraw: false \}\)/, 'Keep staked');
 });
 
-test('the join in flight is kept per staking key', () => {
-  assert.match(fn(staking, 'export function keyedStore('), /key === stakeRecords\.PENDING_JOIN_KEY \? `\$\{key\}\.\$\{pub\}` : key/);
+test('the join in flight and a retired join are kept per staking key', () => {
+  assert.match(staking, /const PER_KEY = new Set\(\[stakeRecords\.PENDING_JOIN_KEY, stakeRecords\.RETIRED_JOIN_KEY\]\);/);
+  assert.match(fn(staking, 'export function keyedStore('), /PER_KEY\.has\(key\) \? `\$\{key\}\.\$\{pub\}` : key/);
 });
 
 test('a confirm acts only on the review its card showed, for the wallet open now', () => {
@@ -125,12 +131,18 @@ test('a membership is found by the shared finder everywhere, and counted with th
   assert.match(sum, /\n    waiting = await waitingAtoms\(\);/, 'key coins counted whether or not a membership is live');
 });
 
-test('staking pays tSEQ\'s rate on the node, and a leave is given the network\'s minimum', () => {
+test('staking pays tSEQ\'s rate on the node, and the shared floor reads tSEQ\'s rate', () => {
   assert.doesNotMatch(staking, /FEE_RATE_SAT_KVB|feeRate: Number\(/, 'no fixed rate');
   assert.match(staking, /get feeRate\(\) \{ return stakingFeeRate\(\); \}/);
-  assert.match(staking, /get floorRate\(\) \{ return stakingFloorRate\(\); \}/);
+  assert.match(staking, /get policyRate\(\) \{ return stakingPolicyRate\(\); \}/, 'the node\'s minimum and dust at tSEQ\'s rate (shared floorFeeAtoms)');
   assert.match(fn(staking, 'async function signAuthorization('), /\.feeRate\(stakingFeeRate\(\)\)/);
-  assert.match(read('src/assets.js'), /export function policyFloorRate\(\) \{\n  const pr = Number\(feeRateFor\(POLICY_HEX\)\);\n  return Math\.max\(1, Math\.ceil\(MIN_RELAY_FEERATE \* EXCHANGE_RATE_SCALE \/ pr\)\);/);
+  const fr = fn(staking, 'async function freshRates(');
+  assert.match(fr, /await A\.fetchFeeRates\(\);/, 'the rate is read from the node');
+  assert.doesNotMatch(fr.slice(fr.indexOf('{')), /freshRates\(/, 'and never by calling itself');
+  for (const f of ['export async function prepareJoinReview(', 'export async function prepareSpendReview(', 'export async function prepareUnbond(', 'export async function prepareClaim(']) {
+    assert.match(fn(staking, f), /await freshRates\(0\);/, f + ' reads the rate now');
+  }
+  assert.match(staking, /export function stakingPolicyRate\(\) \{ return Number\(A\.feeRateFor\(getPolicyHex\(\)\)\); \}/);
 });
 
 test('a join that was kept says so; a spent review is not offered again; review text wraps between words', () => {

@@ -69,12 +69,16 @@ export function policyInForce(p) {
 }
 
 // The pools to offer, from the board's answer (`/pools`: { network_weight,
-// pools: [...] }), by one rule for every wallet: declared, eligible, payout
-// policy in force, producing (the board rates it above 0); never a pool that
-// holds a third or more of all stake; those producing their share (0.9 or more)
-// first, then the others, the smallest first within each. At most `n`.
+// pools: [...] }), by one rule for every wallet: declared, eligible, producing
+// (the board rates it above 0); its payout policy in force pays its members on
+// the chain (`split` or `lottery`; a `direct` pool pays an address of its own
+// choosing), keeps less than all of it (commission under 100%), and no change to
+// it is announced (`policy_pending` empty); never a pool that holds a third or
+// more of all stake. Those producing their share (0.9 or more) come first, then
+// the others, the smallest first within each. At most `n`.
 export const RELIABLE = 0.9;
 export const MAX_SHARE = 1 / 3;
+const PAYS_MEMBERS = new Set(['split', 'lottery']);
 export function poolsToOffer(board, n = 3) {
   const pools = (board && Array.isArray(board.pools)) ? board.pools : [];
   const w = (p) => BigInt(Math.trunc(Number(p.weight) || 0));
@@ -82,10 +86,21 @@ export function poolsToOffer(board, n = 3) {
   const tier = (p) => (p.reliability >= RELIABLE ? 0 : 1);
   return pools
     .filter((p) => p.declared !== false && p.eligible !== false && policyInForce(p)
-      && typeof p.reliability === 'number' && p.reliability > 0
+      && PAYS_MEMBERS.has(p.policy_in_force.mode)
+      && Number(p.policy_in_force.commission_bp) < 10000
+      && Array.isArray(p.policy_pending) && p.policy_pending.length === 0
+      && producing(p)
       && total > 0n && w(p) * 3n < total)
     .sort((a, b) => (tier(a) - tier(b)) || (w(a) < w(b) ? -1 : w(a) > w(b) ? 1 : 0))
     .slice(0, n);
+}
+// Whether the board rates a pool as making blocks at all.
+export const producing = (p) => typeof p.reliability === 'number' && p.reliability > 0;
+// Why none is offered: some pool is making blocks but none passes the rule
+// ('none-fits'), or no pool is making blocks at all ('none-producing').
+export function whyNoPool(board) {
+  const pools = (board && Array.isArray(board.pools)) ? board.pools : [];
+  return pools.some(producing) ? 'none-fits' : 'none-producing';
 }
 
 // What taking back each asked stake does now: its review at once where the
@@ -136,12 +151,16 @@ export function poolVerdict(p) {
 export const IDLE_WORDS = Object.freeze({
   title: 'Your stake is not making blocks',
   why: (amount) => `Your ${amount} stake is in no pool, so it makes no blocks and earns nothing: this wallet cannot make blocks itself.`,
+  // With several stakes in no pool.
+  whyMany: (count, amount) => `Your ${count} stakes, ${amount} in all, are in no pool, so they make no blocks and earn nothing: this wallet cannot make blocks itself.`,
   ask: 'What would you like to do with it?',
   joinHead: 'Join a pool',
-  joinNote: 'The pool makes blocks with your stake. Your tSEQ does not move, the pool can never spend it, and you can '
-    + 'leave at any time. Pools producing their share come first, then the smallest; none holding a third of all stake is offered.',
+  joinNote: 'The pool makes blocks with your stake. Your tSEQ does not move, and the pool can never spend it; leaving returns '
+    + 'what the membership holds, less a network fee. Pools producing their share come first, then the smallest.',
   joinButton: 'Join',
-  noPools: 'No pool is producing right now, so there is none to join yet. You can join one later from the Stake tab.',
+  noPoolFits: 'No pool can be suggested right now. The pools making blocks are either too large already or have not committed '
+    + 'to paying their members. You can still choose one yourself on the Stake tab.',
+  noPoolProducing: 'No pool is making blocks right now, so there is none to join yet.',
   poolLine: (name, share, verdict) => `${name} · ${share} of all stake · ${verdict}`,
   takeBackHead: 'Take it back',
   takeBackNow: 'It stops counting as stake once this confirms, and is ready to return to your wallet about two weeks later.',
@@ -158,11 +177,18 @@ export const IDLE_WORDS = Object.freeze({
   readFailed: 'Could not check whether this wallet is in a pool. Nothing was done; try again in a moment.',
   statusIdle: 'Not in a pool: your stake makes no blocks and earns nothing, because this wallet cannot make blocks itself. Choose a pool below.',
   statusNone: 'Not in a pool.',
+  // A coin set aside that no Join can use right now (a membership is live, or it is too small): still yours, counted.
+  waitingCoinKept: (amount) => `${amount} set aside by an earlier join is yours and counted in your balance.`,
   waitingCoin: (amount) => `${amount} set aside by an earlier join is waiting. Choose a pool and press Join this pool to finish it; nothing more is paid.`,
   // A stake set to be taken back, on its line.
   reminderSet: 'you chose to take it back: when its lock has passed, you are asked to confirm',
   reminderDue: 'its lock has passed, and you chose to take it back',
   takeBackNowButton: 'Take back now',
+  // The notice a due reminder shows (it builds and signs nothing; its button does, then a review).
+  dueTitle: 'Your stake\u2019s lock has passed.',
+  dueBody: (amount) => `You chose to take back your ${amount} stake once it unlocked. Take it back now, or keep it staked.`,
+  returnDueTitle: 'Your stake can return to your wallet.',
+  returnDueBody: (amount) => `Your ${amount} stake has been taken back and can now return to your balance.`,
   keepStaked: 'Keep staked',
   boardStale: (time) => `This list could not be refreshed: it is from ${time}.`,
 });

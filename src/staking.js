@@ -37,7 +37,7 @@ import * as lwk from '../pkg/lwk_wasm.js';
 import { btc } from '../vendor/btc.js';
 import { BASE, ESPLORA, RECORDS_V2_HEIGHT, UNBOND_ANCHOR_DEPTH, ANCHOR_URL } from './config.js';
 import {
-  getSigner, getWollet, getMnemonic, getNetwork, withWollet, signPset, broadcastRaw, broadcastOwnHex, syncFresh,
+  getSigner, getWollet, getMnemonic, getNetwork, getPolicyHex, withWollet, signPset, broadcastRaw, broadcastOwnHex, syncFresh,
 } from './engine.js';
 import { stGet, stSet } from './util.js';
 import * as stakeRecords from '../vendor/stake-records.js';
@@ -52,11 +52,19 @@ export const POOLS_URL = BASE + '/pools/pools.json';
 
 /// The rate a staking transaction pays, in atoms of the Sequence token per 1000
 /// vbytes: the reference rate at tSEQ's rate on the node, as every other tSEQ
-/// send of this wallet pays it (`A.policyFeeRate`). The node's minimum, at the
-/// same rate, is what a leave may still pay when what it holds runs short
-/// (`A.policyFloorRate`). Read from the node again before each review.
+/// send of this wallet pays it (`A.policyFeeRate`). tSEQ's rate itself
+/// (reference units per 1e8 atoms) prices the node's minimum and its dust, which
+/// the shared module reads as `policyRate`. Read from the node before each review.
 export function stakingFeeRate() { return A.policyFeeRate(); }
-export function stakingFloorRate() { return A.policyFloorRate(); }
+// tSEQ's rate, read from the node again when what was read is older than `maxAgeMs`
+// (0: now): before every review, and before anything that prices a threshold.
+let ratesAt = 0;
+async function freshRates(maxAgeMs = 60_000) {
+  if (Date.now() - ratesAt <= maxAgeMs) return;
+  await A.fetchFeeRates();
+  ratesAt = Date.now();
+}
+export function stakingPolicyRate() { return Number(A.feeRateFor(getPolicyHex())); }
 
 /// A record spend signed for the next block is refused from the block where
 /// the network changes how records are signed, and a node evicts it from its
@@ -202,22 +210,36 @@ async function signAuthorization(controller, atoms) {
   });
 }
 
-/// What an earlier join of this wallet left at its staking key and no record
-/// spent, in atoms (`stakeRecords.findKeyCoins`: only coins of transactions this
-/// wallet sent, never a pool's payouts or anyone else's payment there).
-export async function waitingAtoms(ctx = stakeCtx()) {
-  let n = 0n;
-  for (const c of await stakeRecords.findKeyCoins(ctx)) n += c.atoms;
-  return n;
+/// What this wallet paid to its staking key and no record spent
+/// (`stakeRecords.keptKeyCoins`: only coins of transactions this wallet sent,
+/// never a pool's payouts or anyone else's payment there), whether or not a
+/// membership is live: `{ atoms, joinable }`, `joinable` when the next join can
+/// be finished from one of them.
+export async function keptCoins(ctx = null) {
+  await freshRates();
+  ctx = ctx || stakeCtx();
+  let atoms = 0n, joinable = false;
+  for (const c of await stakeRecords.keptKeyCoins(ctx)) { atoms += BigInt(c.atoms); if (c.joinable) joinable = true; }
+  return { atoms, joinable };
 }
+export async function waitingAtoms(ctx = stakeCtx()) { return (await keptCoins(ctx)).atoms; }
 
 /// Finish or retire the join in flight (`stakeRecords.resumeJoin`): sent again
 /// while its statement is fresh, built again from the coin it paid once that
 /// statement has expired or is about to. Answers what it did ('none' when
 /// there is nothing to do, or when the explorer cannot be read now).
-export async function resumeJoin(ctx = stakeCtx()) {
+export async function resumeJoin(ctx = null) {
   if (!supported()) return 'none';
-  try { return await stakeRecords.resumeJoin(ctx); }
+  try {
+    await freshRates();
+    // Its strict read of a live membership (nothing of a kept join is sent beside
+    // one) probes every pool on the board and every signer this device used.
+    if (!ctx) {
+      const groups = await probeGroups(await fetchPools().catch(() => null));
+      ctx = { ...stakeCtx(), hints: () => groups };
+    }
+    return await stakeRecords.resumeJoin(ctx);
+  }
   catch (e) { console.warn('[staking] the join in flight could not be finished now:', (e && e.message) ?? e); return 'none'; }
 }
 
@@ -250,7 +272,7 @@ export function dropAllReviews() { recordReviews.clear(); reviews.clear(); }
 /// mode's check that it is not vesting tSEQ.
 const PAYMENT_VBYTES = 330;   // the payment to the staking key, two inputs and change (326 measured)
 export async function joinCostAtoms() {
-  await A.fetchFeeRates();
+  await freshRates(0);
   const ctx = stakeCtx();
   if (await stakeRecords.joinableKeyCoin(ctx).catch(() => null)) return 0n;
   return stakeRecords.joinRecordAtoms(ctx) + stakeRecords.feeFor(ctx, 'create') + stakeRecords.feeForSize(ctx, PAYMENT_VBYTES);
@@ -264,7 +286,7 @@ export async function joinCostAtoms() {
 /// recordAtoms, createFee, authFee, coinAtoms }`, amounts as strings.
 export async function prepareJoinReview(signerPubkey) {
   requireSupport();
-  await A.fetchFeeRates();
+  await freshRates(0);
   const ctx = stakeCtx();
   const target = checkSigner(signerPubkey);
   if (target === ctx.stakerPublicKey()) {
@@ -295,7 +317,7 @@ export async function prepareJoinReview(signerPubkey) {
 /// is refused before anything is signed (`stakeRecords.MOVE_UNAFFORDABLE`).
 /// Answers `{ id, kind, signer, feeAtoms, keeps | back, from }`.
 export async function prepareSpendReview(rotateTo) {
-  await A.fetchFeeRates();
+  await freshRates(0);
   let board = null;
   try { board = await fetchPools(); } catch {}
   const record = await findDelegation(board, { strict: true });
@@ -439,7 +461,7 @@ export function stakeCtx() {
     recordsV2Height: RECORDS_V2_HEIGHT ?? undefined,
     // tSEQ's rate on the node, read when a transaction is priced, and the node's minimum at it.
     get feeRate() { return stakingFeeRate(); },
-    get floorRate() { return stakingFloorRate(); },
+    get policyRate() { return stakingPolicyRate(); },
     // The wallet's own transactions; `outgoing` marks one it sent (findKeyCoins
     // counts a coin at the staking key as a join's only when this wallet paid it).
     walletTxs: () => {
@@ -465,10 +487,11 @@ export function stakeCtx() {
   };
 }
 
-/// The store stake-records.js keeps its state in, with the join in flight
-/// under a key of its own for each staking key.
+/// The store stake-records.js keeps its state in, with the join in flight and
+/// a retired join under keys of their own for each staking key.
+const PER_KEY = new Set([stakeRecords.PENDING_JOIN_KEY, stakeRecords.RETIRED_JOIN_KEY]);
 export function keyedStore(base, pub) {
-  const k = (key) => (key === stakeRecords.PENDING_JOIN_KEY ? `${key}.${pub}` : key);
+  const k = (key) => (PER_KEY.has(key) ? `${key}.${pub}` : key);
   return {
     getItem: (key) => base.getItem(k(key)),
     setItem: (key, v) => base.setItem(k(key), v),
@@ -591,7 +614,7 @@ export async function prepareUnbond(txid) {
   const { state } = await stakeStateOf(txid);
   if (state.state !== 'unbondable') throw new Error('this stake cannot be unbonded yet');
   const value = BigInt(state.stake.value);
-  await A.fetchFeeRates();
+  await freshRates(0);
   let fee = stakeRecords.feeFor(stakeCtx(), 'unbond');
   const cap = BigInt(lwk.unbondFeeCap(state.stake.value));
   if (fee > cap) fee = cap;
@@ -608,7 +631,7 @@ export async function prepareClaim(txid) {
   const { state } = await stakeStateOf(txid);
   if (state.state !== 'claimable') throw new Error('this stake cannot be withdrawn yet');
   const value = BigInt(state.unbonding.value);
-  await A.fetchFeeRates();
+  await freshRates(0);
   const fee = stakeRecords.feeFor(stakeCtx(), 'claim');
   const address = getWollet().address(undefined).address().toUnconfidential().toString();
   const id = newReviewId();
@@ -688,15 +711,18 @@ export async function idleQuestion() {
   const ctx = stakeCtx();
   const inFlight = pendingJoin(ctx) != null;
   const r = await readStakeStates();
-  if (!r.complete) return null;
+  if (!r.complete) { console.warn('[staking] the idle question waits: not every stake was read'); return null; }
   if (!idleStake.shouldAsk(idleStake.idleStakes({ stakes: r.stakes, states: r.states, delegation: null, joinInFlight: inFlight }), askedOf(ctx))) return null;
   let board, delegation;
-  try { ({ board, delegation } = await strictDelegation(ctx)); } catch { return null; }
+  try { ({ board, delegation } = await strictDelegation(ctx)); }
+  catch (e) { console.warn('[staking] the idle question waits: the membership could not be read:', (e && e.message) ?? e); return null; }
   const idle = idleStake.toAsk(idleStake.idleStakes({ stakes: r.stakes, states: r.states, delegation, joinInFlight: inFlight }), askedOf(ctx));
   if (!idle.length) return null;
   const plan = idleStake.withdrawPlan(idle, r.states);
   const blockMs = Number(board.block_seconds || 60) * 1000;
   const pools = idleStake.poolsToOffer(board).map((p) => ({ ...p, verdict: idleStake.poolVerdict(p) }));
+  // With none to offer: whether pools make blocks but none fits, or none makes blocks.
+  const noPool = pools.length ? null : idleStake.whyNoPool(board);
   // Taking back acts on one stake, named when there are several: the first whose
   // lock has passed, else the first still locked. The others stay unanswered.
   const target = plan.now[0] || plan.later[0];
@@ -704,6 +730,7 @@ export async function idleQuestion() {
     idle: idle.map((x) => ({ txid: x.txid, atoms: x.held, state: x.state })),
     total: idle.reduce((n, x) => n + BigInt(x.held), 0n).toString(),
     pools,
+    noPool,
     networkWeight: String(board.network_weight || '0'),
     target: {
       txid: target.txid, atoms: target.held, unlocked: plan.now.length > 0,
@@ -755,7 +782,8 @@ export async function withdrawDue() {
   try { ({ delegation } = await strictDelegation(ctx)); } catch { return []; }
   const { due, drop } = idleStake.withdrawDue({ stakes: readStakes(ctx), states: r.states, delegation });
   if (drop.length) setStakeFlag(drop, false);
-  return due;
+  // With the amount each notice names: the stake, or what its take-back left to return.
+  return due.map((d) => ({ ...d, atoms: String((r.states.get(d.txid) || {}).held || '0') }));
 }
 
 /// What the wallet carries on by itself while it is unlocked: the join in

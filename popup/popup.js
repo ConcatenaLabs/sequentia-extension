@@ -1317,9 +1317,11 @@ function paintStakeStatus() {
   $('stakeStatus').textContent = STAKE.delegationUnread ? IDLE_WORDS.readFailed : !d
     ? (counting ? IDLE_WORDS.statusIdle : IDLE_WORDS.statusNone)
     : (d.confirmed ? `${SW.inPool} ${poolName(d.signer)}: ${SW.joinKeeps(tseq(d.atoms))}.` : SW.joining);
+  // What this wallet paid to its staking key and no membership spent: shown and counted whether or
+  // not a membership is live; "waiting" only when the next Join can be finished from it.
   const w = $('stakeWaiting');
-  const waiting = !d && STAKE.waiting && STAKE.waiting !== '0' ? STAKE.waiting : null;
-  w.textContent = waiting ? IDLE_WORDS.waitingCoin(tseq(waiting)) : '';
+  const waiting = STAKE.waiting && STAKE.waiting !== '0' ? STAKE.waiting : null;
+  w.textContent = !waiting ? '' : (!d && STAKE.waitingJoinable ? IDLE_WORDS.waitingCoin(tseq(waiting)) : IDLE_WORDS.waitingCoinKept(tseq(waiting)));
   w.classList.toggle('hide', !waiting);
 }
 
@@ -1445,8 +1447,34 @@ async function offerWithdrawStep() {
   const next = (due || []).find((d) => !remindedThisOpening.has(d.txid + ':' + d.step));
   if (!next || document.querySelector('.modal')) return;
   remindedThisOpening.add(next.txid + ':' + next.step);
-  tab('stake');
-  stakeReview(next.step === 'unbond' ? 'unbond' : 'claim', { txid: next.txid });
+  showStepNotice(next);
+}
+
+// A due step is a notice first: it builds and signs nothing. Its button builds the step and opens
+// its review; the other keeps the stake staked (a take-back) or waits (a return).
+function showStepNotice(d) {
+  const W = IDLE_WORDS, unbond = d.step === 'unbond', amount = tseq(d.atoms);
+  const m = el('div', 'modal'); m.id = 'stakeStepNotice';
+  const c = el('div', 'card');
+  c.appendChild(el('h2', null, unbond ? W.dueTitle : W.returnDueTitle));
+  c.appendChild(el('p', 'sub', unbond ? W.dueBody(amount) : W.returnDueBody(amount)));
+  const act = el('div', 'row');
+  const go = el('button', 'primary', unbond ? W.takeBackNowButton : SW.returnToWallet); go.id = 'stepNoticeGo';
+  const no = el('button', 'ghost', unbond ? W.keepStaked : W.notNow); no.id = 'stepNoticeNo';
+  act.appendChild(go); act.appendChild(no); c.appendChild(act);
+  const status = el('div', 'status err'); c.appendChild(status);
+  m.appendChild(c); document.body.appendChild(m);
+  no.onclick = async () => {
+    if (unbond) { try { await rpc('stakeSetFlag', { txids: [d.txid], withdraw: false }); } catch {} }
+    m.remove();
+    if (!$('tStake').classList.contains('hide')) renderStakes();
+  };
+  go.onclick = async () => {
+    go.disabled = no.disabled = true;
+    m.remove();
+    tab('stake');
+    stakeReview(unbond ? 'unbond' : 'claim', { txid: d.txid });
+  };
 }
 
 function showIdleQuestion(q) {
@@ -1463,14 +1491,14 @@ function showIdleQuestion(q) {
   function ask(err) {
     c.innerHTML = '';
     c.appendChild(el('h2', null, W.title));
-    c.appendChild(el('p', 'sub', W.why(tseq(q.total))));
+    c.appendChild(el('p', 'sub', q.idle.length > 1 ? W.whyMany(q.idle.length, tseq(q.total)) : W.why(tseq(q.total))));
     c.appendChild(el('p', 'sub', W.ask)).style.marginTop = '6px';
 
     // Join: pools producing their share first, then the smallest; the first chosen.
     c.appendChild(el('h3', 'idle-head', W.joinHead));
     c.appendChild(el('p', 'sub', W.joinNote));
     const total0 = Number(q.networkWeight) || 0;
-    if (!q.pools.length) c.appendChild(el('p', 'sub', W.noPools)).style.marginTop = '6px';
+    if (!q.pools.length) c.appendChild(el('p', 'sub', q.noPool === 'none-fits' ? W.noPoolFits : W.noPoolProducing)).style.marginTop = '6px';
     for (const p of q.pools) {
       const row = el('label', 'idle-pool');
       const r = document.createElement('input'); r.type = 'radio'; r.name = 'idlePool'; r.value = p.signer; r.checked = p.signer === pick;
