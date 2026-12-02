@@ -27,11 +27,13 @@ const atoms = (v) => Math.round(Number(v) * 1e8);
 
 // Test controls: `pools` is served as the pool board; `failNextPost(n)`
 // refuses the n-th broadcast from now as the node would refuse an invalid
-// one; `failTipHeight(true)` makes the tip height unreadable; `setRpc`
+// one, and `failNextPost(n, 'transient')` drops it as an unreachable explorer
+// would (the transaction never reaches the node, and nothing says it was
+// refused); `failTipHeight(true)` makes the tip height unreadable; `setRpc`
 // follows a node restarted on another port.
 export function startEsploraShim({ rpc, port, pools = null }) {
   const call = (m, p) => rpcCall(rpc, m, p);
-  let postsUntilFailure = 0, tipHeightFails = false;
+  let postsUntilFailure = 0, failKind = 'refused', tipHeightFails = false, feeRatesFail = false;
   let indexed = -1;
   const blockOf = new Map();              // txid -> { height, hash }
   const funding = new Map();              // scripthash -> [{ txid, vout, value, asset }]
@@ -149,11 +151,12 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       let m;
       if (p === '/pools/pools.json' && pools) return json(pools);
       // The box's fee exchange rates: the node's own (getfeeexchangerates), tSEQ keyed "bitcoin".
-      if (p === '/feerates') return json(await call('getfeeexchangerates'));
+      if (p === '/feerates') return feeRatesFail ? send(503, 'unavailable') : json(await call('getfeeexchangerates'));
       // The box's anchor lookup: the Bitcoin height a Sequentia block is anchored to.
       if ((m = p.match(/^\/anchor\/([0-9a-f]{64})$/))) return json({ anchorheight: (await call('getblockheader', [m[1]])).anchorheight });
       if (req.method === 'POST' && p === '/tx') {
         if (postsUntilFailure > 0 && --postsUntilFailure === 0) {
+          if (failKind === 'transient') return send(503, 'the explorer is unavailable');
           return send(400, 'sendrawtransaction RPC error: {"code":-26,"message":"refused by the regtest shim on request"}');
         }
         try { return send(200, await call('sendrawtransaction', [body.trim()])); }
@@ -215,8 +218,9 @@ export function startEsploraShim({ rpc, port, pools = null }) {
     url: `http://127.0.0.1:${port}`,
     log,
     setRpc: (r) => { rpc = r; },
-    failNextPost: (n = 1) => { postsUntilFailure = n; },
+    failNextPost: (n = 1, kind = 'refused') => { postsUntilFailure = n; failKind = kind; },
     failTipHeight: (on) => { tipHeightFails = !!on; },
+    failFeeRates: (on) => { feeRatesFail = !!on; },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
   })));
 }

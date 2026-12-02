@@ -380,35 +380,38 @@ token (already public in sequentia-web-wallet) — not a secret.
   stake (where the chain holds one, where it stands, the unbond's and the
   withdrawal's transactions) is `vendor/stake-records.js`'s; `src/staking.js`
   gives it the extension's context (`stakeCtx`). Joining, moving and leaving are
-  that module's too (`prepareJoin`/`commitJoinOnce`, `resumeJoin`, `buildMove`,
-  `buildLeave`, `joinableKeyCoin`), and so are the idle-stake question's rules
-  (`vendor/idle-stake.js`) and every word of the Stake tab's steps and reviews
-  (`vendor/stake-words.js`): change them in the web wallet and re-copy. The
-  extension's own half is the service worker's glue: the join in flight kept per
-  staking key (`keyedStore`), joins sent from the worker under `navigator.locks`,
-  each join, move and leave built as a review the popup confirms
-  (`prepareJoinReview`, `prepareSpendReview`, `confirmRecordReview`; take back
-  and return likewise, `prepareUnbond`, `prepareClaim`, `confirmStakeStep`).
-  A review's id is random (`crypto.randomUUID`), it lives ten minutes, every one
-  is dropped when the wallet locks, and a confirm carries what its card showed
-  (kind, pool or stake, the transaction or amount): the worker sends nothing
-  unless that is what it holds under that id, for the wallet open now
-  (`takeReview`; its answers are `src/stake-texts.js`). Whether the wallet is in a
-  pool is always the shared module's strict finder (`findDelegation`, which
-  follows a moved membership and needs no hint), and what this wallet paid to its
-  staking key counts in the balance whether or not a membership is live. Every
-  staking transaction pays tSEQ's rate on the node (`A.policyFeeRate`, read again
-  before each review), and the shared module prices the node's minimum and dust
-  from tSEQ's rate (`policyRate`) when a leave runs short. A scan is
-  begun before a join's payment is built, the question to ask (`idleQuestion`,
-  on a complete reading), the answer kept once carried out (`answerIdle`), and
-  the steps due for a stake set to be taken back (`withdrawDue`), which the popup
-  shows as a notice at most once per opening, which builds nothing; its button opens
-  the step's review (`offerWithdrawStep`, `showStepNotice`). Nothing
-  about a stake is signed without its review; the `stakeUpkeep` alarm only
-  finishes a join in flight. A move or leave is not built within three blocks of
-  the height where record signatures change. `test/regtest/idle-drive.mjs`
-  drives the question in the popup.
+  that module's too (`planJoin`/`executeJoin`/`commitJoinOnce`, `planMove`/
+  `executeMove`, `planLeave`/`executeLeave`, `planUnbond`/`executeUnbond`,
+  `planClaim`/`executeClaim`, `resumeJoin`, `joinableKeyCoin`), and so are the
+  idle-stake question's rules and the pools' order (`vendor/idle-stake.js`:
+  `poolsToOffer`, `rankPools`, `shareWith`) and every word of the Stake tab's
+  steps and reviews (`vendor/stake-words.js`): change them in the web wallet and
+  re-copy. The extension's own half is the service worker's glue, one model for
+  every step: a review is planned without signing, from this worker's first
+  successful read of today's fees (`freshRates`, with a time limit; a failed read
+  is never fresh, and no step is planned and no kept join sent before one,
+  `ratesRead`), and held under a random id (`crypto.randomUUID`) for ten minutes
+  with what its card shows; Confirm names that (`takeReview`, refused for another
+  wallet, after a lock or once used), reads the fees again, signs the step and
+  sends it only as planned (`execute*`; the join's payment is an unsigned PSET
+  signed on Confirm, `planAuthorization`/`signPlannedAuthorization`), otherwise
+  nothing is sent and the popup opens the review again (`STEP_CHANGED`). A
+  refusal by the network reaches the popup only in the shared module's plain
+  words (`refusalWords`); a failed join says it is kept (`src/stake-texts.js`)
+  only while it is kept and can be finished. Whether the wallet is in a pool is
+  always the shared strict finder (`findDelegation`): a read that does not
+  answer is said, never taken for "not in a pool" (the overview, the balance, the
+  reward pass). The join in flight and a retired join are kept per staking key
+  (`keyedStore`); a coin at the staking key counts as a join's only from a
+  payment all of whose inputs were this wallet's (`walletTxs` `allInputsMine`).
+  The question (`idleQuestion`, on a complete reading) offers pools by this key's
+  counting stake; the popup draws it as a column whose actions do not scroll.
+  The steps due for a stake set to be taken back (`withdrawDue`) open as a notice
+  at most once per opening, which builds nothing (`offerWithdrawStep`,
+  `showStepNotice`). The `stakeUpkeep` alarm only finishes a join in flight. A
+  move or leave is not built within three blocks of the height where record
+  signatures change. `test/regtest/idle-drive.mjs` drives the question in the
+  popup and in a full tab.
 - A site using the leaf methods, headed, against a local operator:
   `CHROME=… ARCA_OPERATOR_CONTROL=… ARCA_CLI=… node test/leaves/drive.mjs
   <evidence-dir> <work-dir>` (README, Development). Start the operator harness

@@ -2,10 +2,11 @@
 //
 // What this offers is DELEGATION: lend the stake weight this wallet's staking
 // key already carries to a pool, move it between pools, and take it back; and
-// the stakes of that key, however they were bonded (the web wallet bonds with a
-// height lock, Ambra with a time lock): listed, counted in the balance, unbonded
-// once their lock has passed and withdrawn into the wallet once unbonded. It does
-// not bond new stakes, and it does not offer running a pool.
+// the stakes of that key, however they were bonded (the web wallet and Ambra bond
+// with the network's minimum time lock; older stakes have a height lock): listed,
+// counted in the balance, taken back once their lock has passed and returned to
+// the wallet once that wait is over. It does not bond new stakes, and it does not
+// offer running a pool.
 //
 // The line is not arbitrary. Announcing a payout policy binds every block a key
 // ever produces and needs that key online on the machine producing them, which
@@ -17,8 +18,9 @@
 //   * the pool's key appears nowhere in the staking output's spending
 //     condition, so a pool can never spend a delegator's coins;
 //   * delegating moves no staked coins at all, and neither does leaving: the
-//     record is a separate small output (RECORD_ATOMS) that comes back, less
-//     the fees of the transactions that spent it, on leaving;
+//     record is a separate small output (stakeRecords.joinRecordAtoms: enough for
+//     its moves at the rate in force) that comes back, less the fees of the
+//     transactions that spent it, on leaving;
 //   * only this wallet's staking key can spend the delegation record, so
 //     leaving needs nobody's cooperation and has no notice period.
 //
@@ -29,9 +31,10 @@
 // payment to the staking key's P2WPKH (the authorization), then the record,
 // funded by that coin alone.
 //
-// Because of that last one, "leave" must always work. This module therefore
-// never gates leaving on the pool board being reachable, and reports its own
-// unavailability rather than silently disabling the button.
+// Leaving needs only this wallet's own key, so it is never gated on the pool
+// board being reachable; a membership that cannot pay even the network's minimum
+// fee to leave says so (stakeRecords.LEAVE_UNAFFORDABLE), and the stake can
+// still be taken back.
 
 import * as lwk from '../pkg/lwk_wasm.js';
 import { btc } from '../vendor/btc.js';
@@ -57,12 +60,19 @@ export const POOLS_URL = BASE + '/pools/pools.json';
 /// the shared module reads as `policyRate`. Read from the node before each review.
 export function stakingFeeRate() { return A.policyFeeRate(); }
 // tSEQ's rate, read from the node again when what was read is older than `maxAgeMs`
-// (0: now): before every review, and before anything that prices a threshold.
-let ratesAt = 0;
-async function freshRates(maxAgeMs = 60_000) {
-  if (Date.now() - ratesAt <= maxAgeMs) return;
-  await A.fetchFeeRates();
-  ratesAt = Date.now();
+// (0: now): before every review and every Confirm, and before anything that prices a
+// threshold. No staking step is planned, and no kept join is sent again, before this
+// worker's first successful read (`ratesRead`, the shared module's gate); a read that
+// failed or timed out (A.fetchFeeRates) is never taken for a fresh one, and the rates
+// read before stand. `ratesFailed`: the last attempt failed with nothing read yet.
+const RATES = { read: false, failed: false, at: 0 };
+export function ratesState() { return { read: RATES.read, failed: RATES.failed }; }
+export async function freshRates(maxAgeMs = 60_000) {
+  if (RATES.read && Date.now() - RATES.at <= maxAgeMs) return true;
+  const ok = await A.fetchFeeRates();
+  if (ok) { RATES.read = true; RATES.failed = false; RATES.at = Date.now(); }
+  else if (!RATES.read) RATES.failed = true;
+  return ok;
 }
 export function stakingPolicyRate() { return Number(A.feeRateFor(getPolicyHex())); }
 
@@ -210,19 +220,58 @@ async function signAuthorization(controller, atoms) {
   });
 }
 
+/// The payment to the staking key a join spends, planned unsigned at the rate in
+/// force for the join's review: its fee is read from the build and its coins are
+/// named, so Confirm signs exactly this (`signPlannedAuthorization`) or nothing.
+async function planAuthorization(controller, atoms) {
+  return withWollet(async () => {
+    const pset = getNetwork().txBuilder().addRecordAuthorization(controller, atoms)
+      .feeRate(stakingFeeRate()).finish(getWollet());
+    const policy = getPolicyHex();
+    let fee = 0n;
+    for (const o of pset.outputs()) {
+      try { if (o.scriptPubkey().bytes().length === 0 && o.asset() && o.asset().toString() === policy) fee += BigInt(o.amount()); } catch {}
+    }
+    const inputs = pset.inputs().map((i) => ({ txid: i.previousTxid().toString(), vout: Number(i.previousVout()) }));
+    return { atoms, fee, inputs, pset: pset.toString() };
+  });
+}
+/// On Confirm: the planned payment signed as it was shown, while its coins are still
+/// this wallet's and unspent; otherwise the review is out of date and nothing is signed.
+async function signPlannedAuthorization(plan) {
+  const have = await withWollet(async () => {
+    try { return new Set(getWollet().utxos().map((u) => { const o = u.outpoint(); return o.txid().toString() + ':' + o.vout(); })); }
+    catch { return new Set(); }
+  });
+  if (!plan.inputs.every((i) => have.has(i.txid + ':' + i.vout))) {
+    const e = new Error(stakeRecords.STEP_CHANGED); e.code = 'step-changed'; e.why = 'coin'; throw e;
+  }
+  const signed = await signPset(plan.pset);
+  return withWollet(async () => {
+    const tx = getWollet().finalize(new lwk.Pset(signed)).extractTx();
+    let fee = null;
+    try { fee = BigInt(tx.fee(getNetwork().policyAsset())); } catch {}
+    return { hex: tx.toString(), txid: tx.txid().toString(), fee };
+  });
+}
+
 /// What this wallet paid to its staking key and no record spent
 /// (`stakeRecords.keptKeyCoins`: only coins of transactions this wallet sent,
 /// never a pool's payouts or anyone else's payment there), whether or not a
-/// membership is live: `{ atoms, joinable }`, `joinable` when the next join can
-/// be finished from one of them.
+/// membership is live: `{ atoms, joinable, cosigned }`, `joinable` when the next
+/// join can be finished from one of them; `cosigned`, what reached the key in a
+/// payment this wallet signed beside others' inputs, counted but never joined.
 export async function keptCoins(ctx = null) {
   await freshRates();
   ctx = ctx || stakeCtx();
-  let atoms = 0n, joinable = false;
-  for (const c of await stakeRecords.keptKeyCoins(ctx)) { atoms += BigInt(c.atoms); if (c.joinable) joinable = true; }
-  return { atoms, joinable };
+  let atoms = 0n, joinable = false, cosigned = 0n;
+  for (const c of await stakeRecords.keptKeyCoins(ctx)) {
+    if (c.cosigned) { cosigned += BigInt(c.atoms); continue; }
+    atoms += BigInt(c.atoms); if (c.joinable) joinable = true;
+  }
+  return { atoms, joinable, cosigned };
 }
-export async function waitingAtoms(ctx = stakeCtx()) { return (await keptCoins(ctx)).atoms; }
+export async function waitingAtoms(ctx = null) { const k = await keptCoins(ctx); return k.atoms + k.cosigned; }
 
 /// Finish or retire the join in flight (`stakeRecords.resumeJoin`): sent again
 /// while its statement is fresh, built again from the coin it paid once that
@@ -243,17 +292,21 @@ export async function resumeJoin(ctx = null) {
   catch (e) { console.warn('[staking] the join in flight could not be finished now:', (e && e.message) ?? e); return 'none'; }
 }
 
-// Reviews of a join, a move and a leave: each built here, shown in the popup,
-// and sent only once the popup confirms it. A review not confirmed sends nothing.
-// Each review has an id no other review of this worker or of any worker before
-// it shares, lives REVIEW_MS, and is dropped when the wallet locks. A confirm
-// names the review and what its card showed; it is refused, and nothing is sent,
-// unless that is what the worker holds under that id, for the wallet open now.
+// Reviews: every staking step is planned without signing anything (the shared
+// module's plan*), from this worker's rates, and held here under a random id with
+// what its card shows. Confirm reads the rates again, then signs the step and checks
+// it against its plan (execute*): the coin it named, what it keeps with the pool, a
+// fee no higher than shown. When that can no longer be done, nothing is sent and the
+// popup opens the review again with today's figures (`stakeRecords.STEP_CHANGED`). A
+// refusal by the network reads in plain words (`stakeRecords.refusalWords`), never
+// the node's own. A review lives REVIEW_MS, is dropped when the wallet locks, and a
+// confirm is refused (nothing sent) unless it names what its card showed, for the
+// wallet open now (`takeReview`).
 const recordReviews = new Map();
 export const REVIEW_MS = 10 * 60_000;
 const newReviewId = () => crypto.randomUUID();
-import { REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED, JOIN_KEPT } from './stake-texts.js';
-export { REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED, JOIN_KEPT };
+import { REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED, WALLET_LOCKED_READ, JOIN_KEPT } from './stake-texts.js';
+export { REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED, WALLET_LOCKED_READ, JOIN_KEPT };
 function takeReview(map, id, shown, keys) {
   const r = map.get(id);
   if (!r || Date.now() - r.at > REVIEW_MS) { map.delete(id); throw new Error(REVIEW_GONE); }
@@ -266,24 +319,38 @@ function takeReview(map, id, shown, keys) {
 /// Every review is dropped: the wallet locked.
 export function dropAllReviews() { recordReviews.clear(); reviews.clear(); }
 
-/// What a join takes from the wallet's coins now: the membership's amount, the
-/// record's fee and the payment's, at tSEQ's rate; nothing when a coin this
-/// wallet already paid to its staking key can be used instead. For default
-/// mode's check that it is not vesting tSEQ.
-const PAYMENT_VBYTES = 330;   // the payment to the staking key, two inputs and change (326 measured)
+// The network's refusal, in plain words; anything else as it was.
+function plainRefusal(e) {
+  const w = stakeRecords.refusalWords(e);
+  if (!w) return e;
+  const p = new Error(w); p.code = 'refused'; p.cause = e; return p;
+}
+async function sendStep(hex) {
+  try { return (await broadcastRaw({ hex })).txid; } catch (e) { throw plainRefusal(e); }
+}
+
+/// What a join takes from the wallet's coins now: the membership's amount and the
+/// record's fee, and the payment's fee as its unsigned build prices it; nothing
+/// when a coin this wallet already paid to its staking key can be used instead.
+/// For default mode's check that it is not vesting tSEQ.
 export async function joinCostAtoms() {
   await freshRates(0);
   const ctx = stakeCtx();
   if (await stakeRecords.joinableKeyCoin(ctx).catch(() => null)) return 0n;
-  return stakeRecords.joinRecordAtoms(ctx) + stakeRecords.feeFor(ctx, 'create') + stakeRecords.feeForSize(ctx, PAYMENT_VBYTES);
+  const atoms = stakeRecords.joinRecordAtoms(ctx) + stakeRecords.feeFor(ctx, 'create');
+  const pay = await planAuthorization(ctx.stakerPublicKey(), atoms);
+  return atoms + BigInt(pay.fee);
 }
 
-/// The review of a join: the delegation read again now (a record made meanwhile
-/// from another page or device would make this one refused), a coin an earlier
-/// join of this wallet left at the staking key used if it can pay for the join
-/// and leave the record its next step (`joinableKeyCoin`), and both
-/// transactions built and signed, nothing sent. Answers `{ id, signer, keyCoin,
-/// recordAtoms, createFee, authFee, coinAtoms }`, amounts as strings.
+/// The review of a join, planned without signing: the delegation read again now
+/// (a record made meanwhile from another page or device would make this one
+/// refused); a coin this wallet paid to its staking key used when it can pay for
+/// the join and leave the record its next step (`joinableKeyCoin`), replacing a
+/// retired join's waiting record and what was built on it when that is the coin;
+/// otherwise the payment to the staking key, built unsigned. Answers `{ id, kind,
+/// signer, kept, fee, coin, recordAtoms, createFee, paymentFee, keyCoin, replaces }`,
+/// amounts as strings; `kind`, `signer`, `kept`, `fee` and `coin` are what a
+/// confirm names.
 export async function prepareJoinReview(signerPubkey) {
   requireSupport();
   await freshRates(0);
@@ -299,90 +366,30 @@ export async function prepareJoinReview(signerPubkey) {
     const e = new Error(stakeRecords.ALREADY_IN_POOL); e.code = 'already-in-pool'; throw e;
   }
   await rememberSigner(target);
-  // The payment is built from the wallet's coins as a scan begun now finds them,
+  // The payment is planned from the wallet's coins as a scan begun now finds them,
   // as every spend of this wallet is: a worker just restarted holds none yet.
   await syncFresh();
   const keyCoin = await stakeRecords.joinableKeyCoin(ctx);
-  const p = await stakeRecords.prepareJoin(ctx, target, { keyCoin });
+  const plan = await stakeRecords.planJoin(ctx, target, { keyCoin });
+  const paymentFee = plan.payment && plan.payment.fee != null ? BigInt(plan.payment.fee) : 0n;
+  const coin = plan.keyCoin ? `${plan.keyCoin.txid}:${plan.keyCoin.vout}`
+    : (plan.payment.inputs || []).map((i) => `${i.txid}:${i.vout}`).join(',');
+  const shown = { kind: 'join', signer: plan.signer, kept: String(plan.recordAtoms), fee: String(plan.createFee + paymentFee), coin };
   const id = newReviewId();
-  const shown = { kind: 'join', signer: p.signer, txid: p.createTxid };
-  recordReviews.set(id, { kind: 'join', p, hints: groups, shown, pub: ctx.stakerPublicKey(), at: Date.now() });
-  return { id, ...shown, keyCoin: !!p.keyCoin, recordAtoms: String(p.recordAtoms), createFee: String(p.createFee),
-           authFee: p.authFee != null ? String(p.authFee) : null, coinAtoms: String(p.coinAtoms),
-           vsize: p.createVsize, expiry: p.expiry };
+  recordReviews.set(id, { kind: 'join', plan, hints: groups, shown, pub: ctx.stakerPublicKey(), at: Date.now() });
+  return { id, ...shown, recordAtoms: String(plan.recordAtoms), createFee: String(plan.createFee),
+           paymentFee: plan.payment ? String(paymentFee) : null,
+           keyCoin: plan.keyCoin ? String(plan.keyCoin.atoms) : null, replaces: plan.replaces };
 }
 
-/// The review of a move (`rotateTo`) or a leave (null): built against the tip,
-/// its fee from its measured size, nothing sent. A move the record cannot afford
-/// is refused before anything is signed (`stakeRecords.MOVE_UNAFFORDABLE`).
-/// Answers `{ id, kind, signer, feeAtoms, keeps | back, from }`.
-export async function prepareSpendReview(rotateTo) {
-  await freshRates(0);
-  let board = null;
-  try { board = await fetchPools(); } catch {}
-  const record = await findDelegation(board, { strict: true });
-  const built = await buildSpend(record, rotateTo || null);
-  const kind = built.repointed ? 'move' : 'leave';
-  const id = newReviewId();
-  const shown = { kind, signer: built.repointed ? String(rotateTo).trim().toLowerCase() : record.signer, txid: built.txid };
-  recordReviews.set(id, { kind, built, shown, pub: stakeCtx().stakerPublicKey(), at: Date.now() });
-  const left = (BigInt(record.atoms) - BigInt(built.feeAtoms)).toString();
-  // Leaving while a join of this wallet still waits for the network: that join
-  // then puts the wallet in its pool, and the review says so.
-  let waiting = [];
-  if (!built.repointed) {
-    try { waiting = (await stakeRecords.waitingRecords(stakeCtx(), { except: record.txid })).map((w) => w.signer); } catch {}
-  }
-  return { id, kind, waiting, signer: shown.signer, txid: built.txid, from: record.signer,
-           feeAtoms: String(built.feeAtoms), [built.repointed ? 'keeps' : 'back']: left, vsize: built.vsize,
-           signing: built.signing, expiry: built.expiryHeight ?? null };
-}
-
-export function dropRecordReview(id) { recordReviews.delete(id); }
-
-/// A review confirmed: a join is sent only if it is still the one to send
-/// (`commitJoinOnce`: under the join lock, with no other join stored and no
-/// delegation live on a complete read); a move or a leave as built.
-export async function confirmRecordReview(id, shown) {
-  const r = takeReview(recordReviews, id, shown, ['kind', 'signer', 'txid']);
-  if (r.kind === 'join') {
-    const ctx = { ...stakeCtx(), hints: () => r.hints };
-    let createTxid;
-    try { ({ createTxid } = await stakeRecords.commitJoinOnce(ctx, r.p)); }
-    catch (e) {
-      // Kept after all (its payment went, its record did not): it is finished
-      // by itself, so that is what the popup says, never "Failed".
-      const kept = pendingJoin(ctx);
-      if (kept && kept.createTxid === r.p.createTxid) { const k = new Error(JOIN_KEPT); k.code = 'join-kept'; k.cause = e; throw k; }
-      throw e;
-    }
-    await forgetStakedSum();
-    return { kind: 'join', txid: createTxid, authorizationTxid: r.p.authTxid, recordAtoms: String(r.p.recordAtoms),
-             feeAtoms: String(r.p.createFee), vsize: r.p.createVsize, expiry: r.p.expiry, keyCoin: !!r.p.keyCoin };
-  }
-  const { txid } = await broadcastRaw({ hex: r.built.rawHex });
-  await forgetStakedSum();
-  return { kind: r.kind, txid, repointed: r.built.repointed, signing: r.built.signing, feeAtoms: String(r.built.feeAtoms),
-           vsize: r.built.vsize, expiry: r.built.expiryHeight ?? null, outValue: r.built.outValue };
-}
-
-/// Move to another pool, or leave. `rotateTo` null means leave.
-///
-/// Moving spends the old record and creates the new one in ONE transaction:
-/// consensus permits at most one live record per staking key, so leaving and
-/// re-joining as two loose transactions could be mined in the order that leaves
-/// two live records, which invalidates the block carrying the second. The new
-/// record carries the staking key's statement, made at the tip.
-///
-/// The spend is signed for the block after the tip, the way the network signs
-/// stake records there; without a tip it is not built at all.
-export async function buildSpend(record, rotateTo) {
+/// What a move or a leave may be built on: the membership confirmed, a different
+/// pool, and not within SIGNING_MARGIN blocks of the height where record
+/// signatures change.
+async function spendGuard(record, target) {
   requireSupport();
   if (!record) throw new Error('this wallet is not delegating');
   if (!record.confirmed) throw new Error('the last delegation change has not confirmed yet; wait for it');
-  const target = rotateTo ? checkSigner(rotateTo) : null;
   if (target && target === record.signer) throw new Error('you are already delegating to that pool');
-
   const tip = await tipHeight();
   if (!tip) throw new Error('could not read the chain height, which decides how this must be signed; try again');
   const network = getNetwork();
@@ -395,18 +402,95 @@ export async function buildSpend(record, rotateTo) {
         + `could miss the blocks before it; try again once block ${change - 1} is mined`);
     }
   }
+}
+const asDeleg = (record) => record && ({ ...record, atoms: BigInt(record.atoms) });
+// Leaving needs somewhere to put the record's coins: a fresh address of this
+// wallet, unblinded, because the record spend creates an explicit output.
+const reclaimAddress = () => getWollet().address(undefined).address().toUnconfidential().toString();
 
+/// The review of a move (`rotateTo`) or a leave (null), planned without signing:
+/// a move pays its fee at the shared size, a leave at most that (stakeRecords
+/// planMove / planLeave). A move the membership cannot afford is refused before
+/// anything is planned (`stakeRecords.MOVE_UNAFFORDABLE`). Answers `{ id, kind,
+/// signer, record, fee, from, keeps | back, waiting }`; `kind`, `signer`,
+/// `record` and `fee` are what a confirm names.
+export async function prepareSpendReview(rotateTo) {
+  await freshRates(0);
+  let board = null;
+  try { board = await fetchPools(); } catch {}
+  const record = await findDelegation(board, { strict: true });
+  const target = rotateTo ? checkSigner(rotateTo) : null;
+  await spendGuard(record, target);
   const ctx = stakeCtx();
-  const deleg = { ...record, atoms: BigInt(record.atoms) };
-  if (target) {
-    await rememberSigner(target);
-    return stakeRecords.buildMove(ctx, deleg, target);
+  if (target) await rememberSigner(target);
+  const plan = target ? stakeRecords.planMove(ctx, asDeleg(record), target) : stakeRecords.planLeave(ctx, asDeleg(record));
+  const shown = { kind: plan.kind, signer: target || record.signer, record: `${record.txid}:${record.vout}`, fee: String(plan.fee) };
+  const id = newReviewId();
+  recordReviews.set(id, { kind: plan.kind, plan, shown, pub: ctx.stakerPublicKey(), at: Date.now() });
+  // Leaving while a join of this wallet still waits for the network: that join
+  // then puts the wallet in its pool, and the review says so.
+  let waiting = [];
+  if (!target) {
+    try { waiting = (await stakeRecords.waitingRecords(ctx, { except: record.txid })).map((w) => w.signer); } catch {}
   }
-  // Leaving needs somewhere to put the record's coins: a fresh address of this
-  // wallet, unblinded, because the record spend creates an explicit output.
-  const reclaim = getWollet().address(undefined).address().toUnconfidential().toString();
-  return stakeRecords.buildLeave(ctx, deleg, reclaim);
-  // Either answers { rawHex, txid, outValue, repointed, signing, expiryHeight?, feeAtoms, vsize }.
+  return { id, ...shown, from: record.signer, waiting,
+           [target ? 'keeps' : 'back']: String(target ? plan.kept : plan.back) };
+}
+
+export function dropRecordReview(id) { recordReviews.delete(id); }
+
+/// A review confirmed: the rates read again, the step signed and checked against
+/// its plan, then sent. A join is sent only if it is still the one to send
+/// (`commitJoinOnce`: under the join lock, with no other join stored and no
+/// delegation live on a complete read). What a failed join says is true of it:
+/// kept (JOIN_KEPT) only while it is kept and can still be finished; the payment
+/// made and the membership refused (JOIN_HALF, its coin waiting at the key);
+/// otherwise the network's refusal in plain words, nothing moved.
+export async function confirmRecordReview(id, shown) {
+  const r = takeReview(recordReviews, id, shown, ['kind', 'signer', ...shownKeys(recordReviews.get(id))]);
+  await freshRates(0);
+  if (r.kind === 'join') {
+    const ctx = { ...stakeCtx(), hints: () => r.hints };
+    const p = await stakeRecords.executeJoin(ctx, r.plan);
+    let createTxid;
+    try { ({ createTxid } = await stakeRecords.commitJoinOnce(ctx, p)); }
+    catch (e) {
+      const kept = pendingJoin(ctx);
+      if (kept && kept.createTxid === p.createTxid) { const k = new Error(JOIN_KEPT); k.code = 'join-kept'; k.cause = e; throw k; }
+      // A refusal by the network, in plain words, before anything else: the explorer's error
+      // carries a code of its own, which is not one of the shared module's.
+      const plain = plainRefusal(e);
+      if (plain !== e) throw plain;
+      throw e;                             // the shared module's own words (JOIN_HALF, JOIN_PENDING, …)
+    }
+    await forgetStakedSum();
+    return { kind: 'join', txid: createTxid, authorizationTxid: p.authTxid, recordAtoms: String(p.recordAtoms),
+             feeAtoms: String(p.createFee), vsize: p.createVsize, expiry: p.expiry, keyCoin: !!p.keyCoin };
+  }
+  let board = null;
+  try { board = await fetchPools(); } catch {}
+  const record = await findDelegation(board, { strict: true });
+  await spendGuard(record, r.kind === 'move' ? r.plan.target : null);
+  const ctx = stakeCtx();
+  const built = r.kind === 'move'
+    ? await stakeRecords.executeMove(ctx, r.plan, asDeleg(record))
+    : await stakeRecords.executeLeave(ctx, r.plan, asDeleg(record), reclaimAddress());
+  const txid = await sendStep(built.rawHex);
+  await forgetStakedSum();
+  return { kind: r.kind, txid, repointed: r.kind === 'move', signing: built.signing, feeAtoms: String(built.feeAtoms),
+           vsize: built.vsize, expiry: built.expiryHeight ?? null, outValue: built.outValue };
+}
+// What a confirm of this review must name, beyond its kind and pool.
+function shownKeys(r) { return r && r.kind === 'join' ? ['kept', 'fee', 'coin'] : ['record', 'fee']; }
+
+/// A move (`rotateTo`) or a leave (null), planned and signed at once, nothing
+/// sent: for what has no review between the two (the regtest tools).
+export async function buildSpend(record, rotateTo) {
+  const target = rotateTo ? checkSigner(rotateTo) : null;
+  await spendGuard(record, target);
+  const ctx = stakeCtx();
+  return target ? stakeRecords.buildMove(ctx, asDeleg(record), target)
+    : stakeRecords.buildLeave(ctx, asDeleg(record), reclaimAddress());
 }
 
 // ---- stakes: listed, counted, unbonded and withdrawn -------------------------
@@ -432,10 +516,9 @@ async function anchorOf(hash) {
   return a && a.anchorheight != null ? Number(a.anchorheight) : null;
 }
 
-/// The context stake-records.js runs in, built from this wallet. The extension
-/// finds its delegation record itself (`findDelegation` above); where that
-/// module reads it (a strict read before a join or a question), the board's
-/// signers are given as hints.
+/// The context stake-records.js runs in, built from this wallet. Where that
+/// module reads the membership (`findDelegation`), callers that need every pool
+/// probed give it the board's signers as hints.
 ///
 /// The join in flight is kept per staking key (the web wallet's page holds one
 /// wallet, the extension's storage outlives a removed one), and the join's
@@ -456,19 +539,29 @@ export function stakeCtx() {
       try { own = JSON.parse(store.getItem(stakeRecords.PENDING_JOIN_KEY) || 'null')?.authHex === hex; } catch {}
       return (own ? await broadcastOwnHex(hex) : await broadcastRaw({ hex })).txid;
     },
-    signAuthorization,
+    signAuthorization, planAuthorization, signPlannedAuthorization,
     tipHeight,
     recordsV2Height: RECORDS_V2_HEIGHT ?? undefined,
     // tSEQ's rate on the node, read when a transaction is priced, and the node's minimum at it.
+    get ratesRead() { return RATES.read; },
     get feeRate() { return stakingFeeRate(); },
     get policyRate() { return stakingPolicyRate(); },
-    // The wallet's own transactions; `outgoing` marks one it sent (findKeyCoins
-    // counts a coin at the staking key as a join's only when this wallet paid it).
+    // Reference units per 1e8 atoms of another asset (a fee paid in it by a step this
+    // wallet replaces), as the node prices it; null when unpriced.
+    assetRate: (hex) => { try { return Number(A.feeRateFor(hex)); } catch { return null; } },
+    // The wallet's own transactions; `outgoing` marks one it sent and `allInputsMine`
+    // one every input of which was this wallet's (findKeyCoins: only such a payment's
+    // coin at the staking key is a join's; one co-signed beside others' inputs is not).
     walletTxs: () => {
       const out = [];
       let txs = []; try { txs = getWollet().transactions(); } catch {}
       for (const wtx of txs) {
-        try { out.push({ txid: wtx.txid().toString(), hex: wtx.tx().toString(), height: wtx.height() ?? null, outgoing: wtx.txType() === 'outgoing' }); } catch {}
+        try {
+          let allInputsMine = false;
+          try { const ins = wtx.inputs(); allInputsMine = ins.length > 0 && ins.every((o) => o.get() != null); } catch { allInputsMine = false; }
+          out.push({ txid: wtx.txid().toString(), hex: wtx.tx().toString(), height: wtx.height() ?? null,
+                     outgoing: wtx.txType() === 'outgoing', allInputsMine });
+        } catch {}
       }
       return out;
     },
@@ -547,7 +640,10 @@ export async function listStakes() {
   // A stake claimed back is in the wallet: it is forgotten here. Re-read before
   // writing, so a step recorded while this ran is kept.
   if (claimed.size) ctx.store.setItem(ctx.stakesKey, JSON.stringify(readStakes(ctx).filter((s) => !claimed.has(s.txid))));
-  return { supported: true, stakes: out, tip };
+  // What a join lends a pool: every stake of the key still counting (idle-stake.js
+  // countingAtoms), for the pools' shares with this stake in them (shareWith).
+  const counting = out.filter((x) => x.state === 'bonded' || x.state === 'unbondable').reduce((n, x) => n + BigInt(x.held), 0n);
+  return { supported: true, stakes: out, tip, counting: counting.toString() };
 }
 
 /// The Sequence token this wallet holds at its staking key: each stake still
@@ -578,7 +674,11 @@ export async function stakedSum({ maxAgeMs = 5 * 60_000, board = undefined } = {
     // the wallet's coins, and the wallet's scan does not watch that address, so
     // it is counted here, whether or not a membership is live.
     waiting = await waitingAtoms();
-  } catch { /* counted as last read */ if (last) { delegation = BigInt(last.delegation || 0); waiting = BigInt(last.waiting || 0); } }
+  } catch {
+    // Could not read whether the wallet is in a pool: never taken for "not in a pool".
+    // What was read before stands; with nothing read before, nothing is said.
+    return last || null;
+  }
   const v = { at: Date.now(), atoms: (stakes + delegation + waiting).toString(), stakes: stakes.toString(),
               delegation: delegation.toString(), waiting: waiting.toString() };
   all[pub] = v;
@@ -594,10 +694,12 @@ export async function forgetStakedSum() {
   } catch {}
 }
 
-// Reviews shown in the popup before anything is signed: what an unbond or a
-// withdrawal will be, worked out from the stake's state alone. The transaction is
-// built and signed only once the review is confirmed, and broadcast only if it
-// moves exactly what the review showed.
+// Take back (unbond) and Return to wallet (claim): planned without signing from
+// the stake's state and this worker's rates (stakeRecords.planUnbond /
+// planClaim), the fee at the shared size, the most it can be. Confirm reads the
+// rates and the stake again, signs, and pays the fee for the size built, never
+// more than shown (executeUnbond / executeClaim); a stake no longer as it was, or
+// a fee now under the network's minimum, sends nothing and opens the review again.
 const reviews = new Map();
 
 async function stakeStateOf(txid) {
@@ -608,69 +710,57 @@ async function stakeStateOf(txid) {
   return { ctx, entry, state: await stakeRecords.stakeState(ctx, entry, tip) };
 }
 
-/// The review of an unbond: the stake, the fee (out of the stake, at most 1% of
-/// it) and what goes into the unbonding output.
+/// The review of a take-back: the stake, the fee (out of the stake, at most 1% of
+/// it, at most what is shown) and at least what goes into the unbonding output.
 export async function prepareUnbond(txid) {
-  const { state } = await stakeStateOf(txid);
-  if (state.state !== 'unbondable') throw new Error('this stake cannot be unbonded yet');
-  const value = BigInt(state.stake.value);
   await freshRates(0);
-  let fee = stakeRecords.feeFor(stakeCtx(), 'unbond');
-  const cap = BigInt(lwk.unbondFeeCap(state.stake.value));
-  if (fee > cap) fee = cap;
+  const { ctx, state } = await stakeStateOf(txid);
+  if (state.state !== 'unbondable') throw new Error('this stake cannot be unbonded yet');
+  const plan = stakeRecords.planUnbond(ctx, state);
   const id = newReviewId();
-  const review = { id, kind: 'unbond', txid, stake: value.toString(), fee: fee.toString(), unbonding: (value - fee).toString(),
+  const review = { id, kind: 'unbond', txid, stake: String(plan.amount), fee: String(plan.fee), unbonding: String(plan.amount - plan.fee),
     depth: UNBOND_ANCHOR_DEPTH };
-  reviews.set(id, { ...review, shown: { kind: 'unbond', txid, amount: review.unbonding }, pub: stakeCtx().stakerPublicKey(), at: Date.now() });
+  reviews.set(id, { kind: 'unbond', txid, plan, shown: { kind: 'unbond', txid, fee: review.fee }, pub: ctx.stakerPublicKey(), at: Date.now() });
   return review;
 }
 
-/// The review of a withdrawal: the unbonding output back to a fresh unblinded
-/// address of this wallet, less the fee.
+/// The review of a return: the unbonding output back to a fresh unblinded address
+/// of this wallet, less a fee of at most what is shown.
 export async function prepareClaim(txid) {
-  const { state } = await stakeStateOf(txid);
-  if (state.state !== 'claimable') throw new Error('this stake cannot be withdrawn yet');
-  const value = BigInt(state.unbonding.value);
   await freshRates(0);
-  const fee = stakeRecords.feeFor(stakeCtx(), 'claim');
-  const address = getWollet().address(undefined).address().toUnconfidential().toString();
+  const { ctx, state } = await stakeStateOf(txid);
+  if (state.state !== 'claimable') throw new Error('this stake cannot be withdrawn yet');
+  const plan = stakeRecords.planClaim(ctx, state);
+  const address = reclaimAddress();
   const id = newReviewId();
-  const review = { id, kind: 'claim', txid, unbonding: value.toString(), fee: fee.toString(), out: (value - fee).toString(), address };
-  reviews.set(id, { ...review, shown: { kind: 'claim', txid, amount: review.out }, pub: stakeCtx().stakerPublicKey(), at: Date.now() });
+  const review = { id, kind: 'claim', txid, unbonding: String(plan.amount), fee: String(plan.fee), out: String(plan.back), address };
+  reviews.set(id, { kind: 'claim', txid, plan, address, shown: { kind: 'claim', txid, fee: review.fee }, pub: ctx.stakerPublicKey(), at: Date.now() });
   return review;
 }
 
 export function dropStakeReview(id) { reviews.delete(id); }
 
-/// The review confirmed: the transaction built and signed now, against the chain
-/// as it is now, and broadcast only if it moves what the review showed.
-/// `shown`: what the card showed ({ kind, txid of the stake, amount }); refused
-/// unless it is what the worker holds. `remember`: the idle-stake question's
-/// answer that this step carries out ({ txids, answer, withdraw }), kept here
-/// once the step is sent, so a popup closed at that moment loses nothing.
+/// The review confirmed: the rates and the stake read again, the step signed and
+/// checked against its plan, then sent. `shown`: what the card showed ({ kind,
+/// txid of the stake, fee }); refused unless it is what the worker holds.
+/// `remember`: the idle-stake question's answer this step carries out ({ txids,
+/// answer, withdraw }), kept here once the step is sent, so a popup closed at that
+/// moment loses nothing.
 export async function confirmStakeStep(id, shown, remember = null) {
-  const r = takeReview(reviews, id, shown, ['kind', 'txid', 'amount']);
+  const r = takeReview(reviews, id, shown, ['kind', 'txid', 'fee']);
+  await freshRates(0);
   const { ctx, state } = await stakeStateOf(r.txid);
-  let built;
-  if (r.kind === 'unbond') {
-    built = await stakeRecords.buildUnbond(ctx, state);
-    if (String(built.unbondingValue) !== r.unbonding) {
-      throw new Error(`the unbond would put ${built.unbondingValue} in the unbonding output, not the ${r.unbonding} shown; nothing was broadcast`);
-    }
-  } else {
-    built = await stakeRecords.buildClaim(ctx, state, r.address);
-    if (String(built.outValue) !== r.out) {
-      throw new Error(`the withdrawal would pay ${built.outValue}, not the ${r.out} shown; nothing was broadcast`);
-    }
-  }
-  const txid = await stakeRecords.broadcastStep(ctx, r.txid, r.kind, built);
+  const built = r.kind === 'unbond'
+    ? await stakeRecords.executeUnbond(ctx, r.plan, state)
+    : await stakeRecords.executeClaim(ctx, r.plan, state, r.address);
+  let txid;
+  try { txid = await stakeRecords.broadcastStep(ctx, r.txid, r.kind, built); } catch (e) { throw plainRefusal(e); }
   if (remember && Array.isArray(remember.txids) && remember.answer) {
     try { answerIdle(remember); } catch (e) { console.warn('[staking] the answer was not kept:', (e && e.message) ?? e); }
   }
   await forgetStakedSum();
-  return { txid, signing: built.signing };
+  return { txid, signing: built.signing, feeAtoms: String(built.feeAtoms ?? ''), vsize: built.vsize ?? null };
 }
-
 
 // ---- an idle stake ------------------------------------------------------------
 //
@@ -720,7 +810,8 @@ export async function idleQuestion() {
   if (!idle.length) return null;
   const plan = idleStake.withdrawPlan(idle, r.states);
   const blockMs = Number(board.block_seconds || 60) * 1000;
-  const pools = idleStake.poolsToOffer(board).map((p) => ({ ...p, verdict: idleStake.poolVerdict(p) }));
+  // Never a pool that would hold a third or more of all stake with this stake in it.
+  const pools = idleStake.poolsToOffer(board, 3, { stake: BigInt(r.counting || '0') }).map((p) => ({ ...p, verdict: idleStake.poolVerdict(p) }));
   // With none to offer: whether pools make blocks but none fits, or none makes blocks.
   const noPool = pools.length ? null : idleStake.whyNoPool(board);
   // Taking back acts on one stake, named when there are several: the first whose

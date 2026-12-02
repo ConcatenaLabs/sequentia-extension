@@ -7,7 +7,7 @@ test('the stakes of both locks are looked for: the height lock and the time lock
   assert.deepEqual(STAKE_CSVS, [43200, (1 << 22) | 2532]);
   assert.equal(isTimeCsv(HEIGHT_CSV), false);
   assert.equal(isTimeCsv(TIME_CSV), true);
-  assert.equal(lockWords(HEIGHT_CSV), 'a lock of 43,200 blocks');
+  assert.equal(lockWords(HEIGHT_CSV), 'a lock of about 30 days (43,200 blocks)');
   assert.equal(lockWords(TIME_CSV), 'a time lock of about 15 days');
 });
 

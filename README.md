@@ -282,59 +282,76 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   fee, quoted first, then broadcast on those fees only, with or without the
   operator.
 - **Stakes** — the Stake tab lists every stake of the wallet's staking key,
-  whichever wallet bonded it (the web wallet bonds with a lock of 43,200 blocks,
-  Ambra with a time lock of 2,532 units of 512 seconds, about 15 days), found on
-  the chain from the phrase alone. Once a stake's lock has passed, **Take back**
-  stops it counting as stake at once, its fee out of the stake and never above
-  1% of it; once the chain is anchored 2,016 Bitcoin blocks past that,
-  **Return to wallet** puts it back in the balance. The steps have Ambra's and
-  the web wallet's names (`vendor/stake-words.js`). Each is reviewed in the
-  popup, one stake per review, before its transaction is built and signed, and
-  broadcast only if it moves what the review showed.
+  whichever wallet bonded it (the web wallet and Ambra bond with the network's
+  minimum time lock, 2,532 units of 512 seconds, about 15 days; older stakes
+  have a lock of 43,200 blocks, about 30 days), found on the chain from the
+  phrase alone, each with how long its lock really lasts. Once a stake's lock
+  has passed, **Take back** stops it counting as stake at once, its fee out of
+  the stake and never above 1% of it; once the chain is anchored 2,016 Bitcoin
+  blocks past that, **Return to wallet** puts it back in the balance. The steps
+  have Ambra's and the web wallet's names (`vendor/stake-words.js`).
 - **Staking pool delegation** — the Stake tab lends an existing stake's weight
   to a pool (**Join this pool**), moves it to another pool (**Move to this
-  pool**), and takes it back (**Leave this pool**); each shows its review, with
-  its fee, before anything is sent. The staked coins never move. Joining keeps a
-  small amount with the pool (0.001 of the Sequence token, or more where the
-  fee rate needs it: always enough to pay for the next step), which leaving
-  returns less its fee; a move that would leave too little is refused with the
-  way forward (leave, then join). The network accepts a pool membership only
-  from a coin of the wallet's staking key, so joining is two transactions mined
-  together: a payment from the wallet to its staking key, then the membership
-  created from that coin, beside a statement signed by the staking key over this
-  chain, the membership and an expiry height 144 blocks past the tip. The wallet
-  signs one only once its explorer's first block is the chain its network signs
-  for. A membership not mined by that height can never be, so a join kept in
-  flight is built again from the coin it paid once its statement has expired or
-  is about to. Each fee is the built transaction's own size at tSEQ's rate on
-  the node, as every other tSEQ fee of the wallet. Each review is confirmed only
-  as shown, and none survives a lock. Both steps of a join are kept before either is sent, one join runs at a
-  time, and the wallet finishes a join in flight whenever it is unlocked; a new
-  join from the same coin replaces it, and one not finished within a day is
-  retired. Leaving shows a join still waiting for the network, which would then
-  put the wallet in its pool; a membership that cannot pay even the network's
-  minimum fee to leave says so, and the stake can still be taken back. A coin
-  an earlier join of this wallet left at the staking key (it was interrupted and
-  the browser forgot it) is shown on the pool card, counted in the balance, and
-  spent by the next join, which then pays nothing more; a coin anyone else paid
-  there, a pool's payouts included, is never taken for one.
+  pool**), and takes it back (**Leave this pool**). The staked coins never move.
+  The pool list is in the same order the idle-stake question suggests pools in:
+  pools that stay under a third of all stake with this wallet's stake in them
+  first, those producing their share first, the smallest first; a pool that
+  would hold a third or more is listed last and says so, as does a join's or a
+  move's review. Joining keeps a small amount with the pool (0.001 of the
+  Sequence token, or more where the fee rate needs it: always enough to pay for
+  the next step), which leaving returns less its fee, never leaving less than
+  1,000 atoms or the network's dust at today's rate; a move that would leave too
+  little is refused with the way forward (leave, then join). The network
+  accepts a pool membership only from a coin of the wallet's staking key, so
+  joining is two transactions mined together: a payment from the wallet to its
+  staking key, then the membership created from that coin, beside a statement
+  signed by the staking key over this chain, the membership and an expiry
+  height 144 blocks past the tip. The wallet signs one only once its explorer's
+  first block is the chain its network signs for.
+- **Every staking step runs as its review showed it, or asks again.** Nothing is
+  planned before the wallet has read today's network fees in this session
+  (until then the Stake tab says so, with Try again). A review is planned
+  without signing: the coin it uses, what it keeps with the pool, and its fee
+  at tSEQ's rate on the node (a leave's, a take-back's and a return's "at
+  most"). Confirm reads the fees again, then signs the step and sends it only
+  if it uses the same coin, keeps the same amount and pays no more than shown;
+  otherwise nothing is sent and the review opens again with today's figures. A
+  review is confirmed only as its card showed it, for the wallet open now, and
+  none survives ten minutes or a lock. A refusal by the network is said in
+  plain words, with where the coins are.
+- **A join in flight.** Both steps of a join are kept before either is sent,
+  one join runs at a time, and the wallet finishes a join in flight whenever it
+  is unlocked (never beside a membership that is live, and never before the
+  session's fees are read); a new join from the same coin replaces it, one not
+  finished within a day is retired, and a record still waiting with a step
+  built on it is replaced together, the review saying what it replaces. A join
+  is said to be kept only while it can still be finished. A coin this wallet
+  paid to its staking key in a payment all of whose inputs were its own (a join
+  that was interrupted and the browser forgot) is shown on the pool card,
+  counted in the balance, and spent by the next join, which then pays nothing
+  more; a coin that reached the key in a payment signed together with others is
+  shown and counted in its own sentence and never joined, and a coin anyone
+  else paid there, a pool's payouts included, is never taken for one.
 - **An idle stake** — a stake of the wallet's key makes blocks only through a
   pool: this wallet makes none, and the web wallet and Ambra bond with no
   committee key. When a stake counts and no pool has it, the popup asks once per
   stake, in the web wallet's words (`vendor/idle-stake.js`), whether to join a
-  pool with it (up to three producing pools whose payout policy is in force,
-  none holding a third or more of all stake, those producing their share first,
-  then the smallest) or take it back (one stake, named when there are several:
-  its review at once where the lock has passed, else a reminder). It asks only on a
-  complete reading, and each answer's review, progress and errors are shown in
-  the question itself; the answer is kept only once it is carried out, so a
-  cancelled or failed one asks again. "Not now" is an answer too. The wallet
-  signs no step of taking a stake back by itself: once the lock of a stake set
-  to be taken back has passed, and again once it can return to the wallet, the
-  popup shows a notice when it is opened, at most once per opening, and only its
-  button builds that step and opens its review.
-  Its line offers "Take back now" and "Keep staked", and the reminder is
-  dropped once the stake is in a pool again.
+  pool with it or take it back (one stake, named when there are several: its
+  review at once where the lock has passed, else a reminder). A pool is
+  suggested only when it is declared, eligible and producing, its payout policy
+  in force pays its members (split or lottery) and keeps less than all of it,
+  no change to it is announced, and it would stay under a third of all stake
+  with this wallet's stake in it; up to three, those producing their share
+  first, then the smallest. The question asks only on a complete reading;
+  Join, Take back and Not now stay in view below the scrolling pools; each
+  answer's review, progress and errors are shown in the question itself, and
+  the answer is kept only once it is carried out, so a cancelled or failed one
+  asks again. "Not now" is an answer too. The wallet signs no step of taking a
+  stake back by itself: once the lock of a stake set to be taken back has
+  passed, and again once it can return to the wallet, the popup shows a notice
+  when it is opened, at most once per opening, and only its button builds that
+  step and opens its review. Its line offers "Take back now" and "Keep staked",
+  and the reminder is dropped once the stake is in a pool again.
 
 Not included in the popup (use the [web wallet](https://sequentiatestnet.com/wallet)
 or the desktop node wallet): creating a stake, running a pool, asset

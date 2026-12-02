@@ -102,9 +102,6 @@ export const STATEMENT_BLOCKS = 144;
 // A stored join whose statement expires within this many blocks is rebuilt
 // rather than sent again: it could be mined, but likely not in time.
 export const REBUILD_MARGIN = 6;
-// Added to a measured size before its fee is set: a rebuilt transaction's
-// signature can be a byte longer than the one measured.
-const SIZE_MARGIN = 1;
 
 // What a record must hold, the node wallet's rule (MinDelegationRecordAmount and
 // DefaultDelegationRecordAmount in src/wallet/rpc/spend.cpp): every move pays
@@ -123,7 +120,8 @@ export function joinRecordAtoms(ctx){
   return n > RECORD_ATOMS ? n : RECORD_ATOMS;
 }
 // A move the record cannot afford, said in plain words with the way forward.
-export const MOVE_UNAFFORDABLE = 'Moving now would leave too little with this pool to pay for leaving it later. '
+// Ambra's words: the record keeps enough for one more move, which also covers a leave.
+export const MOVE_UNAFFORDABLE = 'Moving now would leave too little with this pool to pay for a move after it. '
   + 'Leave this pool, then join the other one.';
 
 // Leaving pays the wallet's rate when the membership holds enough, otherwise
@@ -156,6 +154,66 @@ export function floorFeeAtoms(ctx, vsize){
 }
 export const LEAVE_UNAFFORDABLE = 'At today\u2019s network fees, leaving this pool costs more than the membership holds. '
   + 'Your stake is not affected and can still be taken back; the membership can be left once fees are lower.';
+
+// ---------------------------------------------------------------- what every step keeps to
+
+// No staking step is built, and no stored join is sent again, before the page has read the
+// network's fee rates in this session: rates kept from an earlier visit can be stale either way,
+// and a step built on them is refused by the network or overpays. `ctx.ratesRead` is false until
+// the page's first successful read this session.
+export const RATES_NOT_READ = 'Today\u2019s network fees have not been read yet, so nothing was built. Nothing was done.';
+function requireRates(ctx){
+  if (ctx.ratesRead === false){ const e = new Error(RATES_NOT_READ); e.code = 'rates-not-read'; throw e; }
+}
+// A step runs exactly as its review showed it, or not at all: the coin it named, the amount it
+// keeps with the pool, a fee no higher than the one shown. When that can no longer be done (the
+// network's fee moved, or a coin it used is gone), nothing is sent and the page shows the review
+// again with today's figures.
+export const STEP_CHANGED = 'Something changed since this was shown: the network\u2019s fee, or a coin it uses. '
+  + 'Nothing was sent. Here it is again with today\u2019s figures.';
+function stepChanged(why){ const e = new Error(STEP_CHANGED); e.code = 'step-changed'; e.why = why; throw e; }
+
+// The network's refusal of a step, in plain words: what happened to the coins, and what to do.
+// The node's own words never reach the page.
+export const REFUSED_FEE = 'The network did not take this step: its fee is less than the network asks for today. '
+  + 'Nothing moved; your coins are where they were. Open the step again to see today\u2019s figures.';
+export const REFUSED_OTHER = 'The network did not take this step. Nothing moved; your coins are where they were. '
+  + 'Try again in a few minutes.';
+const FEE_REFUSAL = /min relay fee not met|insufficient fee|rejecting replacement|not enough additional fees|\bdust\b|mempool min fee|insufficient priority/i;
+const NODE_REFUSAL = /sendrawtransaction|RPC error|bad-txns|txn-mempool-conflict|missing-?inputs|missingorspent|non-final|non-BIP68-final|bad-delegation|bad-record|bad-unbond|too-long-mempool-chain|HTTP 400/i;
+export function refusalWords(e){
+  const m = String((e && e.message) || e || '');
+  if (FEE_REFUSAL.test(m)) return REFUSED_FEE;
+  if (NODE_REFUSAL.test(m)) return REFUSED_OTHER;
+  return null;
+}
+const nodeRefused = (e) => refusalWords(e) != null;
+
+// Settle the fee of a step built by `build(fee)` on the size actually built, never above `most`
+// (what its review showed, or less): the wallet's rate on the built size, as the node counts
+// that size (no margin), and never under the network's minimum on it. A fee that settles within
+// two vbytes over the rate is taken, since a rebuilt signature can be a byte longer or shorter.
+// When even `most` is under the minimum, the step has changed: nothing is sent; and when the
+// minimum is more than the step can pay at all (`unaffordable(floor)` says so), it is refused.
+async function feeAtMostShown(ctx, most, build, unaffordable = () => false){
+  most = BigInt(most);
+  let fee = most, ok = null;
+  for (let attempt = 0; attempt < 3; attempt++){
+    const built = await build(fee);
+    const vsize = measuredVsize(ctx, built.rawHex);
+    const floor = floorFeeAtoms(ctx, vsize);
+    if (unaffordable(floor)) refuseUnaffordableLeave();
+    if (floor > most) stepChanged('fee');
+    let want = feeForSize(ctx, vsize);
+    if (want < floor) want = floor;
+    if (want > most) want = most;
+    if (fee >= floor) ok = { ...built, feeAtoms: fee, vsize };
+    if (fee >= want && fee - want <= feeForSize(ctx, 2)) return ok;
+    fee = want;
+  }
+  if (ok) return ok;
+  stepChanged('fee');
+}
 function refuseUnaffordableLeave(){ const e = new Error(LEAVE_UNAFFORDABLE); e.code = 'leave-unaffordable'; throw e; }
 
 // A stored join is rebuilt or sent again only within this long of the click
@@ -276,7 +334,7 @@ export async function feeAtMeasuredSize(ctx, kind, build, { least } = {}){
   for (let attempt = 0; attempt < 3; attempt++){
     const built = await build(fee);
     const vsize = measuredVsize(ctx, built.rawHex);
-    const due = atLeast(feeForSize(ctx, vsize + SIZE_MARGIN), vsize + SIZE_MARGIN);
+    const due = atLeast(feeForSize(ctx, vsize), vsize);
     if (fee >= due) return { ...built, feeAtoms: fee, vsize };
     fee = due;
   }
@@ -476,6 +534,15 @@ export async function findDelegation(ctx, { strict = false } = {}){
   const candidates = [...byOutpoint.values()];
   if (!candidates.length) return null;
   const retired = readStore(ctx, RETIRED_JOIN_KEY, null);
+  let stuck = null;
+  const stuckBehind = async () => {
+    if (stuck) return stuck;
+    try {
+      const b = await waitingBehind(ctx, retired.replaces);
+      stuck = new Set(b && b.txs ? b.txs.map((t) => t.txid) : []);
+    } catch (e) { if (strict) throw e; stuck = new Set([retired.replaces]); }
+    return stuck;
+  };
   // Unconfirmed first (it is the most recent thing that happened), then by
   // height descending: a move spends the old record and creates a new one, so
   // the most recent unspent record is the one in force.
@@ -510,9 +577,10 @@ export async function findDelegation(ctx, { strict = false } = {}){
       const st = await json(ctx, `/tx/${c.txid}/status`);
       if (!st) continue;                            // not on chain nor in the mempool
       c.confirmed = !!st.confirmed;
-      // A retired join's record, still waiting in the mempool, is not this
-      // wallet's delegation: the next Join replaces it.
-      if (!c.confirmed && retired && c.txid === retired.replaces) continue;
+      // A retired join's record, still waiting in the mempool, and any step
+      // built on it since (another device's move), are not this wallet's
+      // delegation: the next Join replaces all of them.
+      if (!c.confirmed && retired && (await stuckBehind()).has(c.txid)) continue;
       // A join still in the mempool beside a confirmed live record of this key
       // can never be mined (one live record per key; a join spends no record):
       // another page or device joined first, and the confirmed one is in force.
@@ -544,11 +612,13 @@ async function confirmedLive(ctx, rest, seen, strict){
 
 // ---------------------------------------------------------------- stakes
 
-// The two locks a Sequentia wallet bonds with, both the network's shortest: a
-// height-based CSV of 43,200 blocks (this wallet and the extension), which
-// consensus counts in 30-second slots, and a time-based CSV of 2,532 units of
-// 512 seconds (Ambra), ceil(43,200 × 30 / 512). A stake of this wallet's key
-// under either is found, shown and unbonded here, whichever wallet made it.
+// The two locks a Sequentia wallet has bonded with, both the network's shortest
+// as consensus judges them (43,200 slots of 30 seconds, 15 days): a time-based
+// CSV of 2,532 units of 512 seconds, ceil(43,200 × 30 / 512), which this wallet
+// and Ambra bond with, and a height-based CSV of 43,200 blocks, which consensus
+// counts in 30-second slots but lasts about 30 days at a block a minute, and
+// which this wallet bonded with before. A stake of this wallet's key under
+// either is found, shown and taken back here, whichever wallet made it.
 export const HEIGHT_CSV = 43200;
 export const TIME_CSV = (1 << 22) | 2532;
 export const STAKE_CSVS = [HEIGHT_CSV, TIME_CSV];
@@ -593,7 +663,7 @@ export async function findStakes(ctx, csv){
 // transaction has no change.
 function buildCreate(ctx, { coinTxHex, coinVout, coinAtoms, signer, tip, fee }){
   const record = BigInt(coinAtoms) - BigInt(fee);
-  if (record < minRecordAtoms(ctx)) throw new Error('what this join would put with the pool could not pay for leaving it; nothing was sent');
+  if (record < minRecordAtoms(ctx)) throw new Error(JOIN_COIN_SHORT);
   const built = ctx.lwk.buildDelegationCreateTx({
     mnemonic: ctx.mnemonic(),
     coinTxHex,
@@ -620,14 +690,19 @@ function noStatementRefused(built){
 // there itself and no record spent: a join whose two steps this browser no
 // longer remembers (it was interrupted, then the browser's storage was cleared,
 // or the phrase was opened elsewhere, or another browser joined first). A coin
-// counts only when a transaction this wallet sent made it (`walletTxs`, marked
-// `outgoing`). The same script receives what others pay it: a pool's payouts,
-// a block reward, anyone's payment. Those are never a join's coin; they stay
-// what the rewards list says they are. Answers [{ txid, vout, atoms,
+// counts only when a transaction this wallet sent made it, every input of which
+// was this wallet's (`walletTxs`, marked `outgoing` and `allInputsMine`): a
+// transaction this wallet only co-signed beside others' inputs is not a join's.
+// The same script receives what others pay it: a pool's payouts, a block
+// reward, anyone's payment. Those are never a join's coin; they stay what the
+// rewards list says they are. Answers [{ txid, vout, atoms,
 // confirmed }], largest first.
-export async function findKeyCoins(ctx){
+export async function findKeyCoins(ctx, { cosigned = false } = {}){
   let spk; try { spk = ctx.stakerScript(); } catch { return []; }
-  const sent = new Set((ctx.walletTxs ? ctx.walletTxs() : []).filter(t => t.outgoing).map(t => t.txid));
+  // With `cosigned`, the other kind instead: coins at the key from a transaction this wallet
+  // signed beside inputs that were not its own. Never a join's, still the person's.
+  const sent = new Set((ctx.walletTxs ? ctx.walletTxs() : [])
+    .filter(t => t.outgoing && (cosigned ? t.allInputsMine !== true : t.allInputsMine === true)).map(t => t.txid));
   if (!sent.size) return [];
   const policy = String(ctx.network.policyAsset()).toLowerCase();
   const utxos = (await json(ctx, `/scripthash/${await explorerScriptHash(spk)}/utxo`)) || [];
@@ -649,67 +724,210 @@ export async function joinableKeyCoins(ctx){
   const coins = (await findKeyCoins(ctx)).filter(c => c.atoms >= need);
   // A retired join's coin, still spent by its waiting record: a Join replaces
   // that record from it, paying the old record's fee and the node's increment.
+  // The join replaces it and everything built on it since (a move or a leave from another
+  // device), paying for all of them and the node's increment (replacementFeeAtoms).
   const r = readStore(ctx, RETIRED_JOIN_KEY, null);
   if (r){
     const os = await json(ctx, `/tx/${r.txid}/outspend/${r.vout}`);
     if (os && os.spent && os.txid === r.replaces && !(os.status && os.status.confirmed)){
-      const replacesFee = BigInt(r.replacesFee || 0);
-      const fee = feeFor(ctx, 'create'), bump = replacesFee + floorFeeAtoms(ctx, VBYTES.create);
-      if (BigInt(r.atoms) >= minRecordAtoms(ctx) + (fee > bump ? fee : bump))
-        coins.unshift({ txid: r.txid, vout: Number(r.vout), atoms: BigInt(r.atoms), confirmed: true, replaces: r.replaces, replacesFee });
-    } else writeStore(ctx, RETIRED_JOIN_KEY, null);  // spent for good, or free again (then found above)
+      const behind = await waitingBehind(ctx, r.replaces);
+      if (behind && behind.txs){
+        let least = null; try { least = replacementFeeAtoms(ctx, behind, VBYTES.create); } catch { least = null; }
+        const fee = feeFor(ctx, 'create');
+        if (least != null && BigInt(r.atoms) >= minRecordAtoms(ctx) + (fee > least ? fee : least))
+          coins.unshift({ txid: r.txid, vout: Number(r.vout), atoms: BigInt(r.atoms), confirmed: true,
+                          replaces: { txid: r.replaces, joinedAt: r.joinedAt ?? null, signer: r.signer ?? null, behind } });
+      }
+    } else writeStore(ctx, RETIRED_JOIN_KEY, null);  // mined, or free again (then found above)
   }
   return coins;
 }
 // Every coin this wallet paid to its staking key and no record spent, with
 // `joinable` set on those the next join can be finished from: what the page
 // counts in the balance and shows, whether or not a membership is live.
+// A coin from a transaction this wallet only co-signed is kept in view too, marked `cosigned`:
+// it is the person's and counted, but no join uses it.
 export async function keptKeyCoins(ctx){
   const key = (c) => c.txid + ':' + c.vout;
   const all = await findKeyCoins(ctx), joinable = await joinableKeyCoins(ctx);
   const can = new Set(joinable.map(key));
   const out = all.map((c) => ({ ...c, joinable: can.has(key(c)) }));
   for (const c of joinable) if (!all.some((a) => key(a) === key(c))) out.push({ ...c, joinable: true });
+  for (const c of await findKeyCoins(ctx, { cosigned: true })) out.push({ ...c, joinable: false, cosigned: true });
   return out;
 }
 export async function joinableKeyCoin(ctx){
   return (await joinableKeyCoins(ctx))[0] || null;
 }
 
-// Build both transactions of a join, broadcasting nothing: the payment from
-// the wallet to its own staking key, and the record's transaction spending it.
-// With `keyCoin` (from joinableKeyCoin), that coin is spent and nothing is paid.
-export async function prepareJoin(ctx, target, { keyCoin } = {}){
+// A join, worked out without signing anything: what its review shows. `keyCoin` (from
+// joinableKeyCoin) is spent when given, and nothing is paid; otherwise the wallet pays its
+// staking key the record and the record's fee, in a payment `ctx.planAuthorization` builds
+// unsigned. The record's fee is priced at the shared size (VBYTES.create), the most it can be,
+// and is what the record's transaction pays, so what is kept with the pool is what the review
+// shows. A join replacing a retired one's waiting record pays at least replacementFeeAtoms.
+export async function planJoin(ctx, target, { keyCoin } = {}){
+  requireRates(ctx);
   target = String(target || '').trim().toLowerCase();
-  if (!/^0[23][0-9a-f]{64}$/.test(target)) throw new Error('pick a pool above, or paste its 66-character signer key');
+  if (!/^0[23][0-9a-f]{64}$/.test(target)) throw new Error(BAD_POOL_KEY);
   const controller = ctx.stakerPublicKey();
   if (target === controller) throw new Error('that is your own staking key; delegating to yourself is what already happens with no pool at all');
+  if (keyCoin){
+    let createFee = feeFor(ctx, 'create');
+    if (keyCoin.replaces){
+      const least = replacementFeeAtoms(ctx, keyCoin.replaces.behind, VBYTES.create);
+      if (least > createFee) createFee = least;
+    }
+    const recordAtoms = BigInt(keyCoin.atoms) - createFee;
+    if (recordAtoms < minRecordAtoms(ctx)) throw new Error(JOIN_COIN_SHORT);
+    const rp = keyCoin.replaces;
+    return { kind: 'join', signer: target, recordAtoms, createFee, payment: null,
+             keyCoin: { txid: keyCoin.txid, vout: Number(keyCoin.vout), atoms: BigInt(keyCoin.atoms) },
+             replaces: rp ? { txid: rp.txid, joinedAt: rp.joinedAt, signer: rp.signer,
+                              after: rp.behind.txs.slice(1).map((t) => t.kind) } : null };
+  }
+  const recordAtoms = joinRecordAtoms(ctx), createFee = feeFor(ctx, 'create');
+  // A context without an unsigned build (the regtest tools) signs its payment on Confirm only.
+  const payment = ctx.planAuthorization
+    ? await ctx.planAuthorization(controller, recordAtoms + createFee)
+    : { atoms: recordAtoms + createFee, fee: null };
+  return { kind: 'join', signer: target, recordAtoms, createFee, payment, keyCoin: null, replaces: null };
+}
+export const JOIN_COIN_SHORT = 'what this join would put with the pool could not pay for leaving it; nothing was sent';
+export const BAD_POOL_KEY = 'Pick a pool above, or paste a pool\u2019s key.';
+
+// A planned join, signed now (on Confirm) and checked against its plan, broadcasting nothing:
+// the coin it named is the coin used, the record holds what was shown, and no fee is higher
+// than shown and none under the network's minimum (or the replacement's) on the built size.
+// Otherwise nothing is sent and the step has changed (code 'step-changed').
+export async function executeJoin(ctx, plan){
+  requireRates(ctx);
   await checkGenesis(ctx);
   const tip = await chainTip(ctx);
-  if (keyCoin){
-    const coinTxHex = await text(ctx, `/tx/${keyCoin.txid}/hex`);
-    // Replacing a waiting record of the same coin: more than its fee, by the
-    // node's incremental relay fee on this transaction's size.
-    const least = keyCoin.replaces ? (v) => BigInt(keyCoin.replacesFee || 0) + floorFeeAtoms(ctx, v) : undefined;
-    const create = await feeAtMeasuredSize(ctx, 'create', (fee) =>
-      buildCreate(ctx, { coinTxHex, coinVout: keyCoin.vout, coinAtoms: keyCoin.atoms, signer: target, tip, fee }), { least });
-    return { signer: target, authHex: coinTxHex, authTxid: keyCoin.txid, authFee: null, coinVout: keyCoin.vout,
-             coinAtoms: keyCoin.atoms, keyCoin: true, replaces: keyCoin.replaces ?? null,
-             createHex: create.rawHex, createTxid: create.txid, recordAtoms: BigInt(create.recordValue),
-             createFee: create.feeAtoms, createVsize: create.vsize, expiry: create.expiryHeight };
+  const enough = (fee, vsize, least = 0n) => fee >= floorFeeAtoms(ctx, vsize) && fee >= least;
+  if (plan.keyCoin){
+    const c = plan.keyCoin;
+    const os = await json(ctx, `/tx/${c.txid}/outspend/${c.vout}`);
+    let behind = null;
+    if (plan.replaces){
+      behind = await waitingBehind(ctx, plan.replaces.txid);
+      if (behind && behind.mined){
+        writeStore(ctx, RETIRED_JOIN_KEY, null);
+        const e = new Error(EARLIER_JOIN_MINED); e.code = 'earlier-join-mined'; throw e;
+      }
+      if (os && os.spent && os.txid !== plan.replaces.txid) stepChanged('coin');
+    } else if (os && os.spent) stepChanged('coin');
+    const coinTxHex = await text(ctx, `/tx/${c.txid}/hex`);
+    const built = buildCreate(ctx, { coinTxHex, coinVout: c.vout, coinAtoms: c.atoms, signer: plan.signer, tip, fee: plan.createFee });
+    const vsize = measuredVsize(ctx, built.rawHex);
+    const least = behind && behind.txs ? replacementFeeAtoms(ctx, behind, vsize) : 0n;
+    if (!enough(plan.createFee, vsize, least)) stepChanged('fee');
+    return { signer: plan.signer, authHex: coinTxHex, authTxid: c.txid, authFee: null, coinVout: c.vout,
+             coinAtoms: c.atoms, keyCoin: true, replaces: plan.replaces ? plan.replaces.txid : null,
+             createHex: built.rawHex, createTxid: built.txid, recordAtoms: BigInt(built.recordValue),
+             createFee: plan.createFee, createVsize: vsize, expiry: built.expiryHeight };
   }
-  let auth = null;
-  const recordAtoms = joinRecordAtoms(ctx);
-  const create = await feeAtMeasuredSize(ctx, 'create', async (fee) => {
-    // Exactly the record and its fee, so the record's transaction has no change.
-    auth = await ctx.signAuthorization(controller, recordAtoms + fee);
-    return buildCreate(ctx, { coinTxHex: auth.hex, coinAtoms: recordAtoms + fee, signer: target, tip, fee });
-  });
-  return { signer: target, authHex: auth.hex, authTxid: auth.txid, authFee: auth.fee ?? null,
-           coinAtoms: recordAtoms + create.feeAtoms, keyCoin: false,
-           createHex: create.rawHex, createTxid: create.txid, recordAtoms,
-           createFee: create.feeAtoms, createVsize: create.vsize, expiry: create.expiryHeight };
+  const coinAtoms = plan.recordAtoms + plan.createFee;
+  const auth = ctx.signPlannedAuthorization
+    ? await ctx.signPlannedAuthorization(plan.payment)          // refuses (step-changed) when its coins are gone
+    : await ctx.signAuthorization(ctx.stakerPublicKey(), coinAtoms);
+  if (plan.payment.fee != null && (auth.fee == null || BigInt(auth.fee) !== BigInt(plan.payment.fee))) stepChanged('fee');
+  if (auth.fee != null && !enough(BigInt(auth.fee), measuredVsize(ctx, auth.hex))) stepChanged('fee');
+  const built = buildCreate(ctx, { coinTxHex: auth.hex, coinAtoms, signer: plan.signer, tip, fee: plan.createFee });
+  const vsize = measuredVsize(ctx, built.rawHex);
+  if (!enough(plan.createFee, vsize)) stepChanged('fee');
+  if (BigInt(built.recordValue) !== plan.recordAtoms) stepChanged('record');
+  return { signer: plan.signer, authHex: auth.hex, authTxid: auth.txid, authFee: auth.fee ?? null,
+           coinAtoms, keyCoin: false, replaces: null,
+           createHex: built.rawHex, createTxid: built.txid, recordAtoms: BigInt(built.recordValue),
+           createFee: plan.createFee, createVsize: vsize, expiry: built.expiryHeight };
 }
+// Both at once, for what has no review between them (the regtest tools).
+export async function prepareJoin(ctx, target, opts = {}){
+  return executeJoin(ctx, await planJoin(ctx, target, opts));
+}
+
+// ---------------------------------------------------------------- replacing a waiting record
+
+// What replacing a waiting record takes out of the mempool: the record's own transaction and every
+// unconfirmed transaction built on it since (a move or a leave made on another device or page, and
+// anything after those). Answers null when the network no longer knows the record, { mined: true }
+// when it (or anything after it) is in a block, or { txs } in the order found, each { txid, vsize,
+// fees: [{ asset, atoms }], kind } with kind 'join' (the record itself), 'move', 'leave' or
+// 'other'. Any lookup that does not answer throws.
+const MAX_EVICTED = 100;   // the node replaces at most this many (MAX_BIP125_REPLACEMENT_CANDIDATES)
+export const TOO_MUCH_BEHIND = 'Too much has been built on your earlier join for the network to replace it. Nothing was sent; '
+  + 'try again once the network has taken it or let it go.';
+export const UNPRICED_BEHIND = 'Something built on your earlier join pays its fee in an asset this wallet has no price for, so '
+  + 'the cost of replacing it cannot be worked out. Nothing was sent; try again once the network has taken it or let it go.';
+export async function waitingBehind(ctx, recordTxid){
+  const st = await json(ctx, `/tx/${recordTxid}/status`);
+  if (!st) return null;
+  if (st.confirmed) return { mined: true };
+  let mine = null; try { mine = ctx.stakerPublicKey(); } catch {}
+  const recordsIn = (hex) => { try { return ctx.lwk.findDelegationRecords(hex, mine) || []; } catch { return []; } };
+  const txs = [], queue = [{ txid: recordTxid, fromRecord: false }], seen = new Set([recordTxid]);
+  while (queue.length){
+    const { txid, fromRecord } = queue.shift();
+    const hex = await text(ctx, `/tx/${txid}/hex`);
+    const t = parseTx(hex);
+    const records = new Set(recordsIn(hex).map((f) => Number(f.vout)));
+    const kind = !txs.length ? 'join' : records.size ? 'move' : fromRecord ? 'leave' : 'other';
+    txs.push({ txid, kind, vsize: measuredVsize(ctx, hex),
+               fees: t.outputs.filter((o) => o.script === '' && o.value != null).map((o) => ({ asset: o.asset, atoms: o.value })) });
+    for (let n = 0; n < t.outputs.length; n++){
+      const o = t.outputs[n];
+      if (o.script === '' || (o.script.startsWith('6a') && !records.has(n))) continue;   // the fee and statements: never spent
+      const os = await json(ctx, `/tx/${txid}/outspend/${n}`);
+      if (!os || !os.spent || !os.txid || seen.has(os.txid)) continue;
+      if (os.status && os.status.confirmed) return { mined: true };
+      seen.add(os.txid);
+      if (seen.size > MAX_EVICTED){ const e = new Error(TOO_MUCH_BEHIND); e.code = 'too-much-behind'; throw e; }
+      queue.push({ txid: os.txid, fromRecord: records.has(n) });
+    }
+  }
+  return { txs };
+}
+
+// Reference units per 1e8 atoms of `asset` (display hex), as the page reads them: tSEQ's from
+// `ctx.policyRate`, any other asset's from `ctx.assetRate`. Null when unknown.
+function rateOf(ctx, asset){
+  const policy = String(ctx.network.policyAsset()).toLowerCase();
+  if (!asset || String(asset).toLowerCase() === policy) return BigInt(Math.trunc(Number(ctx.policyRate ?? 100000000)));
+  const r = ctx.assetRate ? ctx.assetRate(String(asset).toLowerCase()) : null;
+  return r != null && Number(r) > 0 ? BigInt(Math.trunc(Number(r))) : null;
+}
+// The reference value of a transaction's fee, as the node values it: each fee at its asset's
+// rate, rounded down (ExchangeRateMap::ConvertAmountToValue).
+function feeValue(ctx, tx){
+  let v = 0n;
+  for (const f of tx.fees){
+    const r = rateOf(ctx, f.asset);
+    if (r == null){ const e = new Error(UNPRICED_BEHIND); e.code = 'unpriced-behind'; throw e; }
+    v += (BigInt(f.atoms) * r) / SCALE;
+  }
+  return v;
+}
+// The least tSEQ fee a replacement of `vsize` vbytes must pay to take the place of `behind`
+// (waitingBehind), by the node's rule (policy/rbf.cpp; validation.cpp ReplacementChecks), all in
+// reference value: at least the fees of everything it evicts plus the incremental relay fee (100
+// per 1000 vB, rounded up) on its own size, and a higher fee rate than the record it conflicts
+// with directly (per 1000 vB, rounded down on both sides, as CFeeRate counts it). Then the tSEQ
+// atoms worth that, rounded up, which the node values at no less.
+export function replacementFeeAtoms(ctx, behind, vsize){
+  const v = BigInt(vsize);
+  let ref = 0n;
+  for (const t of behind.txs) ref += feeValue(ctx, t);
+  ref += (BigInt(FLOOR_RATE) * v + 999n) / 1000n;
+  const rec = behind.txs[0];
+  const recRate = (feeValue(ctx, rec) * 1000n) / BigInt(rec.vsize);
+  const byRate = ((recRate + 1n) * v + 999n) / 1000n;
+  if (byRate > ref) ref = byRate;
+  const R = BigInt(Math.trunc(Number(ctx.policyRate ?? 100000000)));
+  return (ref * SCALE + R - 1n) / R;
+}
+// A retired join's record that the network took after all: the wallet is in that pool.
+export const EARLIER_JOIN_MINED = 'Your earlier join was taken by the network after all, so this wallet is already in its pool. Nothing was sent.';
 
 export const JOIN_IN_FLIGHT = 'Another page of this wallet is joining a pool. Nothing was sent from this one.';
 // A join retired while its record still waited in the mempool: its coin, the
@@ -717,11 +935,8 @@ export const JOIN_IN_FLIGHT = 'Another page of this wallet is joining a pool. No
 // replaces that record from the same coin (paying more than it, by the node's
 // replacement rule); until then the record is not shown as a delegation.
 export const RETIRED_JOIN_KEY = 'swk.sequentia.retiredJoin';
-// The explicit fee a transaction pays (its output with an empty script).
-function feeOf(hex){
-  try { return parseTx(hex).outputs.filter(o => o.script === '' && o.value != null).reduce((t, o) => t + o.value, 0n); }
-  catch { return 0n; }
-}
+export const JOIN_HALF = 'The network did not take the membership. What was paid for it stays yours and counted in your balance, '
+  + 'and the next Join uses it, so nothing is paid twice.';
 export const JOIN_PENDING = 'An earlier join of this wallet is still being finished. Nothing was sent; try again in a few minutes.';
 // A join may take the place of the stored one when it spends the same coin: the
 // stored one's record was never mined, and this one finishes it.
@@ -773,8 +988,22 @@ export async function commitJoin(ctx, p){
                                       coinVout: p.coinVout ?? null, coinAtoms: String(p.coinAtoms),
                                       createHex: p.createHex, createTxid: p.createTxid,
                                       expiry: p.expiry, time: now(ctx) });
-  const authTxid = p.keyCoin ? p.authTxid : await ctx.broadcast(p.authHex);
-  const createTxid = await ctx.broadcast(p.createHex);
+  // A refusal by the network ends the join: it is not kept to be sent again, which would only
+  // be refused again (and, before this session's rates were read, was: RV162 L4, KR227 3).
+  let authTxid = p.authTxid;
+  if (!p.keyCoin){
+    try { authTxid = await ctx.broadcast(p.authHex); }
+    catch (e) { if (nodeRefused(e)) writeStore(ctx, PENDING_JOIN_KEY, null); throw e; }
+  }
+  let createTxid;
+  try { createTxid = await ctx.broadcast(p.createHex); }
+  catch (e) {
+    if (!nodeRefused(e)) throw e;
+    writeStore(ctx, PENDING_JOIN_KEY, null);
+    // The payment went through: its coin waits at the staking key, counted, for the next Join.
+    if (!p.keyCoin){ const h = new Error(JOIN_HALF); h.code = 'join-half'; h.cause = e; throw h; }
+    throw e;
+  }
   if (p.replaces) writeStore(ctx, RETIRED_JOIN_KEY, null);  // its waiting record is replaced
   return { authTxid, createTxid };
 }
@@ -854,11 +1083,14 @@ function scriptNum(bytes){
 //   'retired'     clicked more than a day ago and not mined: nothing is sent;
 //                 the coin, if paid, waits for a fresh Join (one still spent by
 //                 a waiting record is replaced from the same coin)
+//   'no-rates'    nothing was done: this session's fee rates are not read yet
 //   'abandoned'   the payment can never be mined (its coins were spent
 //                 elsewhere): nothing moved
 export async function resumeJoin(ctx){
   const p = readStore(ctx, PENDING_JOIN_KEY, null);
   if (!p) return 'none';
+  // Nothing is sent again on the rates of an earlier visit.
+  if (ctx.ratesRead === false) return 'no-rates';
   const created = await json(ctx, `/tx/${p.createTxid}/status`);
   if (created && created.confirmed){ writeStore(ctx, PENDING_JOIN_KEY, null); return 'confirmed'; }
   // Acted on only within a day of the click, even while its record waits in the
@@ -869,7 +1101,7 @@ export async function resumeJoin(ctx){
     const coin = storedCoin(ctx, p);
     if (coin.vout != null && coin.atoms != null)
       writeStore(ctx, RETIRED_JOIN_KEY, { txid: p.authTxid, vout: coin.vout, atoms: String(coin.atoms), replaces: p.createTxid,
-                                          replacesFee: String(feeOf(p.createHex)), time: now(ctx) });
+                                          joinedAt: p.time || null, signer: p.signer || null, time: now(ctx) });
     writeStore(ctx, PENDING_JOIN_KEY, null);
     return 'retired';
   }
@@ -944,49 +1176,70 @@ function spendRecipe(ctx, deleg, tip){
   };
 }
 
+// The record a step was planned on is still the live one, unchanged.
+const sameRecord = (plan, deleg) => !!deleg && !!deleg.confirmed && deleg.txid === plan.record.txid
+  && Number(deleg.vout) === Number(plan.record.vout) && BigInt(deleg.atoms) === plan.record.atoms;
+const recordOf = (deleg) => ({ txid: deleg.txid, vout: Number(deleg.vout), atoms: BigInt(deleg.atoms), signer: deleg.signer });
+
 // Re-point the record at another pool: one transaction spending the old record
 // and creating the new one. Consensus allows one live record per staking key,
 // so two separate transactions could be mined in an order a block refuses.
-export async function buildMove(ctx, deleg, target){
+// Planned without signing: the fee is priced at the shared size (VBYTES.move),
+// the most it can be, and is what the move pays, so the review's "kept with the
+// pool" is what is kept. A move that would leave the record unable to pay for
+// the next one is refused before anything is signed.
+export function planMove(ctx, deleg, target){
+  requireRates(ctx);
   target = String(target || '').trim().toLowerCase();
   if (deleg.signer === target) throw new Error('you are already delegating to that pool');
   if (!deleg.confirmed) throw new Error('your last delegation change has not confirmed yet; wait for it');
-  // A move pays its fee out of the record and must leave it able to pay for the
-  // next step: refused before anything is signed when it would not.
-  if (BigInt(deleg.atoms) - moveFee(ctx) < minRecordAtoms(ctx)) refuseUnaffordableMove();
+  const fee = moveFee(ctx), kept = BigInt(deleg.atoms) - fee;
+  if (kept < minRecordAtoms(ctx)) refuseUnaffordableMove();
+  return { kind: 'move', record: recordOf(deleg), target, fee, kept };
+}
+// The planned move, signed now, on the record it was planned on.
+export async function executeMove(ctx, plan, deleg){
+  requireRates(ctx);
+  if (!sameRecord(plan, deleg)) stepChanged('record');
   await checkGenesis(ctx);
   // The new record carries a statement made at the tip it is built against.
-  const built = await feeAtMeasuredSize(ctx, 'move', async (fee) => {
-    const b = await signedForNextBlock(ctx, (tip) => ctx.lwk.buildDelegationSpendTx(
-      { ...spendRecipe(ctx, deleg, tip), rotateTo: target, feeAtoms: fee.toString(),
-        expiryHeight: statementExpiry(ctx, tip) }, ctx.network));
-    noStatementRefused(b);
-    return b;
-  });
-  if (BigInt(deleg.atoms) - BigInt(built.feeAtoms) < minRecordAtoms(ctx)) refuseUnaffordableMove();
-  return built;
+  const built = await signedForNextBlock(ctx, (tip) => ctx.lwk.buildDelegationSpendTx(
+    { ...spendRecipe(ctx, deleg, tip), rotateTo: plan.target, feeAtoms: plan.fee.toString(),
+      expiryHeight: statementExpiry(ctx, tip) }, ctx.network));
+  noStatementRefused(built);
+  const vsize = measuredVsize(ctx, built.rawHex);
+  if (plan.fee < floorFeeAtoms(ctx, vsize)) stepChanged('fee');
+  return { ...built, feeAtoms: plan.fee, vsize };
+}
+export async function buildMove(ctx, deleg, target){
+  return executeMove(ctx, planMove(ctx, deleg, target), deleg);
 }
 
-// Reclaim the record to `address` (an unblinded address of the wallet).
-export async function buildLeave(ctx, deleg, address){
+// Reclaim the record to `address` (an unblinded address of the wallet). The
+// review shows the fee at the shared size (VBYTES.leave), or what the record
+// holds above the coin that comes back when that is less, never under the
+// network's minimum; on Confirm it pays the fee for the size built, which is
+// at most that.
+export function planLeave(ctx, deleg){
+  requireRates(ctx);
   if (!deleg.confirmed) throw new Error('your last delegation change has not confirmed yet; wait for it');
-  const cap = BigInt(deleg.atoms) - returnFloorAtoms(ctx);  // the most the fee may take
+  const atoms = BigInt(deleg.atoms);
+  const cap = atoms - returnFloorAtoms(ctx);           // the most the fee may take
   if (cap < floorFeeAtoms(ctx, VBYTES.leave)) refuseUnaffordableLeave();
   const estimate = feeFor(ctx, 'leave');
-  let fee = estimate < cap ? estimate : cap;
-  for (let attempt = 0; attempt < 3; attempt++){
-    const built = await signedForNextBlock(ctx, (tip) => ctx.lwk.buildDelegationSpendTx(
-      { ...spendRecipe(ctx, deleg, tip), reclaimAddress: address, feeAtoms: fee.toString() }, ctx.network));
-    const vsize = measuredVsize(ctx, built.rawHex);
-    const due = feeForSize(ctx, vsize + SIZE_MARGIN), least = floorFeeAtoms(ctx, vsize + SIZE_MARGIN);
-    const want = due < cap ? due : cap;
-    if (want < least) refuseUnaffordableLeave();
-    // Paid at most a couple of vbytes over the rate: a rebuilt signature can be a byte longer or
-    // shorter, so the size may not settle exactly.
-    if (fee >= want && (fee - want <= feeForSize(ctx, 2) || fee === estimate)) return { ...built, feeAtoms: fee, vsize };
-    fee = want;
-  }
-  throw new Error('could not settle the fee of a staking transaction; try again');
+  const fee = estimate < cap ? estimate : cap;
+  return { kind: 'leave', record: recordOf(deleg), fee, back: atoms - fee };
+}
+export async function executeLeave(ctx, plan, deleg, address){
+  requireRates(ctx);
+  if (!sameRecord(plan, deleg)) stepChanged('record');
+  const cap = plan.record.atoms - returnFloorAtoms(ctx);
+  return feeAtMostShown(ctx, plan.fee < cap ? plan.fee : cap, (fee) => signedForNextBlock(ctx, (tip) =>
+    ctx.lwk.buildDelegationSpendTx({ ...spendRecipe(ctx, deleg, tip), reclaimAddress: address, feeAtoms: fee.toString() }, ctx.network)),
+    (floor) => floor > cap);
+}
+export async function buildLeave(ctx, deleg, address){
+  return executeLeave(ctx, planLeave(ctx, deleg), deleg, address);
 }
 
 // Joins of this wallet still waiting for the network, other than `except`: the
@@ -1081,34 +1334,57 @@ export async function stakeState(ctx, entry, tip){
 }
 
 // Unbonding, step 1: the stake into its unbonding output. The fee comes out of
-// the stake and may not exceed the chain's cap of 1% of it.
-export async function buildUnbond(ctx, s){
+// the stake and may not exceed the chain's cap of 1% of it. Planned at the
+// shared size (VBYTES.unbond); on Confirm it pays the fee for the size built,
+// never more than shown.
+const sameStake = (plan, s) => !!s && !!s.stake && s.stake.txid === plan.stake.txid && Number(s.stake.vout) === Number(plan.stake.vout);
+export function planUnbond(ctx, s){
+  requireRates(ctx);
   if (s.state !== 'unbondable') throw new Error('this stake cannot be unbonded yet');
   let fee = feeFor(ctx, 'unbond');
   const cap = BigInt(ctx.lwk.unbondFeeCap(s.stake.value));
   if (fee > cap) fee = cap;
-  return signedForNextBlock(ctx, (tip) => ctx.lwk.buildUnbondTx({
+  return { kind: 'unbond', stake: { txid: s.stake.txid, vout: Number(s.stake.vout) }, amount: BigInt(s.stake.value), fee };
+}
+export async function executeUnbond(ctx, plan, s){
+  requireRates(ctx);
+  if (!s || s.state !== 'unbondable' || !sameStake(plan, s)) stepChanged('stake');
+  return feeAtMostShown(ctx, plan.fee, (fee) => signedForNextBlock(ctx, (tip) => ctx.lwk.buildUnbondTx({
     mnemonic: ctx.mnemonic(),
     stakes: [{ txid: s.stake.txid, vout: s.stake.vout, value: s.stake.value, script: s.stake.script }],
     feeAtoms: fee.toString(),
     locktime: tip, tipHeight: tip,
     ...(ctx.recordsV2Height != null ? { recordsV2Height: ctx.recordsV2Height } : {}),
-  }, ctx.network));
+  }, ctx.network)));
+}
+export async function buildUnbond(ctx, s){
+  return executeUnbond(ctx, planUnbond(ctx, s), s);
 }
 
 // Unbonding, step 2: the unbonding output to `address`, an unblinded address
-// of the wallet.
-export async function buildClaim(ctx, s, address){
+// of the wallet. Planned and paid as the unbond is.
+export function planClaim(ctx, s){
+  requireRates(ctx);
   if (s.state !== 'claimable') throw new Error('this stake cannot be claimed yet');
   const fee = feeFor(ctx, 'claim');
-  return signedForNextBlock(ctx, (tip) => ctx.lwk.buildUnbondClaimTx({
+  return { kind: 'claim', unbonding: { txid: s.unbonding.txid, vout: Number(s.unbonding.vout) },
+           amount: BigInt(s.unbonding.value), fee, back: BigInt(s.unbonding.value) - fee };
+}
+export async function executeClaim(ctx, plan, s, address){
+  requireRates(ctx);
+  if (!s || s.state !== 'claimable' || !s.unbonding || s.unbonding.txid !== plan.unbonding.txid
+      || Number(s.unbonding.vout) !== plan.unbonding.vout) stepChanged('stake');
+  return feeAtMostShown(ctx, plan.fee, (fee) => signedForNextBlock(ctx, (tip) => ctx.lwk.buildUnbondClaimTx({
     mnemonic: ctx.mnemonic(),
     unbonding: [s.unbonding],
     address,
     feeAtoms: fee.toString(),
     locktime: tip, tipHeight: tip,
     ...(ctx.recordsV2Height != null ? { recordsV2Height: ctx.recordsV2Height } : {}),
-  }, ctx.network));
+  }, ctx.network)));
+}
+export async function buildClaim(ctx, s, address){
+  return executeClaim(ctx, planClaim(ctx, s), s, address);
 }
 
 // Record a built unbond or claim on its stake entry, then broadcast it. The

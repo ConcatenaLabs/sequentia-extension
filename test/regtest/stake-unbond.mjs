@@ -276,16 +276,19 @@ for (const [txid, what] of [[hBond, 'height'], [tBond, 'time']]) {
   const cap = BigInt(lwk.unbondFeeCap(rv.stake));
   assert.ok(BigInt(rv.fee) <= cap && BigInt(rv.fee) > 0n, 'the fee is out of the stake, at most 1% of it');
   assert.equal(BigInt(rv.stake) - BigInt(rv.fee), BigInt(rv.unbonding));
-  const r = await ui('stakeStepConfirm', { id: rv.id, shown: { kind: 'unbond', txid, amount: rv.unbonding } });
+  const r = await ui('stakeStepConfirm', { id: rv.id, shown: { kind: 'unbond', txid, fee: rv.fee } });
   assert.equal(r.signing, 'segwitV0');
   const tx = await seq.call('getrawtransaction', [r.txid, 1]);
   const fee = tx.vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((a, o) => a + Math.round(o.value * COIN), 0);
-  assert.equal(String(fee), rv.fee, 'the fee paid is the fee shown');
+  // Shown "at most": the fee paid is the built size's at the rate, never more than shown.
+  assert.ok(BigInt(fee) <= BigInt(rv.fee) && BigInt(fee) > 0n, `the fee paid ${fee} is at most the ${rv.fee} shown`);
+  assert.equal(String(fee), r.feeAtoms, 'the fee the worker answers is the fee paid');
   const blk = await mined([r.txid], `unbond of the ${what}-locked stake`);
-  results.txs[`unbond ${what}`] = { txid: r.txid, block: blk.height, fee: rv.fee, vsize: tx.vsize };
+  results.txs[`unbond ${what}`] = { txid: r.txid, block: blk.height, fee: String(fee), shown: rv.fee, vsize: tx.vsize };
   const after = one(await listed(), txid);
   assert.equal(after.state, 'unbonding');
-  assert.equal(after.held, rv.unbonding, 'an unbonding stake counts its unbonding output');
+  assert.equal(BigInt(after.held), BigInt(rv.stake) - BigInt(fee), 'an unbonding stake counts its unbonding output');
+  assert.ok(BigInt(after.held) >= BigInt(rv.unbonding), 'at least what the review showed');
 }
 {
   const sum = await staking.stakedSum({ maxAgeMs: 0 });
@@ -316,11 +319,14 @@ for (const [txid, what] of [[hBond, 'height'], [tBond, 'time']]) {
   const s = one(await listed(), txid);
   assert.equal(s.state, 'claimable', `${what}: ${JSON.stringify(s)}`);
   const rv = await ui('stakeClaimReview', { txid });
-  const r = await ui('stakeStepConfirm', { id: rv.id, shown: { kind: 'claim', txid, amount: rv.out } });
+  const r = await ui('stakeStepConfirm', { id: rv.id, shown: { kind: 'claim', txid, fee: rv.fee } });
   const blk = await mined([r.txid], `withdrawal of the ${what}-locked stake`);
   const tx = await seq.call('getrawtransaction', [r.txid, 1]);
-  results.txs[`withdraw ${what}`] = { txid: r.txid, block: blk.height, out: rv.out, fee: rv.fee, vsize: tx.vsize };
-  back += BigInt(rv.out);
+  const paid = tx.vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((a, o) => a + Math.round(o.value * COIN), 0);
+  const out = BigInt(rv.unbonding) - BigInt(paid);
+  assert.ok(BigInt(paid) <= BigInt(rv.fee) && out >= BigInt(rv.out), `the return pays ${paid}, at most the ${rv.fee} shown`);
+  results.txs[`withdraw ${what}`] = { txid: r.txid, block: blk.height, out: out.toString(), fee: String(paid), shown: rv.fee, vsize: tx.vsize };
+  back += out;
 }
 await engine.syncFresh();
 const after = BigInt((await engine.balances()).seq[policyAsset] || '0');

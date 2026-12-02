@@ -290,7 +290,33 @@ async function close() { if (browser) { await browser.close(); browser = null; }
 async function size(page, kind) {
   await browser.send('Emulation.setDeviceMetricsOverride', kind === 'popup'
     ? { width: 380, height: 600, deviceScaleFactor: 2, mobile: false }
+    : kind === 'narrow' ? { width: 380, height: 600, deviceScaleFactor: 1, mobile: false }
     : { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false }, page.sessionId);
+}
+// Every action button of what is open (the question's footer, or a review shown in it) lies
+// inside the window: in the popup (380×600), in the full page (a tab, 1200×900), and in the
+// full page narrowed to the popup's size. `ids` are the buttons that must be there.
+const FOLD = [];
+async function foldCheck(page, what, ids) {
+  for (const kind of ['popup', 'tab', 'narrow']) {
+    await size(page, kind);
+    await sleep(200);
+    const r = await page.eval(`(() => {
+      const H = innerHeight, Wd = innerWidth;
+      const rows = ${JSON.stringify(ids)}.map((id) => {
+        const b = document.getElementById(id);
+        if (!b) return { id, missing: true };
+        const x = b.getBoundingClientRect();
+        return { id, inside: x.top >= 0 && x.left >= 0 && x.bottom <= H && x.right <= Wd && x.height > 0, bottom: Math.round(x.bottom) };
+      });
+      const body = document.querySelector('#idleStakeQ .idle-body');
+      return { H, Wd, rows, scrolls: body ? body.scrollHeight > body.clientHeight : null };
+    })()`);
+    const bad = r.rows.filter((x) => x.missing || !x.inside);
+    FOLD.push({ what, kind, window: `${r.Wd}x${r.H}`, scrolls: r.scrolls, buttons: r.rows });
+    check(`${what}: every action button inside the window (${kind} ${r.Wd}×${r.H}${r.scrolls ? ', the pools scroll' : ''})`, bad.length === 0, bad);
+  }
+  await size(page, 'popup');
 }
 async function shot(page, name) {
   step++;
@@ -363,9 +389,12 @@ async function main() {
       JSON.stringify(offered) === JSON.stringify([[P, true], [M, false]]), offered);
     check('A: each pool says what it pays', t.includes('Pays one member per block, drawn by stake'), t.slice(0, 900));
     wordsPlain(t, 'A');
+    await foldCheck(page, 'A: the question', ['idleDelegate', 'idleWithdraw', 'idleLater']);
+    if (process.env.FOLD_ONLY === '1') return;   // a mutation run of the fold: stop here
     await shot(page, 'A1-question');
     await page.click('#idleDelegate');
     await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 30000);
+    await foldCheck(page, 'A: the join review in the question', ['btnJoinConfirm', 'btnJoinBack']);
     await page.click('#btnJoinBack');
     await page.waitFor("!!document.querySelector('#idleDelegate')", 30000);
     check('A: Back from the review returns to the question', true);
@@ -417,6 +446,7 @@ async function main() {
     await importWallet(page, w);
     await questionShown(page);
     wordsPlain(await questionText(page), 'D');
+    await foldCheck(page, 'D: the question', ['idleDelegate', 'idleWithdraw', 'idleLater']);
     await shot(page, 'D1-question');
     await page.click('#idleLater');
     await notAskedAgain(page, 'D');
@@ -424,6 +454,12 @@ async function main() {
     const waiting = await page.waitFor("(document.querySelector('#stakeWaiting')||{}).textContent", 60000);
     check('D: the pool card says the stake earns nothing', status === W.statusIdle, status);
     check('D: and names the coin the earlier join set aside', waiting === W.waitingCoin('0.0010075 tSEQ'), waiting);
+    // The pool list is the question's order (rankPools): the pool at a third or more is last and says so.
+    const listed = await page.eval(`(() => { const cards = [...document.querySelectorAll('#stakePools .card')];
+      return { n: cards.length, large: [...document.querySelectorAll('#stakePools [data-large]')].map((x) => [x.dataset.large, x.textContent]),
+               lastIsLarge: !!(cards.length && cards[cards.length - 1].querySelector('[data-large="${Q}"]')) }; })()`);
+    check('D: the pool list puts the pool at a third or more last, and says so', listed.n === 5 && listed.large.length === 1 && listed.large[0][0] === Q
+      && listed.lastIsLarge && (([pre, post]) => listed.large[0][1].startsWith(pre) && listed.large[0][1].endsWith(post))(SW.poolLarge('§').split('§')), listed);
     await shot(page, 'D2-waiting-coin');
     const before = await seqBalance(w);
     await page.set('stakeSigner', P);
@@ -461,7 +497,7 @@ async function main() {
     // The same phrase in another wallet (the harness's) joins a pool.
     await engine.openFromPhrase(w.phrase); await engine.syncFresh();
     const rv = await ui('stakeJoinReview', { signer: P });
-    const r = await ui('stakeRecordConfirm', { id: rv.id, shown: { kind: rv.kind, signer: rv.signer, txid: rv.txid } });
+    const r = await ui('stakeRecordConfirm', { id: rv.id, shown: { kind: rv.kind, signer: rv.signer, kept: rv.kept, fee: rv.fee, coin: rv.coin } });
     await mined([r.authorizationTxid, r.txid], 'E: a join from another wallet of the same phrase');
     check('E: delegated', (await delegationOf(w.key)) === P);
   }
@@ -486,6 +522,7 @@ async function main() {
     check('B: no pool is making blocks, said so, and Join is disabled', t.includes(W.noPoolProducing) && await page.eval("document.querySelector('#idleDelegate').disabled"));
     check('B: the lock has passed: Take back, now', (await page.text('#idleWithdraw')) === W.takeBackButton && t.includes(W.takeBackNow));
     wordsPlain(t, 'B');
+    await foldCheck(page, 'B: the question', ['idleDelegate', 'idleWithdraw', 'idleLater']);
     await shot(page, 'B1-question');
     const start = await seqBalance(w);
     await page.click('#idleWithdraw');
@@ -595,5 +632,6 @@ finally {
   await stopNode(seq); await stopNode(parent);
   if (process.env.KEEP !== '1') fs.rmSync(WORK, { recursive: true, force: true });
 }
+fs.writeFileSync(path.join(OUT, 'fold.json'), JSON.stringify(FOLD, null, 1));
 note(failures ? `FAILED: ${failures}` : 'ALL PASSED');
 process.exit(failures ? 1 : 0);

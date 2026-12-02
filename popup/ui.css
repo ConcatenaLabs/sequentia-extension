@@ -93,6 +93,14 @@ button.tiny { padding: 4px 10px; font-size: 11px; margin-top: 0; }
 /* modal */
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 10; }
 .modal .card { width: 340px; max-height: 90vh; overflow: auto; }
+/* The idle-stake question: a column whose body (the explanation and the pools) scrolls and whose
+   footer (Join, Take back, Not now) does not, so the actions are always in view. */
+.modal .card.idle-q { display: flex; flex-direction: column; padding: 0; overflow: hidden; max-height: calc(100vh - 24px); }
+.idle-q .idle-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 14px 6px; }
+.idle-q .idle-foot { flex: none; padding: 6px 14px 12px; border-top: 1px solid var(--line); background: var(--card); }
+.idle-q .idle-actions { flex-wrap: wrap; }
+.idle-q .idle-actions button { margin-top: 6px; }
+.idle-q .idle-foot .status:empty { display: none; }
 /* The idle-stake question: two answers, each under its own heading, and its pools as choices. */
 .idle-head { font-size: 13px; margin: 14px 0 4px; }
 .idle-pool { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0; cursor: pointer; }

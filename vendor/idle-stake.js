@@ -59,6 +59,15 @@ export function toAsk(idle, asked) {
   return idle.filter((s) => !seen.has(s.txid));
 }
 export const shouldAsk = (idle, asked) => toAsk(idle, asked).length > 0;
+// The atoms of every stake of this key still counting: what a join lends the pool.
+export function countingAtoms({ stakes, states }) {
+  let n = 0n;
+  for (const s of stakes || []){
+    const st = states && states.get(s.txid);
+    if (st && COUNTING.has(st.state)) n += BigInt((st.stake && st.stake.value) ?? s.atoms ?? 0);
+  }
+  return n;
+}
 
 // Whether a pool's payout policy is in force: the board (the node's listpools)
 // carries it as an object, { activation, mode, ... }, and leaves it out while a
@@ -68,30 +77,62 @@ export function policyInForce(p) {
   return !!f && typeof f === 'object' && typeof f.mode === 'string';
 }
 
-// The pools to offer, from the board's answer (`/pools`: { network_weight,
-// pools: [...] }), by one rule for every wallet: declared, eligible, producing
-// (the board rates it above 0); its payout policy in force pays its members on
-// the chain (`split` or `lottery`; a `direct` pool pays an address of its own
-// choosing), keeps less than all of it (commission under 100%), and no change to
-// it is announced (`policy_pending` empty); never a pool that holds a third or
-// more of all stake. Those producing their share (0.9 or more) come first, then
-// the others, the smallest first within each. At most `n`.
+// What a pool would hold of all stake with this key's stake in it, by the node's count of weight
+// (pos.cpp PosTotalWeight: eligible entries, keyed by signer with delegation applied). `stake` is
+// every stake of the key still counting. Joining (`from` null): the stake goes into the pool, and
+// into all stake only when it is below the network's minimum (`min_stake`), since a stake at the
+// minimum or more counts by itself already; with no minimum on the board it is taken as counted,
+// which never makes a pool look smaller. Moving (`from`, the signer of the pool it is in now): the
+// stake is already counted, at the pool it leaves, so all stake stays as it is and only the pool's
+// side gains it. In the pool already (`from` is this pool): its weight holds the stake already.
+// Answers { after, all, overThird, pct } (BigInt weights; `pct` as "37.5%").
+export function shareWith(board, pool, { stake = 0n, from = null } = {}) {
+  const pools = (board && Array.isArray(board.pools)) ? board.pools : [];
+  const w = (p) => BigInt(Math.trunc(Number(p && p.weight) || 0));
+  const total = BigInt(Math.trunc(Number(board && board.network_weight) || 0)) || pools.reduce((t, p) => t + w(p), 0n);
+  const mine = BigInt(stake || 0n);
+  const min = Number(board && board.min_stake);
+  let after = w(pool), all = total;
+  if (!from || from !== pool.signer) {
+    after += mine;
+    if (!from && Number.isFinite(min) && min > 0 && mine < BigInt(Math.trunc(min))) all += mine;
+  }
+  const overThird = all <= 0n || after * 3n >= all;
+  const pct = all > 0n ? `${(Number(after * 1000n / all) / 10).toFixed(1)}%` : '100.0%';
+  return { after, all, overThird, pct };
+}
+
+// Every pool, in the one order the Stake page's list and the question's suggestions share: those
+// that stay under a third of all stake with this key's stake (shareWith) before those that do
+// not; within each, those producing their share (0.9 or more) first, then the others; the
+// smallest first within each. Answers [{ pool, share }].
 export const RELIABLE = 0.9;
 export const MAX_SHARE = 1 / 3;
-const PAYS_MEMBERS = new Set(['split', 'lottery']);
-export function poolsToOffer(board, n = 3) {
+export function rankPools(board, { stake = 0n, from = null } = {}) {
   const pools = (board && Array.isArray(board.pools)) ? board.pools : [];
   const w = (p) => BigInt(Math.trunc(Number(p.weight) || 0));
-  const total = BigInt(Math.trunc(Number(board && board.network_weight) || 0)) || pools.reduce((t, p) => t + w(p), 0n);
   const tier = (p) => (p.reliability >= RELIABLE ? 0 : 1);
-  return pools
-    .filter((p) => p.declared !== false && p.eligible !== false && policyInForce(p)
+  return pools.map((pool) => ({ pool, share: shareWith(board, pool, { stake, from }) }))
+    .sort((a, b) => (Number(a.share.overThird) - Number(b.share.overThird)) || (tier(a.pool) - tier(b.pool))
+      || (w(a.pool) < w(b.pool) ? -1 : w(a.pool) > w(b.pool) ? 1 : 0));
+}
+
+// The pools to offer, from the board's answer (`/pools`: { network_weight, min_stake, pools }),
+// by one rule for every wallet: declared, eligible, producing (the board rates it above 0); its
+// payout policy in force pays its members on the chain (`split` or `lottery`; a `direct` pool pays
+// an address of its own choosing), keeps less than all of it (commission under 100%), and no change
+// to it is announced (`policy_pending` empty); never a pool that would hold a third or more of all
+// stake once this wallet's stake joins it (shareWith). In rankPools' order; at most `n`.
+const PAYS_MEMBERS = new Set(['split', 'lottery']);
+export function poolsToOffer(board, n = 3, { stake = 0n } = {}) {
+  return rankPools(board, { stake })
+    .filter(({ pool: p, share }) => p.declared !== false && p.eligible !== false && policyInForce(p)
       && PAYS_MEMBERS.has(p.policy_in_force.mode)
       && Number(p.policy_in_force.commission_bp) < 10000
       && Array.isArray(p.policy_pending) && p.policy_pending.length === 0
       && producing(p)
-      && total > 0n && w(p) * 3n < total)
-    .sort((a, b) => (tier(a) - tier(b)) || (w(a) < w(b) ? -1 : w(a) > w(b) ? 1 : 0))
+      && !share.overThird)
+    .map(({ pool }) => pool)
     .slice(0, n);
 }
 // Whether the board rates a pool as making blocks at all.
@@ -155,17 +196,19 @@ export const IDLE_WORDS = Object.freeze({
   whyMany: (count, amount) => `Your ${count} stakes, ${amount} in all, are in no pool, so they make no blocks and earn nothing: this wallet cannot make blocks itself.`,
   ask: 'What would you like to do with it?',
   joinHead: 'Join a pool',
-  joinNote: 'The pool makes blocks with your stake. Your tSEQ does not move, and the pool can never spend it; leaving returns '
-    + 'what the membership holds, less a network fee. Pools producing their share come first, then the smallest.',
+  joinNote: 'The pool makes blocks with your stake. Your stake does not move, the pool can never spend it, and you can leave '
+    + 'without asking anyone. Pools producing their share come first, then the smallest; none holding a third of all stake is offered.',
   joinButton: 'Join',
-  noPoolFits: 'No pool can be suggested right now. The pools making blocks are either too large already or have not committed '
-    + 'to paying their members. You can still choose one yourself on the Stake tab.',
+  // True whichever rule left each pool out (too large, not committed to paying its members, a change announced,
+  // all of it kept as commission, not eligible, no record yet): one sentence, not a list.
+  noPoolFits: 'No pool can be suggested right now: none of the pools making blocks meets everything this wallet asks of a pool '
+    + 'it suggests. You can still choose one yourself on the Stake tab.',
   noPoolProducing: 'No pool is making blocks right now, so there is none to join yet.',
   poolLine: (name, share, verdict) => `${name} · ${share} of all stake · ${verdict}`,
   takeBackHead: 'Take it back',
   takeBackNow: 'It stops counting as stake once this confirms, and is ready to return to your wallet about two weeks later.',
   takeBackLater: (date) => `It is locked until about ${date}. When the lock has passed, this wallet shows you that step to `
-    + 'confirm, the next time you open it; about two weeks after that, it is back in your wallet.',
+    + 'confirm, the next time you open it. About two weeks after that, it can return to your wallet: that is a step you confirm too.',
   // With several stakes in no pool, the answer handles one, named; the others stay as they are.
   takeBackWhich: (amount) => `This takes back your ${amount} stake. Your other stakes stay as they are, and are asked about next time.`,
   takeBackButton: 'Take back',
@@ -179,6 +222,8 @@ export const IDLE_WORDS = Object.freeze({
   statusNone: 'Not in a pool.',
   // A coin set aside that no Join can use right now (a membership is live, or it is too small): still yours, counted.
   waitingCoinKept: (amount) => `${amount} set aside by an earlier join is yours and counted in your balance.`,
+  // A coin at the staking key from a payment this wallet signed beside others' coins: not a join's.
+  cosignedCoin: (amount) => `${amount} reached your staking key in a payment you signed together with others. It is yours and counted in your balance; joining a pool does not use it.`,
   waitingCoin: (amount) => `${amount} set aside by an earlier join is waiting. Choose a pool and press Join this pool to finish it; nothing more is paid.`,
   // A stake set to be taken back, on its line.
   reminderSet: 'you chose to take it back: when its lock has passed, you are asked to confirm',

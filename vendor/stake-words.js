@@ -81,7 +81,7 @@ export const STAKE_WORDS = Object.freeze({
 
   // Moving to another pool, and leaving one: their reviews.
   moveTitle: (pool) => `Move to ${pool}?`,
-  moveBody: 'Your stake makes blocks through the new pool instead. Your tSEQ does not move, and neither pool can spend it.',
+  moveBody: 'Your stake makes blocks through the new pool instead. Your stake does not move, and neither pool can spend it.',
   leaveTitle: 'Leave this pool?',
   leaveBody: 'Your stake stops making blocks through this pool. This does not take your stake back: your tSEQ stays '
     + 'staked, and you can join another pool.',
@@ -91,9 +91,9 @@ export const STAKE_WORDS = Object.freeze({
 
   // A join's review.
   joinTitle: (pool) => `Join ${pool}?`,
-  joinBody: 'Your stake makes blocks through this pool. Your tSEQ does not move, and the pool can never spend it. '
-    + 'Leaving returns what the membership holds, less a network fee.',
-  joinKeeps: (amount) => `${amount} is kept with the pool while you are in it, and comes back when you leave`,
+  joinBody: 'Your stake makes blocks through this pool. Your stake does not move, and the pool can never spend it. '
+    + 'You can leave without asking anyone. What you trust the pool with is paying you what it promised.',
+  joinKeeps: (amount) => `${amount} is kept with the pool while you are in it, and comes back when you leave, less the network fee of leaving`,
   joinUses: (amount) => `${amount} set aside by an earlier join is used, so nothing more is paid`,
 
   // Rows of these reviews.
@@ -105,6 +105,21 @@ export const STAKE_WORDS = Object.freeze({
   rowKept: 'Kept with the pool',
   rowBack: 'Comes back to this wallet',
   rowAmount: 'Amount',
+  // A fee shown at the size every wallet prices that step at, the most it can be: Confirm pays the
+  // fee for the size actually built, never more.
+  atMost: (amount) => `at most ${amount}`,
+  atLeast: (amount) => `at least ${amount}`,
+  // A join that takes the place of an earlier one still waiting, and of what was built on it.
+  rowReplaces: 'Replaces',
+  replaces: (pool, date, after) => {
+    const steps = (Array.isArray(after) ? after : []).map((k) => (k === 'move' ? 'a move to another pool' : k === 'leave' ? 'leaving that pool' : 'a payment'));
+    const more = steps.length ? `, and ${steps.length === 1 ? steps[0] : steps.slice(0, -1).join(', ') + ' and ' + steps.at(-1)} made after it on another page or device` : '';
+    return `Your join to ${pool}, waiting since ${date}${more}. The network has not taken ${steps.length ? 'them' : 'it'}; this join takes ${steps.length ? 'their' : 'its'} place.`;
+  },
+  // Before this session has read the network's fees, nothing is built.
+  ratesReading: 'Reading today\u2019s network fees. Joining, moving, leaving and taking back wait until they are read.',
+  ratesFailed: 'Today\u2019s network fees could not be read, so joining, moving, leaving and taking back wait. Nothing was done.',
+  tryAgain: 'Try again',
 
   // A pool that shares its earnings in a pot anyone can pay out.
   potWarning: 'This pool shares what it earns in a pot on the chain that anyone can pay out. If you leave before '
@@ -119,15 +134,22 @@ export const STAKE_WORDS = Object.freeze({
   rowStakeStays: 'stays staked',
   joiningToast: 'Joining the pool:',
   // The pool card.
-  inPool: 'In a pool: your stake makes blocks through the pool below. Your tSEQ has not moved.',
+  inPool: 'In a pool: your stake makes blocks through the pool below. Your stake has not moved.',
   joining: 'Joining: waiting for the network to confirm it. Until it does, your stake counts for you alone.',
   poolCard: 'A pool makes blocks with your stake, so a stake too small to make blocks often, or a wallet you would rather '
-    + 'keep closed, still earns. Your tSEQ never moves and the pool can never spend it: it may only make blocks with your '
+    + 'keep closed, still earns. Your stake never moves and the pool can never spend it: it may only make blocks with your '
     + 'stake. Leaving the pool returns what the membership holds, less a network fee, and needs no one\u2019s permission.',
   // The pool list, in the forms the reviews and the question use.
   share: (pct) => `${pct} of all stake`,
   members: (n) => (Number(n) === 1 ? '1 member' : `${n} members`),
   poolLine: (amount, share, members, verdict) => `${amount} · ${share} · ${members} · ${verdict}`,
+
+  // A pool that would hold a third or more of all stake with this wallet's stake in it (idle-stake.js
+  // shareWith): on its line in the list, and as a row of a join's or a move's review. It says the
+  // share and nothing about what a pool of that size can do.
+  poolLarge: (pct) => `With your stake in it, this pool would hold ${pct} of all stake: a third or more.`,
+  poolLargeNow: (pct) => `With your stake in it, this pool holds ${pct} of all stake: a third or more.`,
+  rowPoolSize: 'Its size',
 
   // The pool card's warnings.
   notOnBoard: 'This pool is not on the pool list right now, so what it has committed to pay cannot be shown.',

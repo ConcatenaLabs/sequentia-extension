@@ -498,7 +498,7 @@ const uiMethods = {
   // key on the machine producing blocks, so it is not offered from a browser
   // popup.
   'stakingOverview': async () => {
-    await engine.ensureOpen();
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED_READ);
     if (!staking.supported()) return { supported: false };
     // The board is advisory. Leaving must work whether or not it answers, so a
     // board failure is reported rather than allowed to fail the whole call.
@@ -508,14 +508,15 @@ const uiMethods = {
     // A join in flight (stored before its two broadcasts) is finished first, so
     // the record it creates is found; one whose statement has expired is built
     // again from the coin it paid.
+    await staking.freshRates();
     const joined = await staking.resumeJoin();
     // Read completely: a lookup that does not answer is said, never taken for "not in a pool".
     let delegation = null, delegationUnread = false;
     try { delegation = await staking.findDelegation(board, { strict: true }); } catch { delegationUnread = true; }
     // What this wallet paid to its staking key and no membership spent, and
     // whether the next join can be finished from it.
-    let waiting = 0n, waitingJoinable = false;
-    try { ({ atoms: waiting, joinable: waitingJoinable } = await staking.keptCoins()); } catch {}
+    let waiting = 0n, waitingJoinable = false, cosigned = 0n;
+    try { ({ atoms: waiting, joinable: waitingJoinable, cosigned } = await staking.keptCoins()); } catch {}
     return {
       supported: true,
       board,
@@ -527,6 +528,9 @@ const uiMethods = {
       joined,
       waiting: waiting.toString(),
       waitingJoinable,
+      cosigned: cosigned.toString(),
+      // This worker's first read of today's network fees: no step is planned before it.
+      rates: staking.ratesState(),
     };
   },
   // --- staking rewards, and converting them --------------------------------
@@ -571,8 +575,10 @@ const uiMethods = {
   // The stakes of this wallet's key, under either lock, and the two steps that end
   // one: each reviewed in the popup before the kit builds and signs it.
   'stakes': async () => {
-    await engine.ensureOpen();
-    return await staking.listStakes();
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED_READ);
+    // Whether this session has read today's fees: until it has, no step of a stake is offered.
+    await staking.freshRates();
+    return { ...(await staking.listStakes()), rates: staking.ratesState() };
   },
   'stakeUnbondReview': async ({ txid }) => { await engine.ensureOpen(); return await staking.prepareUnbond(txid); },
   'stakeClaimReview': async ({ txid }) => { await engine.ensureOpen(); return await staking.prepareClaim(txid); },
@@ -1035,9 +1041,10 @@ async function runRewardPass() {
     if (!(await rewards.rewardSettings()).enabled) return;
     await engine.ensureOpen();
     try {
-      const d = await staking.findDelegation(await staking.fetchPools().catch(() => null));
+      // Read completely; a read that does not answer keeps what was read before.
+      const d = await staking.findDelegation(await staking.fetchPools().catch(() => null), { strict: true });
       REWARD_DELEGATED = !!(d && d.signer);
-    } catch { /* the board is advisory */ }
+    } catch { /* could not read: never taken for "not in a pool" */ }
     await rewards.runAutoConvert(rewardConvertContext());
   } catch (e) {
     console.warn('[rewards] conversion pass failed:', (e && e.message) ?? e);
