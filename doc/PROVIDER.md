@@ -131,10 +131,13 @@ writes beside the transaction is shown as a fact:
   by outpoint; each coin's asset and amount are the wallet's records. An input
   whose `PSBT_IN_WITNESS_UTXO` is not the wallet's stored output, or that names a
   coin of the wallet's it does not hold unspent, is refused.
-- Each output is read from the transaction as signed: a commitment whenever the
-  PSET carries one, whatever explicit amount sits beside it. A payment counts as
-  the wallet's only when its script is the wallet's and, if it is blinded, the
-  wallet opens it with its own key; otherwise it is counted as paid away.
+- Each output is read from the transaction as signed, witnesses aside: a
+  commitment whenever the PSET carries one, whatever explicit amount sits beside
+  it. A payment counts as received only when its script is the wallet's and its
+  amount is in the clear. A blinded payment to the wallet is not counted: opening
+  it takes its range proof, which no signature covers, so whoever completes the
+  transaction could replace it with one the wallet cannot open. The approval
+  says so in a note.
 - The fee is the transaction's fee output.
 - A coin of the wallet's that would issue an asset, or that claims to be a
   peg-in, is refused.
@@ -165,13 +168,14 @@ A site declares the types it needs in `allowSighash`: one name or a list, spelt
 as the kit spells them (`"single"`, `"all|anyonecanpay"`,
 `"single|anyonecanpay"`). A resting order is signed with
 `allowSighash: "single|anyonecanpay"`; its approval says that the signature stays
-valid until the user spends that coin. For a declared type the approval shows the
+valid until that coin is spent, so sending the coin to yourself cancels the order. For a declared type the approval shows the
 coin the signature spends and the one payment it covers, and says in words what
-can still change after signing. **You send** and **You receive** are absolute
-amounts that count only payments every signature covers; the **Network fee** is
-its own row, an amount of its asset taken out of You send when the wallet's coins
-pay it, or the words "not covered by your signature: whoever completes the
-transaction sets it". A lock time is named. `getCapabilities().features` carries
+can still change after signing. **You send** is everything that leaves the
+wallet, its part of the fee included, and **You receive** what reaches it:
+absolute amounts that count only payments every signature covers. The **Network
+fee** row states the transaction's fee in its asset, never who pays it, or the
+words "not covered by your signature: whoever completes the transaction sets
+it". A lock time is named. `getCapabilities().features` carries
 `pset-sighash` on builds that take `allowSighash`. The approval's words are
 `src/psetscope.js`, which the web wallet's page channel uses too, so both say
 the same thing for the same transaction.
@@ -182,7 +186,8 @@ wallet refuses or the request did not declare (the reason names the
 nothing" when the PSET gives no transaction; "this wallet holds none of the
 inputs in that transaction"; a coin described differently from the coin the
 wallet holds; a coin it does not hold unspent; an issuance or a peg-in on its
-coin. A locked wallet asks to be unlocked first, then reads the transaction.
+coin. The kit refuses with a code; the wallet's sentences for them are
+`src/psetscope.js` `refusalWords`. A locked wallet asks to be unlocked first, then reads the transaction.
 
 When the user approves, the kit reads the PSET again (`Signer.signScoped`) and
 signs nothing unless it gives the same reading the approval showed.

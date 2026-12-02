@@ -24,7 +24,7 @@ import { pignusSecret, xOnlyPubkey, signSchnorr } from './btcsign.js';
 import { ESPLORA, T4_API, DEFAULT_FEERATE, BTC_FEERATE } from './config.js';
 import { parseAtoms, fmtAtoms, stGet, stSet } from './util.js';
 import { stripBip32 } from './psetbytes.js';
-import { allowList, UNREADABLE } from './psetscope.js';
+import { allowList, refusalWords, kitRefusal, UNREADABLE } from './psetscope.js';
 import { reapplyUnseen } from '../vendor/own-txs.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
@@ -847,7 +847,7 @@ export async function signPset(psetB64) {
     try {
       // Only the wallet's own unspent coins, each as the wallet holds it, with "all" (the kit's
       // Signer.signOwn).
-      signed = signer.signOwn(wollet, pset, []);
+      signed = kitWords(() => signer.signOwn(wollet, pset, []));
     } catch (e) {
       if (/No signature added/i.test(String(e && e.message))) {
         throw new Error('this wallet holds none of the inputs in that transaction');
@@ -866,7 +866,9 @@ export function describeSitePset(psetB64, allowSighash) {
   if (!wollet) throw new Error('wallet is locked');
   let pset;
   try { pset = new Pset(String(psetB64)); } catch { throw new Error(UNREADABLE); }
-  return JSON.parse(kitMessage(() => wollet.signingScope(pset, allowList(allowSighash))));
+  const scope = JSON.parse(wollet.signingScope(pset, allowList(allowSighash)));
+  if (scope.refusal) throw new Error(refusalWords(scope.refusal));
+  return scope;
 }
 
 /**
@@ -879,13 +881,16 @@ export async function signSitePset(psetB64, allowSighash, shownDigest) {
   return withWollet(async () => {
     let pset;
     try { pset = new Pset(String(psetB64)); } catch { throw new Error(UNREADABLE); }
-    return kitMessage(() => signer.signScoped(wollet, pset, allowList(allowSighash), String(shownDigest || ''))).toString();
+    return kitWords(() => signer.signScoped(wollet, pset, allowList(allowSighash), String(shownDigest || ''))).toString();
   });
 }
 
-// A kit error as the sentence it carries (the wasm error object's message).
-function kitMessage(f) {
-  try { return f(); } catch (e) { throw new Error(String((e && e.message) || e)); }
+// A kit refusal in the wallets' words (src/psetscope.js); any other error as it came.
+function kitWords(f) {
+  try { return f(); } catch (e) {
+    const r = kitRefusal(e);
+    throw new Error(r ? refusalWords(r) : String((e && e.message) || e));
+  }
 }
 
 // The address an output's script pays, on this chain (the wallet's own address

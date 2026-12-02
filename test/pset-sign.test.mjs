@@ -57,10 +57,9 @@ test('the wallet signs its own input in a site-built PSET', async (t) => {
   // What it does now: the kit reads the transaction against the wallet's records. The fixture's
   // buyer coin is a coin of this wallet; once spent, the kit refuses to sign it rather than read it
   // from the PSET, and while unspent it reads it, with its amount from the wallet's records.
-  let scope = null, refusal = null;
-  try { scope = JSON.parse(wollet.signingScope(new Pset(PSET), [])); } catch (e) { refusal = String(e && e.message); }
-  if (refusal) {
-    assert.match(refusal, /input 1 spends a coin of this wallet that it does not hold unspent/);
+  const scope = JSON.parse(wollet.signingScope(new Pset(PSET), []));
+  if (scope.refusal) {
+    assert.deepEqual([scope.refusal.code, scope.refusal.input], ['coin-not-held', 1]);
   } else {
     assert.deepEqual(scope.signed.map((s) => s.index), [1], 'only the buyer input is the wallet\'s');
     assert.equal(scope.signed[0].value, '500000000000');
