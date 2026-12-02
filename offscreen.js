@@ -9,7 +9,7 @@ const OFFSCREEN_BUILD = '0.5.95';
 import {
   initSeqln, provisionAndConnect, waitNodeReady, seqlnChannelInbound, seqlnSwap,
   seqlnNodeInvoice, seqlnInvoiceStatus, seqlnNodeSettle, seqlnNodePay,
-  provisionedState, deviceTransportPubkey,
+  provisionedState, deviceTransportPubkey, setOwnCloseScripts,
 } from './vendor/seqln.js';
 import {
   Crypter, signOffer, randHex, makerKeyFromSeed, setSeqobBase, seqobBase,
@@ -55,12 +55,25 @@ async function storeSure(key, val) {
 const HOT = {};
 const HOT_TTL = 5 * 60_000;
 
+// The scripts of this wallet's own receive addresses, from the service worker (the wallet lives
+// there): a signer built here signs a close of the wallet's channel that another device started.
+// Asked again before each signer is built; the last answer stands if the worker does not reply.
+let OWN_CLOSE = [];
+setOwnCloseScripts(() => OWN_CLOSE);
+async function refreshOwnCloseScripts() {
+  try {
+    const r = await chrome.runtime.sendMessage({ scope: 'ui', method: 'ownCloseScripts', params: {} });
+    if (r && r.ok && Array.isArray(r.result)) OWN_CLOSE = r.result;
+  } catch { /* the last answer stands */ }
+}
+
 async function connectOwn(kind, phrase, label) {
   const expect = kind === 'BTC'
     ? 'btc:' + String(await deviceTransportPubkey(lnDeriveNode(phrase, 'btc').transportPrivkey)).toLowerCase()
     : String(kind).toLowerCase();
   const st = provisionedState()[expect];
   if (st && st.connected && st.nodeId) return { connected: true, key: expect, nodeId: st.nodeId, warm: true };
+  await refreshOwnCloseScripts();
   const prov = kind === 'BTC'
     ? await provisionAndConnect({
         chain: 'btc', label: 'BTC', policy: 'enforce',

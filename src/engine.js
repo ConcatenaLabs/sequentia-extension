@@ -328,6 +328,27 @@ export function currentAddress(confidential = false) {
   const addr = confidential ? a : a.toUnconfidential();
   return { address: addr.toString(), index: addrIndex, confidential };
 }
+// What a close of this wallet's own Lightning channel may pay: the scripts of its receive
+// addresses, from the first to a hundred past the next unused one (the same tb1 script on both
+// chains). Every device signer is told them when it is built (vendor/seqln.js
+// setOwnCloseScripts), so a close another device of this wallet started is one it signs too.
+// Hex, kept per wallet and grown as the wallet's addresses are used.
+const OWN_CLOSE_SCRIPTS_PAST = 100;
+let _ownClose = { desc: null, upTo: 0, hex: [] };
+export function ownCloseScripts() {
+  if (!wollet) return [];
+  try {
+    const desc = wollet.descriptor().toString();
+    if (_ownClose.desc !== desc) _ownClose = { desc, upTo: 0, hex: [] };
+    const upTo = unifiedNextUnused() + OWN_CLOSE_SCRIPTS_PAST;
+    for (let i = _ownClose.upTo; i < upTo; i++) {
+      _ownClose.hex.push(Array.from(wollet.address(i).address().scriptPubkey().bytes(), (x) => x.toString(16).padStart(2, '0')).join(''));
+      _ownClose.upTo = i + 1;
+    }
+  } catch { /* the wallet is busy: what was derived so far stands */ }
+  return _ownClose.hex.slice();
+}
+
 // The payment name's stock of codes (vendor/name-stock.js): the address at `index`, the first
 // index neither chain has seen paid, and the index Receive shows (null before one is shown).
 export function addressAt(index) {
