@@ -924,8 +924,11 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
     return withWollet(async () => {
       const finalized = wollet.finalize(new Pset(psetB64));
       const txid = await client.broadcast(finalized);
-      try { wollet.applyTransaction(finalized); } catch {}
-      noteOwnTx(finalized);
+      // The wallet holds what it sent at once, and the own-tx ring keeps it: both
+      // take the transaction (finalize answers a PSET).
+      const tx = finalized.extractTx();
+      try { wollet.applyTransaction(tx); } catch {}
+      noteOwnTx(tx);
       return { txid: txid.toString() };
     });
   }
