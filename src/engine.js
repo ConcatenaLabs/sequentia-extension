@@ -960,6 +960,20 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
   });
 }
 
+/// A transaction of this wallet's own, signed and finalized here and sent later
+/// as hex (a join's payment to the staking key, sent once the join is stored):
+/// applied to the wallet when it is sent, as a PSET broadcast is, so the next
+/// build does not choose the coins it spent.
+export async function broadcastOwnHex(hex) {
+  return withWollet(async () => {
+    const tx = new Transaction(hex);
+    const txid = await client.broadcastTx(tx);
+    try { wollet.applyTransaction(tx); } catch {}
+    noteOwnTx(tx);
+    return { txid: txid.toString() };
+  });
+}
+
 // ---- misc accessors for other modules ----
 export function getSigner() { return signer; }
 export function getWollet() { return wollet; }

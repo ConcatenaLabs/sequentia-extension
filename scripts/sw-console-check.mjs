@@ -116,7 +116,7 @@ async function session(label) {
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     await sleep(2000);
     const r = await send('Runtime.evaluate', {
-      expression: "import('/src/staking.js').then((m) => ({ supported: m.supported(), createVbytes: m.CREATE_VBYTES.toString(), spendVbytes: m.SPEND_VBYTES.toString() }))",
+      expression: "Promise.all([import('/src/staking.js'), import('/vendor/stake-records.js')]).then(([m, r]) => ({ supported: m.supported(), feeRate: m.FEE_RATE_SAT_KVB.toString(), estimates: r.VBYTES }))",
       awaitPromise: true, returnByValue: true,
     }, sessionId);
     if (r.exceptionDetails) throw new Error('staking.js in the popup: ' + r.exceptionDetails.exception.description);

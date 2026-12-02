@@ -245,206 +245,6 @@ function getArrayJsValueFromWasm0(ptr, len) {
     wasm.__externref_drop_slice(ptr, len);
     return result;
 }
-/**
- * `adaptorSign(privkey_hex, msg_hex, tPointHex) -> â` (spec §8).
- *
- * - `privkey_hex`: the signer secret `d`, 64-hex (BIP340-normalized internally).
- * - `msg_hex`: the 32-byte sighash the pre-signature commits to, 64-hex.
- * - `t_point_hex`: the adaptor point `T = t·G`, 66-hex COMPRESSED sec1.
- *
- * Returns the 65-byte pre-signature `â` (130-hex) `= compressed(R+T) || ŝ`.
- * Deterministic for fixed inputs (spec 0.4(4)).
- * @param {string} privkey_hex
- * @param {string} msg_hex
- * @param {string} t_point_hex
- * @returns {string}
- */
-export function adaptorSign(privkey_hex, msg_hex, t_point_hex) {
-    let deferred5_0;
-    let deferred5_1;
-    try {
-        const ptr0 = passStringToWasm0(privkey_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(msg_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(t_point_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ret = wasm.adaptorSign(ptr0, len0, ptr1, len1, ptr2, len2);
-        var ptr4 = ret[0];
-        var len4 = ret[1];
-        if (ret[3]) {
-            ptr4 = 0; len4 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred5_0 = ptr4;
-        deferred5_1 = len4;
-        return getStringFromWasm0(ptr4, len4);
-    } finally {
-        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
-    }
-}
-
-/**
- * `adaptorComplete(presig_hex, t_hex) -> σ` (spec §8).
- *
- * Completes the pre-signature with the coupling secret `t` (64-hex) into a standard
- * 64-byte BIP340 signature (128-hex) that verifies byte-identically under stock
- * `secp256k1` schnorr verification.
- * @param {string} presig_hex
- * @param {string} t_hex
- * @returns {string}
- */
-export function adaptorComplete(presig_hex, t_hex) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        const ptr0 = passStringToWasm0(presig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(t_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.adaptorComplete(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
-    }
-}
-
-/**
- * `adaptorExtract(sig_hex, presig_hex) -> t` (spec §8).
- *
- * Recovers the coupling secret `t` (64-hex) from the completed signature `σ`
- * (128-hex) and the pre-signature `â` (130-hex) it was completed from.
- * @param {string} sig_hex
- * @param {string} presig_hex
- * @returns {string}
- */
-export function adaptorExtract(sig_hex, presig_hex) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        const ptr0 = passStringToWasm0(sig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(presig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.adaptorExtract(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
-    }
-}
-
-/**
- * `adaptorVerify(pubkey_xonly_hex, msg_hex, tPointHex, presig_hex) -> bool` (spec §8).
- *
- * The seller's normative release gate: returns `true` only for a well-formed
- * pre-signature `â` that is valid under the buyer key `P` (64-hex x-only), message
- * `m` (64-hex), and adaptor point `T` (66-hex compressed). Returns `false` for any
- * tampered or malformed input; never throws for a bad `â`.
- * @param {string} pubkey_xonly_hex
- * @param {string} msg_hex
- * @param {string} t_point_hex
- * @param {string} presig_hex
- * @returns {boolean}
- */
-export function adaptorVerify(pubkey_xonly_hex, msg_hex, t_point_hex, presig_hex) {
-    const ptr0 = passStringToWasm0(pubkey_xonly_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(msg_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passStringToWasm0(t_point_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passStringToWasm0(presig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ret = wasm.adaptorVerify(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return ret[0] !== 0;
-}
-
-/**
- * A fresh random owner nonce, 32 bytes as hex, for a leaf the wallet asks
- * for or publishes in a receive request. Each leaf gets its own, and with it
- * its own key.
- * @returns {string}
- */
-export function arkNewOwnerNonce() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const ret = wasm.arkNewOwnerNonce();
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-}
-
-/**
- * The path of the key for the leaf whose owner nonce is `ownerNonceHex`:
- * `m/6'/account'/c1'/c2'/c3'/c4'`, from `SHA256("Arca/key" ‖ owner_nonce)`.
- * @param {number} account
- * @param {string} owner_nonce_hex
- * @returns {string}
- */
-export function arkLeafKeyPath(account, owner_nonce_hex) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(owner_nonce_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.arkLeafKeyPath(account, ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * Read a leaf's record, given as JSON text or as its binary form in hex,
- * and give its fields: `{ leafId, template, hex, json, owner, ownerNonce,
- * operatorNonce, asset, value, entryReserve, unlockHash, genesisHash,
- * operator, token, noticeSeconds, expiries, exitDelaySeconds, burn,
- * position }`. Asset ids, the token and the genesis hash are display hex,
- * amounts decimal strings. Refuses a record that does not decode, naming the
- * kind of error as the Arca vectors do.
- * @param {string} record
- * @returns {any}
- */
-export function arkParseRecord(record) {
-    const ptr0 = passStringToWasm0(record, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.arkParseRecord(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
 
 function passArrayJsValueToWasm0(array, malloc) {
     const ptr = malloc(array.length * 4, 4) >>> 0;
@@ -455,559 +255,6 @@ function passArrayJsValueToWasm0(array, malloc) {
     WASM_VECTOR_LEN = array.length;
     return ptr;
 }
-/**
- * Generate a fresh 32-byte swap secret `s` and its `H = sha256(s)`.
- *
- * Returns `{ secret_hex, hash_hex }`. The taker hands `hash_hex` (H) to the daemon
- * (BTC-leg lock + `ProposeXchainSwap`) and keeps `secret_hex` (s) to claim the Sequentia
- * leg. Mirrors the Go taker's `rand.Read(secret)` + `sha256.Sum256`.
- * @returns {any}
- */
-export function generateSwapSecret() {
-    const ret = wasm.generateSwapSecret();
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Build the Design-A HTLC redeemScript for the Sequentia leg.
- *
- * `hash` is `H` (hex), `claim_pub` / `refund_pub` are 33-byte compressed pubkeys
- * (hex), `locktime` the CLTV value. Returns the redeemScript as hex. Byte-identical
- * to the daemon's `LockScript`, so the browser can independently verify the Sequentia leg
- * the daemon locked.
- * @param {string} hash
- * @param {string} claim_pub
- * @param {string} refund_pub
- * @param {number} locktime
- * @returns {string}
- */
-export function buildSeqHtlcRedeemScript(hash, claim_pub, refund_pub, locktime) {
-    let deferred5_0;
-    let deferred5_1;
-    try {
-        const ptr0 = passStringToWasm0(hash, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(claim_pub, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(refund_pub, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ret = wasm.buildSeqHtlcRedeemScript(ptr0, len0, ptr1, len1, ptr2, len2, locktime);
-        var ptr4 = ret[0];
-        var len4 = ret[1];
-        if (ret[3]) {
-            ptr4 = 0; len4 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred5_0 = ptr4;
-        deferred5_1 = len4;
-        return getStringFromWasm0(ptr4, len4);
-    } finally {
-        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
-    }
-}
-
-/**
- * Build the signed Sequentia-leg **claim** (IF/redeem branch) tx, revealing the preimage.
- *
- * - `spend`: `{ txid, vout, amount, asset_id, dest_spk, fee }` of the Sequentia HTLC the
- *   daemon locked (from the `ProposeXchainSwap` accept's `seq_leg`).
- * - `redeem_script`: the HTLC redeemScript hex (from [`buildSeqHtlcRedeemScript`]).
- * - `claim_secret`: the taker's Sequentia-claim private scalar hex (from
- *   [`Signer::htlcKeypair`]).
- * - `preimage`: the 32-byte swap secret `s` hex (from [`generateSwapSecret`]).
- *
- * Returns the signed Elements tx hex for `sendrawtransaction`. Broadcasting it
- * reveals `s` on-chain; the daemon's watcher then extracts `s` and claims the BTC
- * leg (the swap reaches BTC_CLAIMED).
- * @param {any} spend
- * @param {string} redeem_script
- * @param {string} claim_secret
- * @param {string} preimage
- * @returns {string}
- */
-export function buildSeqHtlcClaimTx(spend, redeem_script, claim_secret, preimage) {
-    let deferred5_0;
-    let deferred5_1;
-    try {
-        const ptr0 = passStringToWasm0(redeem_script, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(claim_secret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(preimage, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ret = wasm.buildSeqHtlcClaimTx(spend, ptr0, len0, ptr1, len1, ptr2, len2);
-        var ptr4 = ret[0];
-        var len4 = ret[1];
-        if (ret[3]) {
-            ptr4 = 0; len4 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred5_0 = ptr4;
-        deferred5_1 = len4;
-        return getStringFromWasm0(ptr4, len4);
-    } finally {
-        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
-    }
-}
-
-/**
- * Build the signed Sequentia-leg **refund** (ELSE/CLTV branch) tx, valid once nLockTime
- * reaches `locktime`.
- *
- * `refund_secret` is the scalar (hex) of the refund key embedded in the script.
- * Built for symmetry/completeness; in the MVP the Sequentia refund is the maker's.
- * @param {any} spend
- * @param {string} redeem_script
- * @param {string} refund_secret
- * @param {number} locktime
- * @returns {string}
- */
-export function buildSeqHtlcRefundTx(spend, redeem_script, refund_secret, locktime) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        const ptr0 = passStringToWasm0(redeem_script, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(refund_secret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.buildSeqHtlcRefundTx(spend, ptr0, len0, ptr1, len1, locktime);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
-    }
-}
-
-/**
- * Assemble, sign, and serialize the covenant FILL transaction in-browser.
- *
- * Takes the JS FILL recipe (see [`CovenantFillRecipeJson`]) merged with the
- * wallet's funding selection and recovery phrase. The covenant input at index 0
- * carries the introspection-only `[leaf, control_block]` witness (NO signature);
- * each taker funding UTXO is re-derived at `m/84'/coin'/0'/chain/index` and signed
- * key-path (p2wpkh, segwit-v0 SIGHASH_ALL). Outputs are explicit and placed in the
- * covenant's fixed order (credit at 0, remainder/gap at 1). Returns
- * `{ rawHex, txid }`.
- * @param {any} recipe
- * @param {Network} network
- * @returns {any}
- */
-export function buildCovenantFillTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildCovenantFillTx(recipe, network.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Assemble, sign, and serialize the covenant REFUND transaction in-browser.
- *
- * Takes the JS REFUND recipe (see [`CovenantRefundRecipeJson`]) plus the wallet's
- * recovery phrase. Input 0 is the covenant UTXO spent **script-path** via the
- * CLTV REFUND leaf: the tx `nLockTime` is set to `expiryLocktime`, the input's
- * `nSequence` enables locktime, the maker key derived at `makerKeyPath` signs the
- * BIP-341 tapscript sighash, and the witness is
- * `[maker_sig, refund_leaf, control_block]`. When the fee asset differs from the
- * covenant asset, `extraFeeUtxos` (the maker's own p2wpkh coins) fund the fee and
- * are signed key-path. Returns `{ rawHex, txid }`.
- * @param {any} recipe
- * @param {Network} network
- * @returns {any}
- */
-export function buildCovenantRefundTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildCovenantRefundTx(recipe, network.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Convert a scriptPubKey (hex) to an Elements address for the given network.
- *
- * The maker order flow funds the covenant by paying an address; the covenant spk
- * is derived in JS (`covenant.js`), and this turns it into the address the wallet
- * sends to (`hooks.spkToAddress`). Returns the unblinded (transparent) address.
- * @param {string} spk_hex
- * @param {Network} network
- * @returns {string}
- */
-export function scriptToAddress(spk_hex, network) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(spk_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        _assertClass(network, Network);
-        const ret = wasm.scriptToAddress(ptr0, len0, network.__wbg_ptr);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * The canonical unbonding output script for a 33-byte hex staker key, as hex.
- * Cross-checked byte-for-byte against the node's `BuildUnbondScript`.
- * @param {string} staker_pubkey
- * @returns {string}
- */
-export function sequentiaUnbondScript(staker_pubkey) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(staker_pubkey, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.sequentiaUnbondScript(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * The most unbonding may pay in fees out of a stake of `staked_atoms` (a
- * decimal string): 1%, rounded as the node rounds it. Returns a string.
- * @param {string} staked_atoms
- * @returns {string}
- */
-export function unbondFeeCap(staked_atoms) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(staked_atoms, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.unbondFeeCap(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * Unbonding, step 1: spend the staking outputs into an unbonding output of
- * the same key (vout 0). Returns `{ rawHex, txid, unbondingValue, signing }`.
- * @param {any} recipe
- * @param {Network} network
- * @returns {any}
- */
-export function buildUnbondTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildUnbondTx(recipe, network.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Unbonding, step 2: send the unbonding outputs to `address`. Returns
- * `{ rawHex, txid, outValue, signing }`.
- * @param {any} recipe
- * @param {Network} network
- * @returns {any}
- */
-export function buildUnbondClaimTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildUnbondClaimTx(recipe, network.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Unblind the outputs of a CoinJoin round transaction that belong to this wallet.
- *
- * This is the participant's ONLY way to answer the question that decides whether to sign: does this
- * transaction actually pay me what the round owed me? The coordinator built and blinded it, so its
- * word for the amounts is worth nothing; the wallet's own SLIP-77 blinding key is what settles it.
- *
- * An output is "mine" exactly when it unblinds under the blinding key this descriptor derives for
- * that scriptPubKey — which is true precisely for the addresses this wallet handed out. Outputs
- * belonging to other participants stay opaque here, as they must.
- * @param {string} tx_hex
- * @param {WolletDescriptor} descriptor
- * @returns {any}
- */
-export function coinjoinUnblindOutputs(tx_hex, descriptor) {
-    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    _assertClass(descriptor, WolletDescriptor);
-    const ret = wasm.coinjoinUnblindOutputs(ptr0, len0, descriptor.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Sign the participant's own inputs of a CoinJoin round transaction.
- *
- * `request`:
- * ```js
- * { txHex, mnemonic, inputs: [{ txid, vout, value: "1000000000", spkHex, chain, index }] }
- * ```
- * Returns the transaction hex with witnesses attached for those inputs only. Inputs are matched by
- * outpoint, so the coordinator's shuffling of the round cannot make the wallet sign a coin it did
- * not mean to.
- * @param {any} request
- * @param {Network} network
- * @returns {string}
- */
-export function coinjoinSignInputs(request, network) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        _assertClass(network, Network);
-        const ret = wasm.coinjoinSignInputs(request, network.__wbg_ptr);
-        var ptr1 = ret[0];
-        var len1 = ret[1];
-        if (ret[3]) {
-            ptr1 = 0; len1 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred2_0 = ptr1;
-        deferred2_1 = len1;
-        return getStringFromWasm0(ptr1, len1);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * Build the canonical Sequentia delegation-record script for a 33-byte hex
- * controller and signer; returns the scriptPubKey as hex. Cross-checked
- * byte-for-byte against the node's `getdelegationscript`, and pinned by a
- * shared test vector on both sides.
- * @param {string} controller
- * @param {string} signer
- * @returns {string}
- */
-export function sequentiaDelegationScript(controller, signer) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        const ptr0 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(signer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.sequentiaDelegationScript(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
-    }
-}
-
-/**
- * Read a delegation record back out of a scriptPubKey hex, returning
- * `{ controller, signer }`, or `null` if the script is not one.
- *
- * This is how a wallet finds a delegation it has no local note of, which is the
- * case that matters: restore a seed on a new device and the record is still
- * out there lending your weight to a pool. Scanning the wallet's own history
- * for a script this recognises needs no index, no extra service and no pool
- * list, because the transaction that funded the record spent this wallet's
- * coins and is therefore in its history.
- * @param {string} script_hex
- * @returns {any}
- */
-export function parseDelegationScript(script_hex) {
-    const ptr0 = passStringToWasm0(script_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.parseDelegationScript(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Every delegation record in `tx_hex` naming `controller` as its controller,
- * as `[{ vout, signer, value }]`.
- *
- * This is how a wallet finds a delegation it has no local note of, which is
- * the case that matters: restore a seed on another device and the record is
- * still out there lending your weight to a pool. The wallet does not hold the
- * record as one of its own coins (a bare script matches no descriptor), but
- * the transaction that FUNDED it spent this wallet's coins and is therefore in
- * its history, so scanning that history finds it with no index, no pool list
- * and no stored state. Whether it is still unspent is a separate question only
- * the explorer can answer, because a transaction spending a bare script need
- * not touch this wallet at all.
- * @param {string} tx_hex
- * @param {string} controller
- * @returns {any}
- */
-export function findDelegationRecords(tx_hex, controller) {
-    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.findDelegationRecords(ptr0, len0, ptr1, len1);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Build and sign the spend of a delegation record. Returns
- * `{ rawHex, txid, outValue, repointed, signing }`.
- * @param {any} recipe
- * @param {Network} network
- * @returns {any}
- */
-export function buildDelegationSpendTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildDelegationSpendTx(recipe, network.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Build and sign the transaction that creates a delegation record, funded by
- * a coin of the wallet's staking key and nothing else. Returns
- * `{ rawHex, txid, recordValue, changeValue }`.
- *
- * Broadcast it right after the transaction holding the coin; it may spend
- * that coin unconfirmed, and the two are mined together.
- * @param {any} recipe
- * @param {Network} network
- * @returns {any}
- */
-export function buildDelegationCreateTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildDelegationCreateTx(recipe, network.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * The signature a stake record spend built against `tipHeight` needs in the
- * next block: `"legacy"` or `"segwitV0"`. `recordsV2Height` overrides the
- * network's fork height (163,000 on the testnet, 1 elsewhere) for a custom
- * chain started with `-posrecordsv2height`.
- * @param {Network} network
- * @param {number} tip_height
- * @param {number | null} [records_v2_height]
- * @returns {string}
- */
-export function stakeRecordSigning(network, tip_height, records_v2_height) {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        _assertClass(network, Network);
-        const ret = wasm.stakeRecordSigning(network.__wbg_ptr, tip_height, isLikeNone(records_v2_height) ? 0x100000001 : (records_v2_height) >>> 0);
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-}
-
-let cachedUint32ArrayMemory0 = null;
-
-function getUint32ArrayMemory0() {
-    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
-        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
-    }
-    return cachedUint32ArrayMemory0;
-}
-
-function getArrayU32FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
-}
-/**
- * The 32-byte digest (hex) an Arca script verifies for `message`, rebuilt
- * from its fields. Refuses fields a script cannot produce.
- * @param {any} message
- * @returns {string}
- */
-export function csfsDigest(message) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ret = wasm.csfsDigest(message);
-        var ptr1 = ret[0];
-        var len1 = ret[1];
-        if (ret[3]) {
-            ptr1 = 0; len1 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred2_0 = ptr1;
-        deferred2_1 = len1;
-        return getStringFromWasm0(ptr1, len1);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * What signing `message` authorises, for the wallet to show before it asks
- * for approval: `{ kind, digest, lines }`, one plain sentence per line.
- * @param {any} message
- * @returns {any}
- */
-export function csfsDescribe(message) {
-    const ret = wasm.csfsDescribe(message);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
 /**
  * Compute the OpenAMP AID locally from a set of 64-hex x-only pubkeys (spec 0.2),
  * identical to Go `store.AID`. Wallets MUST call this and assert equality with the
@@ -1602,6 +849,139 @@ export function xchainFindBtcFunding(t4_api, txid, p2sh_spk_hex) {
 }
 
 /**
+ * Generate a fresh 32-byte swap secret `s` and its `H = sha256(s)`.
+ *
+ * Returns `{ secret_hex, hash_hex }`. The taker hands `hash_hex` (H) to the daemon
+ * (BTC-leg lock + `ProposeXchainSwap`) and keeps `secret_hex` (s) to claim the Sequentia
+ * leg. Mirrors the Go taker's `rand.Read(secret)` + `sha256.Sum256`.
+ * @returns {any}
+ */
+export function generateSwapSecret() {
+    const ret = wasm.generateSwapSecret();
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Build the Design-A HTLC redeemScript for the Sequentia leg.
+ *
+ * `hash` is `H` (hex), `claim_pub` / `refund_pub` are 33-byte compressed pubkeys
+ * (hex), `locktime` the CLTV value. Returns the redeemScript as hex. Byte-identical
+ * to the daemon's `LockScript`, so the browser can independently verify the Sequentia leg
+ * the daemon locked.
+ * @param {string} hash
+ * @param {string} claim_pub
+ * @param {string} refund_pub
+ * @param {number} locktime
+ * @returns {string}
+ */
+export function buildSeqHtlcRedeemScript(hash, claim_pub, refund_pub, locktime) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(hash, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(claim_pub, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(refund_pub, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.buildSeqHtlcRedeemScript(ptr0, len0, ptr1, len1, ptr2, len2, locktime);
+        var ptr4 = ret[0];
+        var len4 = ret[1];
+        if (ret[3]) {
+            ptr4 = 0; len4 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred5_0 = ptr4;
+        deferred5_1 = len4;
+        return getStringFromWasm0(ptr4, len4);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * Build the signed Sequentia-leg **claim** (IF/redeem branch) tx, revealing the preimage.
+ *
+ * - `spend`: `{ txid, vout, amount, asset_id, dest_spk, fee }` of the Sequentia HTLC the
+ *   daemon locked (from the `ProposeXchainSwap` accept's `seq_leg`).
+ * - `redeem_script`: the HTLC redeemScript hex (from [`buildSeqHtlcRedeemScript`]).
+ * - `claim_secret`: the taker's Sequentia-claim private scalar hex (from
+ *   [`Signer::htlcKeypair`]).
+ * - `preimage`: the 32-byte swap secret `s` hex (from [`generateSwapSecret`]).
+ *
+ * Returns the signed Elements tx hex for `sendrawtransaction`. Broadcasting it
+ * reveals `s` on-chain; the daemon's watcher then extracts `s` and claims the BTC
+ * leg (the swap reaches BTC_CLAIMED).
+ * @param {any} spend
+ * @param {string} redeem_script
+ * @param {string} claim_secret
+ * @param {string} preimage
+ * @returns {string}
+ */
+export function buildSeqHtlcClaimTx(spend, redeem_script, claim_secret, preimage) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(redeem_script, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(claim_secret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(preimage, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.buildSeqHtlcClaimTx(spend, ptr0, len0, ptr1, len1, ptr2, len2);
+        var ptr4 = ret[0];
+        var len4 = ret[1];
+        if (ret[3]) {
+            ptr4 = 0; len4 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred5_0 = ptr4;
+        deferred5_1 = len4;
+        return getStringFromWasm0(ptr4, len4);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * Build the signed Sequentia-leg **refund** (ELSE/CLTV branch) tx, valid once nLockTime
+ * reaches `locktime`.
+ *
+ * `refund_secret` is the scalar (hex) of the refund key embedded in the script.
+ * Built for symmetry/completeness; in the MVP the Sequentia refund is the maker's.
+ * @param {any} spend
+ * @param {string} redeem_script
+ * @param {string} refund_secret
+ * @param {number} locktime
+ * @returns {string}
+ */
+export function buildSeqHtlcRefundTx(spend, redeem_script, refund_secret, locktime) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(redeem_script, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(refund_secret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.buildSeqHtlcRefundTx(spend, ptr0, len0, ptr1, len1, locktime);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * Sequentia's coinbase maturity, in blocks -- 1,000, not Bitcoin's 100.
  *
  * Exposed so no wallet has to hard-code it, and so none of them can hard-code
@@ -1718,6 +1098,167 @@ export function sequentiaStakeScript(staker_pubkey, csv) {
 }
 
 /**
+ * The swap HTLC for these terms: `{scriptPubkey, leaves: [{name, script,
+ * control}]}`. A wallet compares `scriptPubkey` with the output it claims.
+ * @param {any} terms
+ * @returns {any}
+ */
+export function swapHtlcTree(terms) {
+    const ret = wasm.swapHtlcTree(terms);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * The fee pot for these terms, in the same shape as [`swap_htlc_tree`].
+ * @param {any} terms
+ * @returns {any}
+ */
+export function swapFeePotTree(terms) {
+    const ret = wasm.swapFeePotTree(terms);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * `SHA256(secret)`, hex.
+ * @param {string} secret_hex
+ * @returns {string}
+ */
+export function swapSecretHash(secret_hex) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(secret_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.swapSecretHash(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The claim cut-off before `T_seq`, in seconds. A wallet never broadcasts a
+ * claim at or after `T_seq` minus this.
+ * @returns {number}
+ */
+export function swapClaimCutoffSeconds() {
+    const ret = wasm.swapClaimCutoffSeconds();
+    return ret >>> 0;
+}
+
+/**
+ * The buyer's claim, unsigned, as transaction hex: the HTLC and its pot in,
+ * the HTLC's whole amount to the buyer's enclave, the pot less the fee to
+ * the buyer's own address, and the fee out.
+ * @param {any} recipe
+ * @returns {string}
+ */
+export function swapBuildClaim(recipe) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ret = wasm.swapBuildClaim(recipe);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Completes a claim from [`swap_build_claim`] with the policy signature, the
+ * buyer's two signatures and the secret. Before it places the secret it
+ * refuses a claim at or after the cut-off, a secret of another hash, spent
+ * coins that are not the HTLC and pot the terms build, a claim that does not
+ * pay the HTLC's whole amount to the buyer's enclave, and any signature that
+ * does not verify over the claim.
+ * @param {any} recipe
+ * @returns {string}
+ */
+export function swapFinishClaim(recipe) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ret = wasm.swapFinishClaim(recipe);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The secret a claim of `hash` revealed, hex, or `undefined` if the
+ * transaction carries none.
+ * @param {string} tx_hex
+ * @param {string} hash_hex
+ * @returns {string | undefined}
+ */
+export function swapExtractSecret(tx_hex, hash_hex) {
+    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(hash_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.swapExtractSecret(ptr0, len0, ptr1, len1);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getStringFromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
+}
+
+/**
+ * A gated order (a resting offer to sell a restricted asset) for these
+ * terms: `{scriptPubkey, leaves: [{name, script, control}]}`, the same shape
+ * as [`swap_htlc_tree`]. A taker fills it as an ordinary SeqDEX order with
+ * the `fill` leaf and its control block (`buildCovenantFillTx`), paying the
+ * asset to its own enclave, and hands the transaction to the policy server
+ * with `order_inputs` and `"broadcast": true`; the server completes the order
+ * input's witness and broadcasts.
+ * @param {any} terms
+ * @returns {any}
+ */
+export function gatedOrderTree(terms) {
+    const ret = wasm.gatedOrderTree(terms);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
  * Convert the given string to a QR code image uri
  *
  * The image format is monocromatic bitmap, returned as an encoded in base64 uri.
@@ -1749,24 +1290,647 @@ export function stringToQr(str, pixel_per_module) {
     }
 }
 
+/**
+ * `adaptorSign(privkey_hex, msg_hex, tPointHex) -> â` (spec §8).
+ *
+ * - `privkey_hex`: the signer secret `d`, 64-hex (BIP340-normalized internally).
+ * - `msg_hex`: the 32-byte sighash the pre-signature commits to, 64-hex.
+ * - `t_point_hex`: the adaptor point `T = t·G`, 66-hex COMPRESSED sec1.
+ *
+ * Returns the 65-byte pre-signature `â` (130-hex) `= compressed(R+T) || ŝ`.
+ * Deterministic for fixed inputs (spec 0.4(4)).
+ * @param {string} privkey_hex
+ * @param {string} msg_hex
+ * @param {string} t_point_hex
+ * @returns {string}
+ */
+export function adaptorSign(privkey_hex, msg_hex, t_point_hex) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(privkey_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(msg_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(t_point_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.adaptorSign(ptr0, len0, ptr1, len1, ptr2, len2);
+        var ptr4 = ret[0];
+        var len4 = ret[1];
+        if (ret[3]) {
+            ptr4 = 0; len4 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred5_0 = ptr4;
+        deferred5_1 = len4;
+        return getStringFromWasm0(ptr4, len4);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * `adaptorComplete(presig_hex, t_hex) -> σ` (spec §8).
+ *
+ * Completes the pre-signature with the coupling secret `t` (64-hex) into a standard
+ * 64-byte BIP340 signature (128-hex) that verifies byte-identically under stock
+ * `secp256k1` schnorr verification.
+ * @param {string} presig_hex
+ * @param {string} t_hex
+ * @returns {string}
+ */
+export function adaptorComplete(presig_hex, t_hex) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(presig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(t_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.adaptorComplete(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * `adaptorExtract(sig_hex, presig_hex) -> t` (spec §8).
+ *
+ * Recovers the coupling secret `t` (64-hex) from the completed signature `σ`
+ * (128-hex) and the pre-signature `â` (130-hex) it was completed from.
+ * @param {string} sig_hex
+ * @param {string} presig_hex
+ * @returns {string}
+ */
+export function adaptorExtract(sig_hex, presig_hex) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(sig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(presig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.adaptorExtract(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * `adaptorVerify(pubkey_xonly_hex, msg_hex, tPointHex, presig_hex) -> bool` (spec §8).
+ *
+ * The seller's normative release gate: returns `true` only for a well-formed
+ * pre-signature `â` that is valid under the buyer key `P` (64-hex x-only), message
+ * `m` (64-hex), and adaptor point `T` (66-hex compressed). Returns `false` for any
+ * tampered or malformed input; never throws for a bad `â`.
+ * @param {string} pubkey_xonly_hex
+ * @param {string} msg_hex
+ * @param {string} t_point_hex
+ * @param {string} presig_hex
+ * @returns {boolean}
+ */
+export function adaptorVerify(pubkey_xonly_hex, msg_hex, t_point_hex, presig_hex) {
+    const ptr0 = passStringToWasm0(pubkey_xonly_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(msg_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passStringToWasm0(t_point_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passStringToWasm0(presig_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ret = wasm.adaptorVerify(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] !== 0;
+}
+
+/**
+ * A fresh random owner nonce, 32 bytes as hex, for a leaf the wallet asks
+ * for or publishes in a receive request. Each leaf gets its own, and with it
+ * its own key.
+ * @returns {string}
+ */
+export function arkNewOwnerNonce() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.arkNewOwnerNonce();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The path of the key for the leaf whose owner nonce is `ownerNonceHex`:
+ * `m/6'/account'/c1'/c2'/c3'/c4'`, from `SHA256("Arca/key" ‖ owner_nonce)`.
+ * @param {number} account
+ * @param {string} owner_nonce_hex
+ * @returns {string}
+ */
+export function arkLeafKeyPath(account, owner_nonce_hex) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(owner_nonce_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.arkLeafKeyPath(account, ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Read a leaf's record, given as JSON text or as its binary form in hex,
+ * and give its fields: `{ leafId, template, hex, json, owner, ownerNonce,
+ * operatorNonce, asset, value, entryReserve, unlockHash, genesisHash,
+ * operator, token, noticeSeconds, expiries, exitDelaySeconds, burn,
+ * position }`. Asset ids, the token and the genesis hash are display hex,
+ * amounts decimal strings. Refuses a record that does not decode, naming the
+ * kind of error as the Arca vectors do.
+ * @param {string} record
+ * @returns {any}
+ */
+export function arkParseRecord(record) {
+    const ptr0 = passStringToWasm0(record, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.arkParseRecord(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * The 32-byte digest (hex) an Arca script verifies for `message`, rebuilt
+ * from its fields. Refuses fields a script cannot produce.
+ * @param {any} message
+ * @returns {string}
+ */
+export function csfsDigest(message) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ret = wasm.csfsDigest(message);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * What signing `message` authorises, for the wallet to show before it asks
+ * for approval: `{ kind, digest, lines }`, one plain sentence per line.
+ * @param {any} message
+ * @returns {any}
+ */
+export function csfsDescribe(message) {
+    const ret = wasm.csfsDescribe(message);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Assemble, sign, and serialize the covenant FILL transaction in-browser.
+ *
+ * Takes the JS FILL recipe (see [`CovenantFillRecipeJson`]) merged with the
+ * wallet's funding selection and recovery phrase. The covenant input at index 0
+ * carries the introspection-only `[leaf, control_block]` witness (NO signature);
+ * each taker funding UTXO is re-derived at `m/84'/coin'/0'/chain/index` and signed
+ * key-path (p2wpkh, segwit-v0 SIGHASH_ALL). Outputs are explicit and placed in the
+ * covenant's fixed order (credit at 0, remainder/gap at 1). Returns
+ * `{ rawHex, txid }`.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildCovenantFillTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildCovenantFillTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Assemble, sign, and serialize the covenant REFUND transaction in-browser.
+ *
+ * Takes the JS REFUND recipe (see [`CovenantRefundRecipeJson`]) plus the wallet's
+ * recovery phrase. Input 0 is the covenant UTXO spent **script-path** via the
+ * CLTV REFUND leaf: the tx `nLockTime` is set to `expiryLocktime`, the input's
+ * `nSequence` enables locktime, the maker key derived at `makerKeyPath` signs the
+ * BIP-341 tapscript sighash, and the witness is
+ * `[maker_sig, refund_leaf, control_block]`. When the fee asset differs from the
+ * covenant asset, `extraFeeUtxos` (the maker's own p2wpkh coins) fund the fee and
+ * are signed key-path. Returns `{ rawHex, txid }`.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildCovenantRefundTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildCovenantRefundTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Convert a scriptPubKey (hex) to an Elements address for the given network.
+ *
+ * The maker order flow funds the covenant by paying an address; the covenant spk
+ * is derived in JS (`covenant.js`), and this turns it into the address the wallet
+ * sends to (`hooks.spkToAddress`). Returns the unblinded (transparent) address.
+ * @param {string} spk_hex
+ * @param {Network} network
+ * @returns {string}
+ */
+export function scriptToAddress(spk_hex, network) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(spk_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        _assertClass(network, Network);
+        const ret = wasm.scriptToAddress(ptr0, len0, network.__wbg_ptr);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The canonical unbonding output script for a 33-byte hex staker key, as hex.
+ * Cross-checked byte-for-byte against the node's `BuildUnbondScript`.
+ * @param {string} staker_pubkey
+ * @returns {string}
+ */
+export function sequentiaUnbondScript(staker_pubkey) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(staker_pubkey, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.sequentiaUnbondScript(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The most unbonding may pay in fees out of a stake of `staked_atoms` (a
+ * decimal string): 1%, rounded as the node rounds it. Returns a string.
+ * @param {string} staked_atoms
+ * @returns {string}
+ */
+export function unbondFeeCap(staked_atoms) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(staked_atoms, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.unbondFeeCap(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Unbonding, step 1: spend the staking outputs into an unbonding output of
+ * the same key (vout 0). Returns `{ rawHex, txid, unbondingValue, signing }`.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildUnbondTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildUnbondTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Unbonding, step 2: send the unbonding outputs to `address`. Returns
+ * `{ rawHex, txid, outValue, signing }`.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildUnbondClaimTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildUnbondClaimTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Unblind the outputs of a CoinJoin round transaction that belong to this wallet.
+ *
+ * This is the participant's ONLY way to answer the question that decides whether to sign: does this
+ * transaction actually pay me what the round owed me? The coordinator built and blinded it, so its
+ * word for the amounts is worth nothing; the wallet's own SLIP-77 blinding key is what settles it.
+ *
+ * An output is "mine" exactly when it unblinds under the blinding key this descriptor derives for
+ * that scriptPubKey — which is true precisely for the addresses this wallet handed out. Outputs
+ * belonging to other participants stay opaque here, as they must.
+ * @param {string} tx_hex
+ * @param {WolletDescriptor} descriptor
+ * @returns {any}
+ */
+export function coinjoinUnblindOutputs(tx_hex, descriptor) {
+    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    _assertClass(descriptor, WolletDescriptor);
+    const ret = wasm.coinjoinUnblindOutputs(ptr0, len0, descriptor.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Sign the participant's own inputs of a CoinJoin round transaction.
+ *
+ * `request`:
+ * ```js
+ * { txHex, mnemonic, inputs: [{ txid, vout, value: "1000000000", spkHex, chain, index }] }
+ * ```
+ * Returns the transaction hex with witnesses attached for those inputs only. Inputs are matched by
+ * outpoint, so the coordinator's shuffling of the round cannot make the wallet sign a coin it did
+ * not mean to.
+ * @param {any} request
+ * @param {Network} network
+ * @returns {string}
+ */
+export function coinjoinSignInputs(request, network) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        _assertClass(network, Network);
+        const ret = wasm.coinjoinSignInputs(request, network.__wbg_ptr);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Build the canonical Sequentia delegation-record script for a 33-byte hex
+ * controller and signer; returns the scriptPubKey as hex. Cross-checked
+ * byte-for-byte against the node's `getdelegationscript`, and pinned by a
+ * shared test vector on both sides.
+ * @param {string} controller
+ * @param {string} signer
+ * @returns {string}
+ */
+export function sequentiaDelegationScript(controller, signer) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(signer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.sequentiaDelegationScript(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * Read a delegation record back out of a scriptPubKey hex, returning
+ * `{ controller, signer }`, or `null` if the script is not one.
+ *
+ * This is how a wallet finds a delegation it has no local note of, which is the
+ * case that matters: restore a seed on a new device and the record is still
+ * out there lending your weight to a pool. Scanning the wallet's own history
+ * for a script this recognises needs no index, no extra service and no pool
+ * list, because the transaction that funded the record spent this wallet's
+ * coins and is therefore in its history.
+ * @param {string} script_hex
+ * @returns {any}
+ */
+export function parseDelegationScript(script_hex) {
+    const ptr0 = passStringToWasm0(script_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parseDelegationScript(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Every delegation record in `tx_hex` naming `controller` as its controller,
+ * as `[{ vout, signer, value }]`.
+ *
+ * This is how a wallet finds a delegation it has no local note of, which is
+ * the case that matters: restore a seed on another device and the record is
+ * still out there lending your weight to a pool. The wallet does not hold the
+ * record as one of its own coins (a bare script matches no descriptor), but
+ * the transaction that FUNDED it spent this wallet's coins and is therefore in
+ * its history, so scanning that history finds it with no index, no pool list
+ * and no stored state. Whether it is still unspent is a separate question only
+ * the explorer can answer, because a transaction spending a bare script need
+ * not touch this wallet at all.
+ * @param {string} tx_hex
+ * @param {string} controller
+ * @returns {any}
+ */
+export function findDelegationRecords(tx_hex, controller) {
+    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.findDelegationRecords(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Build and sign the spend of a delegation record. Returns
+ * `{ rawHex, txid, outValue, repointed, signing, expiryHeight }`, the last
+ * only for a move.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildDelegationSpendTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildDelegationSpendTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Build and sign the transaction that creates a delegation record, funded by
+ * a coin of the wallet's staking key and nothing else, the record at output 0
+ * and the staking key's statement over it at output 1. Returns
+ * `{ rawHex, txid, recordValue, changeValue, expiryHeight }`.
+ *
+ * Broadcast it right after the transaction holding the coin; it may spend
+ * that coin unconfirmed, and the two are mined together.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildDelegationCreateTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildDelegationCreateTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * The signature a stake record spend built against `tipHeight` needs in the
+ * next block: `"legacy"` or `"segwitV0"`. `recordsV2Height` overrides the
+ * network's fork height (163,000 on the testnet, 1 elsewhere) for a custom
+ * chain started with `-posrecordsv2height`.
+ * @param {Network} network
+ * @param {number} tip_height
+ * @param {number | null} [records_v2_height]
+ * @returns {string}
+ */
+export function stakeRecordSigning(network, tip_height, records_v2_height) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        _assertClass(network, Network);
+        const ret = wasm.stakeRecordSigning(network.__wbg_ptr, tip_height, isLikeNone(records_v2_height) ? 0x100000001 : (records_v2_height) >>> 0);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+let cachedUint32ArrayMemory0 = null;
+
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
+}
+
+function getArrayU32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
 function __wbg_adapter_6(arg0, arg1, arg2) {
-    wasm.closure2113_externref_shim(arg0, arg1, arg2);
+    wasm.closure2128_externref_shim(arg0, arg1, arg2);
 }
 
-function __wbg_adapter_17(arg0, arg1) {
-    wasm.wasm_bindgen__convert__closures_____invoke__he4358746220713bc(arg0, arg1);
+function __wbg_adapter_21(arg0, arg1, arg2) {
+    wasm.closure2944_externref_shim(arg0, arg1, arg2);
 }
 
-function __wbg_adapter_28(arg0, arg1) {
+function __wbg_adapter_24(arg0, arg1) {
     wasm.wasm_bindgen__convert__closures_____invoke__h3c25c7484968f562(arg0, arg1);
 }
 
-function __wbg_adapter_31(arg0, arg1, arg2) {
-    wasm.closure2915_externref_shim(arg0, arg1, arg2);
+function __wbg_adapter_31(arg0, arg1) {
+    wasm.wasm_bindgen__convert__closures_____invoke__he4358746220713bc(arg0, arg1);
 }
 
-function __wbg_adapter_784(arg0, arg1, arg2, arg3) {
-    wasm.closure3762_externref_shim(arg0, arg1, arg2, arg3);
+function __wbg_adapter_801(arg0, arg1, arg2, arg3) {
+    wasm.closure3792_externref_shim(arg0, arg1, arg2, arg3);
 }
 
 /**
@@ -5806,7 +5970,10 @@ export class Network {
         return Network.__wrap(ret);
     }
     /**
-     * Creates a regtest `Network``
+     * Creates a regtest `Network` with Liquid's regtest genesis hash. A
+     * Sequentia custom chain has a genesis of its own, which anything signed
+     * for one chain names: use [`Self::regtest_with_genesis`] for it. The kit
+     * refuses to sign a stake statement for this network.
      * @param {AssetId} policy_asset
      * @returns {Network}
      */
@@ -5836,6 +6003,8 @@ export class Network {
     }
     /**
      * Creates the default regtest `Network` with the policy asset `5ac9f65c0efcc4775e0baec4ec03abdde22473cd3cf33c0419ca290e0751b225`
+     * and Liquid's regtest genesis hash. As with [`Self::regtest`], the kit
+     * refuses to sign a stake statement for it.
      * @returns {Network}
      */
     static regtestDefault() {
@@ -7640,6 +7809,14 @@ const SignerFinalization = (typeof FinalizationRegistry === 'undefined')
  */
 export class Signer {
 
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(Signer.prototype);
+        obj.__wbg_ptr = ptr;
+        SignerFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
         this.__wbg_ptr = 0;
@@ -7650,95 +7827,6 @@ export class Signer {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_signer_free(ptr, 0);
-    }
-    /**
-     * The key for the leaf whose owner nonce is `ownerNonceHex`:
-     * `{ ownerNonce, account, path, key }`, the key x-only hex as the leaf's
-     * scripts name it.
-     * @param {number} account
-     * @param {string} owner_nonce_hex
-     * @returns {any}
-     */
-    arkLeafKey(account, owner_nonce_hex) {
-        const ptr0 = passStringToWasm0(owner_nonce_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.signer_arkLeafKey(this.__wbg_ptr, account, ptr0, len0);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * The key for `record`, rebuilt from the owner nonce in it and refused
-     * unless it is the record's owner key: how a wallet restored from its
-     * mnemonic finds its leaves among the records a server returns.
-     * @param {number} account
-     * @param {string} record
-     * @returns {any}
-     */
-    arkRestoreKey(account, record) {
-        const ptr0 = passStringToWasm0(record, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.signer_arkRestoreKey(this.__wbg_ptr, account, ptr0, len0);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * Derive the taker's dedicated Sequentia cross-chain HTLC claim keypair at m/3/0.
-     *
-     * Deterministic and recoverable from the wallet seed (distinct from staking's
-     * m/2/0). Returns `{ public_key, secret_hex }`: give `public_key` to the daemon
-     * as the Sequentia claim pubkey in `ProposeXchainSwap`, and pass `secret_hex` to
-     * [`buildSeqHtlcClaimTx`] to sign the claim. The matching BTC-refund pubkey the
-     * daemon also needs is produced by the wallet's BTC side (`btc.js`).
-     * @returns {any}
-     */
-    htlcKeypair() {
-        const ret = wasm.signer_htlcKeypair(this.__wbg_ptr);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * Derive a BIP86 taproot maker-payout address + its 32-byte `maker_prog`.
-     *
-     * The covenant FILL leaf pins a v1-taproot maker payout, so a maker placing an
-     * order needs a taproot (witness v1) receive address it CONTROLS, and that
-     * output key's 32 bytes are the `maker_prog` baked into the order. This derives
-     * `m/86'/coin'/0'/0/index` and returns `{ program, spkHex, address, internalKey,
-     * path }`. The program uses the ELEMENTS TapTweak, so it matches an `eltr`
-     * (BIP86) LWK descriptor: a companion `Wollet` built from that descriptor
-     * watches and key-path-spends the credit (see `covenantMakerDescriptor`).
-     * @param {Network} network
-     * @param {number} index
-     * @returns {any}
-     */
-    covenantMakerAddress(network, index) {
-        _assertClass(network, Network);
-        const ret = wasm.signer_covenantMakerAddress(this.__wbg_ptr, network.__wbg_ptr, index);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * The `eltr` (BIP86) taproot descriptor a companion `Wollet` uses to WATCH and
-     * key-path-SPEND covenant maker-credit payouts. The wallet's primary descriptor
-     * is `wpkh` (BIP84) and does not track taproot receives, so the maker runs this
-     * second wollet to see the credits and sweep them. Confidential-blinded (the
-     * scriptPubKey is identical to the unblinded payout, so it still matches the
-     * explicit credit the covenant pays).
-     * @returns {WolletDescriptor}
-     */
-    covenantMakerDescriptor() {
-        const ret = wasm.signer_covenantMakerDescriptor(this.__wbg_ptr);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return WolletDescriptor.__wrap(ret[0]);
     }
     /**
      * Creates a `Signer`
@@ -7755,6 +7843,85 @@ export class Signer {
         this.__wbg_ptr = ret[0] >>> 0;
         SignerFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * Creates a `Signer` from an Electrum seed phrase (Electrum 2.0 and later), with its
+     * optional passphrase ("seed extension").
+     *
+     * Accepts `standard` and `segwit` seeds; 2FA seeds are refused. The signer holds no
+     * BIP39 mnemonic, and its single-sig descriptor follows the Electrum account: see
+     * [`Self::wpkh_slip77_descriptor`].
+     * @param {string} phrase
+     * @param {string} passphrase
+     * @param {Network} network
+     * @returns {Signer}
+     */
+    static fromElectrumSeed(phrase, passphrase, network) {
+        const ptr0 = passStringToWasm0(phrase, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(passphrase, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        _assertClass(network, Network);
+        const ret = wasm.signer_fromElectrumSeed(ptr0, len0, ptr1, len1, network.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Signer.__wrap(ret[0]);
+    }
+    /**
+     * The Electrum seed type `phrase` declares: "standard", "segwit", "2fa" or
+     * "2fa_segwit", or undefined when it is not an Electrum seed (Electrum 1.x seeds
+     * are not recognised). A phrase can be both a valid BIP39 mnemonic and an Electrum
+     * seed; telling them apart is the caller's choice.
+     * @param {string} phrase
+     * @returns {string | undefined}
+     */
+    static electrumSeedType(phrase) {
+        const ptr0 = passStringToWasm0(phrase, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.signer_electrumSeedType(ptr0, len0);
+        let v2;
+        if (ret[0] !== 0) {
+            v2 = getStringFromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v2;
+    }
+    /**
+     * The 64-byte BIP32 seed (hex) of an Electrum phrase and passphrase, for code
+     * outside this signer that derives keys from the same master key
+     * @param {string} phrase
+     * @param {string} passphrase
+     * @returns {string}
+     */
+    static electrumSeedHex(phrase, passphrase) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(phrase, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(passphrase, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.signer_electrumSeedHex(ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * The Electrum seed type of this signer, or undefined if it was made from a mnemonic
+     * @returns {string | undefined}
+     */
+    get electrumType() {
+        const ret = wasm.signer_electrum_type(this.__wbg_ptr);
+        let v1;
+        if (ret[0] !== 0) {
+            v1 = getStringFromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v1;
     }
     /**
      * Sign and consume the given PSET, returning the signed one
@@ -7797,6 +7964,10 @@ export class Signer {
     }
     /**
      * Return the witness public key hash, slip77 descriptor of this signer
+     *
+     * The account is BIP84 (`m/84'/coin'/0'`) for a mnemonic signer and `m/0'` for an
+     * Electrum `segwit` one. An Electrum `standard` seed has p2pkh addresses, which
+     * this descriptor cannot express, so it is refused.
      * @returns {WolletDescriptor}
      */
     wpkhSlip77Descriptor() {
@@ -7877,6 +8048,29 @@ export class Signer {
         }
     }
     /**
+     * Return keyorigin and xpub of an Electrum `segwit` signer's account, like
+     * "[73c5da0a/0h]tpub..."
+     * @returns {string}
+     */
+    electrumKeyoriginXpub() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.signer_electrumKeyoriginXpub(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Return keyorigin and xpub, like "[73c5da0a/84h/1h/0h]tpub..."
      * @param {Bip} bip
      * @returns {string}
@@ -7923,12 +8117,15 @@ export class Signer {
         }
     }
     /**
-     * Return the mnemonic of the signer
+     * Return the mnemonic of the signer; a signer from an Electrum seed has none
      * @returns {Mnemonic}
      */
     mnemonic() {
         const ret = wasm.signer_mnemonic(this.__wbg_ptr);
-        return Mnemonic.__wrap(ret);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Mnemonic.__wrap(ret[0]);
     }
     /**
      * Return the derived BIP85 mnemonic
@@ -8230,6 +8427,36 @@ export class Signer {
         }
     }
     /**
+     * The secret of a swap the buyer pays BTC for (restricted assets traded
+     * for on-chain BTC), derived from the m/5/0 key and a per-swap `nonce` (hex,
+     * the wallet's swap id): `tagged_hash("openamp-swap-secret-v1", key || nonce)`,
+     * returned as 64-hex. Deriving it from the seed means a restored wallet can
+     * still claim a swap it had locked bitcoin for. The secret is published on
+     * the chain by the claim; a hash of the key does not reveal the key.
+     * @param {string} nonce_hex
+     * @returns {string}
+     */
+    swapSecret(nonce_hex) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(nonce_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.signer_swapSecret(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * Sign a TAGGED message with the m/5/0 key (spec 0.4(2)): computes
      * `tagged_hash(tag, message) = sha256(sha256(tag)||sha256(tag)||message)` then
      * plain BIP340 over that, returning 128-hex. `message_hex` is the message
@@ -8238,6 +8465,9 @@ export class Signer {
      *
      * This surface can NEVER authorize an enclave spend: it has no raw-digest
      * mode, and the tagged hash domain-separates it from any transfer sighash.
+     * It refuses every other `openamp-` tag (`check_site_tag`): openampd acts
+     * on those (a co-sign request, a trade's expiry), and a site must not be
+     * able to obtain one.
      * @param {string} tag
      * @param {string} message_hex
      * @returns {string}
@@ -8290,6 +8520,95 @@ export class Signer {
         } finally {
             wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
         }
+    }
+    /**
+     * Derive the taker's dedicated Sequentia cross-chain HTLC claim keypair at m/3/0.
+     *
+     * Deterministic and recoverable from the wallet seed (distinct from staking's
+     * m/2/0). Returns `{ public_key, secret_hex }`: give `public_key` to the daemon
+     * as the Sequentia claim pubkey in `ProposeXchainSwap`, and pass `secret_hex` to
+     * [`buildSeqHtlcClaimTx`] to sign the claim. The matching BTC-refund pubkey the
+     * daemon also needs is produced by the wallet's BTC side (`btc.js`).
+     * @returns {any}
+     */
+    htlcKeypair() {
+        const ret = wasm.signer_htlcKeypair(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * The key for the leaf whose owner nonce is `ownerNonceHex`:
+     * `{ ownerNonce, account, path, key }`, the key x-only hex as the leaf's
+     * scripts name it.
+     * @param {number} account
+     * @param {string} owner_nonce_hex
+     * @returns {any}
+     */
+    arkLeafKey(account, owner_nonce_hex) {
+        const ptr0 = passStringToWasm0(owner_nonce_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.signer_arkLeafKey(this.__wbg_ptr, account, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * The key for `record`, rebuilt from the owner nonce in it and refused
+     * unless it is the record's owner key: how a wallet restored from its
+     * mnemonic finds its leaves among the records a server returns.
+     * @param {number} account
+     * @param {string} record
+     * @returns {any}
+     */
+    arkRestoreKey(account, record) {
+        const ptr0 = passStringToWasm0(record, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.signer_arkRestoreKey(this.__wbg_ptr, account, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * Derive a BIP86 taproot maker-payout address + its 32-byte `maker_prog`.
+     *
+     * The covenant FILL leaf pins a v1-taproot maker payout, so a maker placing an
+     * order needs a taproot (witness v1) receive address it CONTROLS, and that
+     * output key's 32 bytes are the `maker_prog` baked into the order. This derives
+     * `m/86'/coin'/0'/0/index` and returns `{ program, spkHex, address, internalKey,
+     * path }`. The program uses the ELEMENTS TapTweak, so it matches an `eltr`
+     * (BIP86) LWK descriptor: a companion `Wollet` built from that descriptor
+     * watches and key-path-spends the credit (see `covenantMakerDescriptor`).
+     * @param {Network} network
+     * @param {number} index
+     * @returns {any}
+     */
+    covenantMakerAddress(network, index) {
+        _assertClass(network, Network);
+        const ret = wasm.signer_covenantMakerAddress(this.__wbg_ptr, network.__wbg_ptr, index);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * The `eltr` (BIP86) taproot descriptor a companion `Wollet` uses to WATCH and
+     * key-path-SPEND covenant maker-credit payouts. The wallet's primary descriptor
+     * is `wpkh` (BIP84) and does not track taproot receives, so the maker runs this
+     * second wollet to see the credits and sweep them. Confidential-blinded (the
+     * scriptPubKey is identical to the unblinded payout, so it still matches the
+     * explicit credit the covenant pays).
+     * @returns {WolletDescriptor}
+     */
+    covenantMakerDescriptor() {
+        const ret = wasm.signer_covenantMakerDescriptor(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return WolletDescriptor.__wrap(ret[0]);
     }
 }
 if (Symbol.dispose) Signer.prototype[Symbol.dispose] = Signer.prototype.free;
@@ -8606,6 +8925,25 @@ export class Transaction {
         return BigInt.asUintN(64, ret);
     }
     /**
+     * The transaction's virtual size in vbytes: its weight divided by four,
+     * rounded up, as the node's `decoderawtransaction` reports `vsize` and
+     * as fee rates are counted.
+     * @returns {number}
+     */
+    vsize() {
+        const ret = wasm.transaction_vsize(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * The transaction's weight in weight units, as the node's
+     * `decoderawtransaction` reports `weight`.
+     * @returns {number}
+     */
+    weight() {
+        const ret = wasm.transaction_weight(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Return the hex representation of the transaction. More precisely, they are the consensus encoded bytes of the transaction converted in hex.
      * @returns {string}
      */
@@ -8769,6 +9107,27 @@ export class TxBuilder {
         return TxBuilder.__wrap(ret);
     }
     /**
+     * Add a data output: `OP_RETURN <data>`, value 0, explicit, in `asset`. `data` is at most
+     * 80 bytes, the caller's own; the builder gives them no meaning. The output asks for no
+     * coin of `asset`, so naming an asset the transaction already moves (the asset sent, or the
+     * fee asset) adds no input and no change. A node's default policy relays one data output
+     * per transaction.
+     * @param {Uint8Array} data
+     * @param {AssetId} asset
+     * @returns {TxBuilder}
+     */
+    addDataOutput(data, asset) {
+        const ptr = this.__destroy_into_raw();
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        _assertClass(asset, AssetId);
+        const ret = wasm.txbuilder_addDataOutput(ptr, ptr0, len0, asset.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return TxBuilder.__wrap(ret[0]);
+    }
+    /**
      * Add explicit recipient
      * @param {Address} address
      * @param {bigint} satoshi
@@ -8819,9 +9178,11 @@ export class TxBuilder {
      *
      * The network accepts a record only from a transaction that spends a coin
      * of its controller (from `pos_hardening_height`: 163,000 on the testnet,
-     * block 1 on every other chain), which a wallet's own coins are not. Create
-     * the record with `addRecordAuthorization` and `buildDelegationCreateTx`
-     * instead; this output alone is valid only below that height.
+     * block 1 on every other chain), which a wallet's own coins are not, and,
+     * from the stake-authorization height, carries the controller's signed
+     * statement over the record, which this output does not. Create the record
+     * with `addRecordAuthorization` and `buildDelegationCreateTx` instead; this
+     * output alone is valid only below both heights.
      * @param {string} controller_pubkey
      * @param {string} signer_pubkey
      * @param {bigint} satoshi
@@ -8844,6 +9205,11 @@ export class TxBuilder {
      * `pubkey` (33-byte hex, normally `Signer.stakerPublicKey()`): the coin of
      * the staking key that `buildDelegationCreateTx` spends to create a
      * delegation record. Pay the record's value plus that transaction's fee.
+     *
+     * The record carries a statement signed for the network's genesis, so
+     * on a network with a Liquid genesis (`Network.regtest`,
+     * `Network.regtestDefault`) `finish` refuses this payment: use
+     * `Network.regtestWithGenesis` with the chain's own genesis.
      * @param {string} pubkey
      * @param {bigint} satoshi
      * @returns {TxBuilder}
@@ -11281,7 +11647,7 @@ function __wbg_get_imports() {
                 const a = state0.a;
                 state0.a = 0;
                 try {
-                    return __wbg_adapter_784(a, state0.b, arg0, arg1);
+                    return __wbg_adapter_801(a, state0.b, arg0, arg1);
                 } finally {
                     state0.a = a;
                 }
@@ -11669,19 +12035,14 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_wbindgenthrow_451ec1a8469d7eb6 = function(arg0, arg1) {
         throw new Error(getStringFromWasm0(arg0, arg1));
     };
-    imports.wbg.__wbindgen_cast_1386aeefec7f863a = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2112, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 2113, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2112, __wbg_adapter_6);
-        return ret;
-    };
     imports.wbg.__wbindgen_cast_2241b6af4c4b2941 = function(arg0, arg1) {
         // Cast intrinsic for `Ref(String) -> Externref`.
         const ret = getStringFromWasm0(arg0, arg1);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_37dc1664e3f52835 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2112, function: Function { arguments: [NamedExternref("ErrorEvent")], shim_idx: 2113, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2112, __wbg_adapter_6);
+    imports.wbg.__wbindgen_cast_3ad747e574039cc2 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("ErrorEvent")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
         return ret;
     };
     imports.wbg.__wbindgen_cast_4625c577ab2ec9ee = function(arg0) {
@@ -11689,19 +12050,24 @@ function __wbg_get_imports() {
         const ret = BigInt.asUintN(64, arg0);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_62076f4799e64a8a = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2112, function: Function { arguments: [NamedExternref("Event")], shim_idx: 2113, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2112, __wbg_adapter_6);
+    imports.wbg.__wbindgen_cast_6692eb49db2ec925 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2329, function: Function { arguments: [], shim_idx: 2330, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 2329, __wbg_adapter_24);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_6dc9216aee21e6db = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2904, function: Function { arguments: [Externref], shim_idx: 2915, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2904, __wbg_adapter_31);
+    imports.wbg.__wbindgen_cast_6af305f5cf7ea01e = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2933, function: Function { arguments: [Externref], shim_idx: 2944, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 2933, __wbg_adapter_21);
         return ret;
     };
-    imports.wbg.__wbindgen_cast_9a0e1c5d00f7d870 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2112, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 2113, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2112, __wbg_adapter_6);
+    imports.wbg.__wbindgen_cast_8013a9f40214071c = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
+        return ret;
+    };
+    imports.wbg.__wbindgen_cast_927294fc7d4ee198 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("Event")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
         return ret;
     };
     imports.wbg.__wbindgen_cast_9ae0607507abb057 = function(arg0) {
@@ -11709,9 +12075,9 @@ function __wbg_get_imports() {
         const ret = arg0;
         return ret;
     };
-    imports.wbg.__wbindgen_cast_c7217f6f1d958a97 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2868, function: Function { arguments: [], shim_idx: 2869, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2868, __wbg_adapter_17);
+    imports.wbg.__wbindgen_cast_9c2c6a81876016fe = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2895, function: Function { arguments: [], shim_idx: 2896, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 2895, __wbg_adapter_31);
         return ret;
     };
     imports.wbg.__wbindgen_cast_cb9088102bce6b30 = function(arg0, arg1) {
@@ -11724,9 +12090,9 @@ function __wbg_get_imports() {
         const ret = arg0;
         return ret;
     };
-    imports.wbg.__wbindgen_cast_f8ce1e411fffc166 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2310, function: Function { arguments: [], shim_idx: 2311, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2310, __wbg_adapter_28);
+    imports.wbg.__wbindgen_cast_ef607d63d23cf17d = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
         return ret;
     };
     imports.wbg.__wbindgen_init_externref_table = function() {

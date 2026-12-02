@@ -299,7 +299,7 @@ wasm. Read this before changing anything.
 - `vendor/btc.js`, `vendor/seqln.js`, `vendor/lncredit.js`, `vendor/seqln-keys.js`,
   `vendor/seqob.js`, `vendor/covenant.js`, `vendor/covenant-order.js`, `vendor/covenant-flow.js`,
   `vendor/covenant-fill-host.js`, `vendor/noble-ciphers.js`, `vendor/contracts.js`, `vendor/bolt11.js`,
-  `vendor/lnupgrade.js`, `vendor/own-txs.js`, `vendor/stake-records.js`,
+  `vendor/lnupgrade.js`, `vendor/own-txs.js`, `vendor/stake-records.js`, `vendor/idle-stake.js`, `vendor/stake-words.js`,
   `vendor/default-arca.js`, `vendor/confidential-pay.js`, `vendor/pay-code.js`, `vendor/receive-watch.js`, `vendor/faucet-wallet.js`, `vendor/btc-ark.js`, `vendor/lightning-to-ark.js`, `vendor/speed-up.js`,
   `vendor/user-trade.js`, `vendor/user-trade-btc.js`, `vendor/user-composer.js`,
   `vendor/restricted-engine.js`, `vendor/restricted-composed.js`, `vendor/restricted-trade.js`
@@ -379,7 +379,23 @@ token (already public in sequentia-web-wallet) — not a secret.
   which fails if a source text it replaces has changed. Every decision about a
   stake (where the chain holds one, where it stands, the unbond's and the
   withdrawal's transactions) is `vendor/stake-records.js`'s; `src/staking.js`
-  gives it the extension's context (`stakeCtx`).
+  gives it the extension's context (`stakeCtx`). Joining, moving and leaving are
+  that module's too (`prepareJoin`/`commitJoinOnce`, `resumeJoin`, `buildMove`,
+  `buildLeave`, `joinableKeyCoin`), and so are the idle-stake question's rules
+  (`vendor/idle-stake.js`) and every word of the Stake tab's steps and reviews
+  (`vendor/stake-words.js`): change them in the web wallet and re-copy. The
+  extension's own half is the service worker's glue: the join in flight kept per
+  staking key (`keyedStore`), joins sent from the worker under `navigator.locks`,
+  each join, move and leave built as a review the popup confirms
+  (`prepareJoinReview`, `prepareSpendReview`, `confirmRecordReview`), a scan
+  begun before a join's payment is built, the question to ask (`idleQuestion`,
+  on a complete reading), the answer kept once carried out (`answerIdle`), and
+  the steps due for a stake set to be taken back (`withdrawDue`), which the popup
+  shows as their reviews at most once per opening (`offerWithdrawStep`). Nothing
+  about a stake is signed without its review; the `stakeUpkeep` alarm only
+  finishes a join in flight. A move or leave is not built within three blocks of
+  the height where record signatures change. `test/regtest/idle-drive.mjs`
+  drives the question in the popup.
 - A site using the leaf methods, headed, against a local operator:
   `CHROME=… ARCA_OPERATOR_CONTROL=… ARCA_CLI=… node test/leaves/drive.mjs
   <evidence-dir> <work-dir>` (README, Development). Start the operator harness

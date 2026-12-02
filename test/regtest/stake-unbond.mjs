@@ -2,7 +2,7 @@
 // both locks a Sequentia wallet bonds with, against a private sequentiad chain,
 // through the service worker's own message handlers.
 //
-//   SEQUENTIAD=/path/to/sequentiad node test/regtest/stake-unbond.mjs
+//   SEQUENTIAD=/path/to/sequentiad [PORT_MIN=a PORT_MAX=b] node test/regtest/stake-unbond.mjs
 //
 // Two stakes are bonded to the wallet's staking key (m/2/0) with the kit, as the
 // web wallet and Ambra bond them: one under the height lock of 43,200 blocks, one
@@ -20,19 +20,20 @@
 //
 // Every transaction is checked into a block. Nodes and data live in REGTEST_DIR
 // (default: a fresh directory under the system temporary directory) and are
-// removed at the end unless KEEP=1.
+// removed at the end unless KEEP=1. PORT_MIN and PORT_MAX bound every port it
+// uses (ports.mjs); without them the system chooses.
 //
 // Not part of `node --test 'test/*.test.mjs'`: it needs a sequentiad binary.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rpcCall, startEsploraShim } from './esplora-shim.mjs';
+import { freePort } from './ports.mjs';
 
 const EXE = process.env.SEQUENTIAD;
 if (!EXE) { console.log('SKIP: set SEQUENTIAD to a sequentiad binary'); process.exit(0); }
@@ -51,16 +52,12 @@ const PARENT_GENESIS = '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11
 const log = (...a) => console.log('[stake-unbond]', ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function freePort() {
-  return new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-  });
-}
 
 // ---- nodes -----------------------------------------------------------------
 const children = [];
 process.on('exit', () => { for (const c of children) if (c.exitCode == null) c.kill('SIGTERM'); });
+// A run stopped from outside (a timeout) takes its nodes with it.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(130));
 async function startNode(name, args, rpcPort) {
   const dir = path.join(WORK, name);
   fs.mkdirSync(dir, { recursive: true });
@@ -156,7 +153,7 @@ const SR = await import(pathToFileURL(path.join(ROOT, 'vendor/stake-records.js')
 assert.deepEqual(SR.STAKE_CSVS, [HEIGHT_CSV, TIME_CSV], 'the locks the wallets bond with');
 
 await engine.openFromPhrase(MNEMONIC);
-await engine.sync();
+await engine.syncFresh();
 const walletAddr = engine.currentAddress(false).address;
 const controller = engine.stakerPublicKey();
 log('wallet', walletAddr, 'staking key', controller);
@@ -174,7 +171,7 @@ log('wallet', walletAddr, 'staking key', controller);
 await stopNode(seq);
 seq = await startNode('sequentia', seqArgs([]), seqPort);
 shim.setRpc(seq.rpc);
-await engine.sync();
+await engine.syncFresh();
 
 const results = { txs: {}, refusals: {}, fees: {} };
 
@@ -185,7 +182,7 @@ async function bond(csv, atoms, what) {
   const { txid } = await engine.broadcastRaw({ psetB64: await engine.signPset(pset) });
   const blk = await mined([txid], what);
   results.txs[what] = { txid, block: blk.height };
-  await engine.sync();
+  await engine.syncFresh();
   return txid;
 }
 const hBond = await bond(HEIGHT_CSV, 50 * COIN, 'bond under the height lock');
@@ -306,7 +303,7 @@ for (const [txid, what] of [[hBond, 'height'], [tBond, 'time']]) {
 
 // ---- the depth passes: both withdrawn into the wallet ------------------------------------
 for (let i = 0; i < 40 && one(await listed(), hBond).state !== 'claimable'; i++) await produce();
-await engine.sync();
+await engine.syncFresh();
 const before = BigInt((await engine.balances()).seq[policyAsset] || '0');
 let back = 0n;
 for (const [txid, what] of [[hBond, 'height'], [tBond, 'time']]) {
@@ -319,7 +316,7 @@ for (const [txid, what] of [[hBond, 'height'], [tBond, 'time']]) {
   results.txs[`withdraw ${what}`] = { txid: r.txid, block: blk.height, out: rv.out, fee: rv.fee, vsize: tx.vsize };
   back += BigInt(rv.out);
 }
-await engine.sync();
+await engine.syncFresh();
 const after = BigInt((await engine.balances()).seq[policyAsset] || '0');
 assert.equal(after - before, back, 'the withdrawn stakes are in the wallet');
 const left = await listed();

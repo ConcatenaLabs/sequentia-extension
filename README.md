@@ -284,20 +284,55 @@ confidential `tsqb1…` addresses are an explicit opt-in).
 - **Stakes** — the Stake tab lists every stake of the wallet's staking key,
   whichever wallet bonded it (the web wallet bonds with a lock of 43,200 blocks,
   Ambra with a time lock of 2,532 units of 512 seconds, about 15 days), found on
-  the chain from the phrase alone. A stake can be unbonded once its lock has
-  passed, the fee out of the stake and never above 1% of it; it stops counting
-  as stake at once, and once the chain is anchored 2,016 Bitcoin blocks past the
-  unbond it can be withdrawn into the wallet. Each step is reviewed in the popup
-  before the transaction is built and signed, and broadcast only if it moves
-  what the review showed.
+  the chain from the phrase alone. Once a stake's lock has passed, **Take back**
+  stops it counting as stake at once, its fee out of the stake and never above
+  1% of it; once the chain is anchored 2,016 Bitcoin blocks past that,
+  **Return to wallet** puts it back in the balance. The steps have Ambra's and
+  the web wallet's names (`vendor/stake-words.js`). Each is reviewed in the
+  popup, one stake per review, before its transaction is built and signed, and
+  broadcast only if it moves what the review showed.
 - **Staking pool delegation** — the Stake tab lends an existing stake's weight
-  to a pool, moves it to another pool, and takes it back. The staked coins
-  never move. Delegating puts a small record on-chain (0.001 of the Sequence
-  token, which leaving returns less its fee), and the network accepts that
-  record only from a coin of the wallet's staking key, so joining is two
-  transactions mined together: a payment from the wallet to its staking key,
-  then the record created from that coin. If the second is refused, joining
-  again reuses the payment.
+  to a pool (**Join this pool**), moves it to another pool (**Move to this
+  pool**), and takes it back (**Leave this pool**); each shows its review, with
+  its fee, before anything is sent. The staked coins never move. Joining keeps a
+  small amount with the pool (0.001 of the Sequence token, or more where the
+  fee rate needs it: always enough to pay for the next step), which leaving
+  returns less its fee; a move that would leave too little is refused with the
+  way forward (leave, then join). The network accepts a pool membership only
+  from a coin of the wallet's staking key, so joining is two transactions mined
+  together: a payment from the wallet to its staking key, then the membership
+  created from that coin, beside a statement signed by the staking key over this
+  chain, the membership and an expiry height 144 blocks past the tip. The wallet
+  signs one only once its explorer's first block is the chain its network signs
+  for. A membership not mined by that height can never be, so a join kept in
+  flight is built again from the coin it paid once its statement has expired or
+  is about to. Each fee is the built transaction's own size at the wallet's
+  rate. Both steps of a join are kept before either is sent, one join runs at a
+  time, and the wallet finishes a join in flight whenever it is unlocked; a new
+  join from the same coin replaces it, and one not finished within a day is
+  retired. Leaving shows a join still waiting for the network, which would then
+  put the wallet in its pool; a membership that cannot pay even the network's
+  minimum fee to leave says so, and the stake can still be taken back. A coin
+  an earlier join of this wallet left at the staking key (it was interrupted and
+  the browser forgot it) is shown on the pool card, counted in the balance, and
+  spent by the next join, which then pays nothing more; a coin anyone else paid
+  there, a pool's payouts included, is never taken for one.
+- **An idle stake** — a stake of the wallet's key makes blocks only through a
+  pool: this wallet makes none, and the web wallet and Ambra bond with no
+  committee key. When a stake counts and no pool has it, the popup asks once per
+  stake, in the web wallet's words (`vendor/idle-stake.js`), whether to join a
+  pool with it (up to three producing pools whose payout policy is in force,
+  none holding a third or more of all stake, those producing their share first,
+  then the smallest) or take it back (one stake, named when there are several:
+  its review at once where the lock has passed, else a reminder). It asks only on a
+  complete reading, and each answer's review, progress and errors are shown in
+  the question itself; the answer is kept only once it is carried out, so a
+  cancelled or failed one asks again. "Not now" is an answer too. The wallet
+  signs no step of taking a stake back by itself: once the lock of a stake set
+  to be taken back has passed, and again once it can return to the wallet, the
+  popup shows that step's review when it is opened, at most once per opening.
+  Its line offers "Take back now" and "Keep staked", and the reminder is
+  dropped once the stake is in a pool again.
 
 Not included in the popup (use the [web wallet](https://sequentiatestnet.com/wallet)
 or the desktop node wallet): creating a stake, running a pool, asset
@@ -351,11 +386,23 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   test/regtest/stake-records.mjs block-one` (and `fork`) starts a regtest
   node, serves it through a small esplora stand-in (`test/regtest/esplora-shim.mjs`),
   and drives join, move and leave through the service worker's own message
-  handlers, checking every transaction into a block. `SEQUENTIAD=/path/to/sequentiad
-  node test/regtest/stake-unbond.mjs` bonds a stake under each lock, lists both,
-  sees an early unbond refused by the wallet and by the node, moves the chain's
-  clock and height past both locks, unbonds and withdraws both through their
-  reviews, and checks each transaction into a block.
+  handlers, checking every transaction into a block and its size as the wallet
+  measures it against the node's. It reads from the binary whether the node
+  requires the staking key's statement (`-posstakeauthheight`, from
+  `STAKE_AUTH_HEIGHT`, default 1). With `RELEASED_PKG` (a `pkg/` built before
+  records carried a statement) it also checks that a join and a move without
+  one are refused by the mempool and in a block wherever the rule binds
+  (`test/regtest/block-verdict.mjs` judges a block with them added). It covers a
+  join whose record was refused, a stored join past its statement's expiry, a
+  coin a forgotten join left at the staking key, and the relay floor rate.
+  `SEQUENTIAD=/path/to/sequentiad node test/regtest/stake-unbond.mjs` bonds a
+  stake under each lock, lists both, sees an early unbond refused by the wallet
+  and by the node, moves the chain's clock and height past both locks, unbonds
+  and withdraws both through their reviews, and checks each transaction into a
+  block. `CHROME=… SEQUENTIAD=… node test/regtest/idle-drive.mjs <evidence-dir>
+  <work-dir>` drives the idle-stake question in the popup, in headless Chromium,
+  each answer to its end. `PORT_MIN` and `PORT_MAX` bound every port these use
+  (`test/regtest/ports.mjs`).
 - A contract spend against a private chain: `SEQUENTIAD=/path/to/sequentiad
   SWK_TEMPLATES=/path/to/SWK/lwk_contracts/templates CHROME=/path/to/chrome node
   test/regtest/contract-spend.mjs` asks for a faucet drip through the provider
@@ -595,7 +642,7 @@ vendor/                modules copied from sequentia-web-wallet (btc.js,
                        user-trade.js, user-trade-btc.js, user-composer.js,
                        asset-picker.js, market-view.js, chart.js, indicators.js,
                        vendor/lightweight-charts/ (the chart library),
-                       problem-report.js,
+                       problem-report.js, stake-records.js, idle-stake.js, stake-words.js,
                        site-orders.js,
                        tooling/lsp/ single-step book and settlement router)
 pkg/                   SWK lwk_wasm build (committed)

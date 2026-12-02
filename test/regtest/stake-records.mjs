@@ -1,33 +1,51 @@
 // The extension's pool join, move and leave against a private sequentiad
 // chain, through the service worker's own message handlers.
 //
-//   SEQUENTIAD=/path/to/sequentiad node test/regtest/stake-records.mjs [block-one|fork]
+//   SEQUENTIAD=/path/to/sequentiad [STAKE_AUTH_HEIGHT=n] [RELEASED_PKG=dir] \
+//     [PORT_MIN=a PORT_MAX=b] node test/regtest/stake-records.mjs [block-one|fork]
+//
+// A record the extension creates (a join's, and the new record of a move)
+// carries the staking key's statement. Whether the chain requires one is read
+// from the binary: a node that knows -posstakeauthheight requires it from that
+// height (STAKE_AUTH_HEIGHT, default 1), and one that does not never does.
 //
 // block-one: a custom chain whose stake records are second-generation from
-//   block 1 (the custom-chain default). Join (two transactions, one block),
-//   find the record from the staking key's script, move, leave; the old
-//   one-transaction join refused; a join whose second transaction is refused
-//   resumed without paying twice; a spend refused without a chain tip.
+//   block 1 (the custom-chain default). The released extension's join and move,
+//   with no statement (RELEASED_PKG: the released pkg/, with the recipe its
+//   src/staking.js used), refused with bad-record-auth by the mempool and in a
+//   block while the rule binds, and mined where it does not; a join whose record
+//   is refused finished from the payment it made; a join, found from the staking
+//   key's script; a move, and in the block that refuses the released move, this
+//   extension's move accepted; a stored join past its statement's expiry refused,
+//   then rebuilt from its coin and mined; a coin a lost join left at the staking
+//   key spent by the next join; join and move at the relay floor rate under the
+//   node's default policy, and the old fee constants refused there; a spend
+//   refused without a chain tip; leave.
 // fork: -posrecordsv2height set a few blocks ahead, so the extension signs a
 //   move the legacy way below it, refuses to sign across it, and signs the
 //   second-generation way from it.
 //
-// Every transaction is checked into a block, with its vsize against the fee
-// allowance in src/staking.js. Nodes and data live in REGTEST_DIR (default: a
-// fresh directory under the system temporary directory) and are removed at the
-// end unless KEEP=1.
+// Every transaction is checked into a block, and each record transaction's size
+// as the wallet measures it against the node's. "In a block" for a refusal is
+// the producer's next block with the transaction added, judged by
+// testproposedblock (block-verdict.mjs). Nodes and data live in REGTEST_DIR
+// (default: a fresh directory under the system temporary directory) and are
+// removed at the end unless KEEP=1. PORT_MIN and PORT_MAX bound every port it
+// uses; without them the system chooses.
 //
 // Not part of `node --test 'test/*.test.mjs'`: it needs a sequentiad binary.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { rpcCall, startEsploraShim } from './esplora-shim.mjs';
+import { freePort } from './ports.mjs';
+import { blockVerdict } from './block-verdict.mjs';
 
 const MODE = process.argv[2] || 'block-one';
 const EXE = process.env.SEQUENTIAD;
@@ -44,17 +62,13 @@ const PARENT_GENESIS = '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11
 const log = (...a) => console.log('[stake-records]', ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function freePort() {
-  return new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-  });
-}
 
 // ---- nodes -----------------------------------------------------------------
 const children = [];
 // A failed assertion ends the process; the nodes must not outlive it.
 process.on('exit', () => { for (const c of children) if (c.exitCode == null) c.kill('SIGTERM'); });
+// A run stopped from outside (a timeout) takes its nodes with it.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(130));
 async function startNode(name, args, rpcPort) {
   const dir = path.join(WORK, name);
   fs.mkdirSync(dir, { recursive: true });
@@ -85,6 +99,10 @@ const producerKey = await (async () => {
 })();
 
 const forkHeight = MODE === 'fork' ? 20 : null;
+// Whether this binary has the statement rule, and from which height.
+const KNOWS_AUTH = /posstakeauthheight/.test(execFileSync(EXE, ['-help-debug'], { encoding: 'utf8' }));
+const AUTH_HEIGHT = Number(process.env.STAKE_AUTH_HEIGHT || 1);
+log(`node ${KNOWS_AUTH ? `requires a statement from block ${AUTH_HEIGHT}` : 'has no statement rule'}`);
 const parentPort = await freePort();
 const parent = await startNode('parent', ['-chain=regtest'], parentPort);
 const parentDescriptor = (await parent.call('getdescriptorinfo', ['raw(51)'])).descriptor;
@@ -99,6 +117,7 @@ const seqArgs = (extra) => [
   '-anyonecanspendaremine=0', '-con_blocksubsidy=0', '-con_connect_genesis_outputs=1', '-validatepegin=0',
   '-con_default_blinded_addresses=0', `-posunbonding=${UNBONDING}`, '-posunbonddepth=3', '-pospayoutnotice=3',
   `-staker=${producerKey.pub}:${COIN}`,
+  ...(KNOWS_AUTH ? [`-posstakeauthheight=${AUTH_HEIGHT}`] : []),
   ...(forkHeight ? [`-posrecordsv2height=${forkHeight}`, `-poshardeningheight=${forkHeight}`] : []),
   ...extra,
 ];
@@ -106,18 +125,19 @@ const seqPort = await freePort();
 let seq = await startNode('sequentia', seqArgs(['-acceptnonstdtxn=1']), seqPort);
 
 /// One block from the mempool, anchored to a fresh parent block. Returns its
-/// height and the ids it carries.
-async function produce() {
+/// height, hash and the ids it carries.
+async function produceHash() {
   await parent.call('generatetodescriptor', [1, parentDescriptor]);
-  const before = await seq.call('getblockcount');
-  let r;
   for (let i = 0; ; i++) {
-    try { r = await seq.call('generateposblock', [producerKey.wif]); break; } catch (e) {
+    try { return (await seq.call('generateposblock', [producerKey.wif])).hash; } catch (e) {
       if (i > 50) throw e;
       await sleep(200);   // the anchor watcher has not seen the parent block yet
     }
   }
-  const b = await seq.call('getblock', [r.hash, 1]);
+}
+async function produce() {
+  const before = await seq.call('getblockcount');
+  const b = await seq.call('getblock', [await produceHash(), 1]);
   assert.equal(b.height, before + 1);
   return { height: b.height, txids: b.tx };
 }
@@ -127,18 +147,49 @@ async function mined(txids, what) {
   log(`${what}: block ${blk.height} carries ${txids.join(', ')}`);
   return blk;
 }
-const sizes = {};
-async function vsize(txid, what) {
+const verdict = (hexes) => blockVerdict((m, p) => seq.call(m, p), produceHash, hexes);
+const ruleBinds = async () => KNOWS_AUTH && (await seq.call('getblockcount')) + 1 >= AUTH_HEIGHT;
+
+const results = { mode: MODE, rule: KNOWS_AUTH ? `from block ${AUTH_HEIGHT}` : 'none', txs: {}, refusals: {}, sizes: {} };
+let SR;   // the vendored stake-records.js, loaded with the extension
+/// The node's size and fee of a record transaction, beside the wallet's own
+/// measure of its bytes.
+async function measure(txid, what) {
   const t = await seq.call('getrawtransaction', [txid, 1]);
   const fee = t.vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((a, o) => a + Math.round(o.value * COIN), 0);
-  sizes[what] = { vsize: t.vsize, fee };
+  const wallet = SR.txVsize(t.hex);
+  results.sizes[what] = { vsize: t.vsize, wallet, fee };
+  assert.equal(wallet, t.vsize, `${what}: the wallet measures ${wallet} vB, the node ${t.vsize}`);
   return t;
+}
+async function mempoolRefuses(hex, re, what) {
+  const r = (await seq.call('testmempoolaccept', [[hex]]))[0];
+  assert.equal(r.allowed, false, `${what}: the mempool accepts it`);
+  assert.match(r['reject-reason'], re, `${what}: mempool`);
+  results.refusals[what + ', mempool'] = r['reject-reason'];
+  log(`${what}: refused by the mempool: ${r['reject-reason']}`);
+}
+async function blockRefuses(hexes, re, what) {
+  const v = await verdict(hexes);
+  assert.notEqual(v, 'accepted', `${what}: a block accepts it`);
+  assert.match(v, re, `${what}: in a block`);
+  results.refusals[what + ', in a block'] = v;
+  log(`${what}: refused in a block: ${v}`);
+}
+async function blockAccepts(hexes, what) {
+  const v = await verdict(hexes);
+  assert.equal(v, 'accepted', `${what}: ${v}`);
+  log(`${what}: valid in a block`);
 }
 
 // ---- the chain's coins: genesis OP_TRUE to the extension's wallet -----------
 const genesisHash = await seq.call('getblockhash', [0]);
 const policyAsset = (await seq.call('getsidechaininfo')).pegged_asset;
 await produce();
+// What generateblock answers on this chain, recorded once: why block-verdict.mjs exists.
+try { await seq.call('generateblock', ['raw(51)', []]); results.generateblock = 'accepted'; }
+catch (e) { results.generateblock = e.message; }
+log('generateblock on this chain:', results.generateblock);
 
 // ---- the extension, pointed at this chain ----------------------------------
 const shimPort = await freePort();
@@ -159,9 +210,21 @@ const ui = globalThis.__sw.ui;   // the service worker's own message listener
 const config = await import(pathToFileURL(path.join(ROOT, 'src/config.js')).href);
 assert.equal(config.ESPLORA, shim.url + '/api');
 const staking = await import(pathToFileURL(path.join(ROOT, 'src/staking.js')).href);
+SR = await import(pathToFileURL(path.join(ROOT, 'vendor/stake-records.js')).href);
+
+// The released extension's kit, for its join and move exactly as its
+// src/staking.js built them (no tip, no expiry: no statement).
+let old = null, oldNetwork = null;
+if (process.env.RELEASED_PKG) {
+  const dir = path.resolve(process.env.RELEASED_PKG);
+  old = await import(pathToFileURL(path.join(dir, 'lwk_wasm.js')).href);
+  old.initSync({ module: fs.readFileSync(path.join(dir, 'lwk_wasm_bg.wasm')) });
+  oldNetwork = old.Network.regtestWithGenesis(new old.AssetId(policyAsset), genesisHash);
+  log('released kit loaded from', dir);
+} else log('SKIP the released code\'s cases: set RELEASED_PKG to the released pkg/');
 
 await engine.openFromPhrase(MNEMONIC);
-await engine.sync();
+await engine.syncFresh();
 const walletAddr = engine.currentAddress(false).address;
 const controller = engine.stakerPublicKey();
 log('wallet', walletAddr, 'staking key', controller);
@@ -181,16 +244,22 @@ log('wallet', walletAddr, 'staking key', controller);
 await stopNode(seq);
 seq = await startNode('sequentia', seqArgs([]), seqPort);
 shim.setRpc(seq.rpc);
-await engine.sync();
+{
+  const cmd = execFileSync('ps', ['-o', 'args=', '-p', String(seq.child.pid)], { encoding: 'utf8' });
+  assert.ok(!/acceptnonstdtxn/.test(cmd), 'the node runs under its default relay policy');
+  results.relay = { acceptnonstdtxn: false, relayfee: (await seq.call('getnetworkinfo')).relayfee };
+  log('relay policy: default; relayfee', results.relay.relayfee);
+}
+await engine.syncFresh();
 
 // A bond, so the delegation lends weight. The extension does not offer
-// bonding; the harness bonds through the kit, as the node wallet would.
+// bonding; the harness bonds through the kit, as the web wallet would.
 {
   const pset = await engine.withWollet(async () => engine.getNetwork().txBuilder()
     .addStakeOutput(controller, UNBONDING, BigInt(50 * COIN)).feeRate(2000).finish(engine.getWollet()).toString());
   const { txid } = await engine.broadcastRaw({ psetB64: await engine.signPset(pset) });
   await mined([txid], 'bond');
-  await engine.sync();
+  await engine.syncFresh();
 }
 
 const keyOf = async () => {
@@ -200,8 +269,21 @@ const keyOf = async () => {
 const P = await keyOf(), Q = await keyOf(), R = await keyOf();
 const delegationOf = async () => (await seq.call('getdelegationinfo'))[controller] ?? null;
 const forgetHints = () => chrome.storage.local.remove('seq.staking.signerHints');
-
-const results = { mode: MODE, txs: {}, refusals: {} };
+const pendingKey = `${SR.PENDING_JOIN_KEY}.${controller}`;
+const stored = () => JSON.parse(globalThis.localStorage.getItem(pendingKey) || 'null');
+const balanceSeq = async () => { await engine.syncFresh(); return BigInt((await engine.balances()).seq[policyAsset] || '0'); };
+/// The extension's context for stake-records.js, with test settings on top.
+const ctxWith = (over) => ({ ...staking.stakeCtx(), ...over });
+/// A join, a move and a leave as the popup makes them: the review built by the
+/// service worker, then confirmed.
+async function joinVia(signer) {
+  const rv = await ui('stakeJoinReview', { signer });
+  return { review: rv, ...(await ui('stakeRecordConfirm', { id: rv.id })) };
+}
+async function spendVia(rotateTo) {
+  const rv = await ui('stakeSpendReview', { rotateTo });
+  return { review: rv, ...(await ui('stakeRecordConfirm', { id: rv.id })) };
+}
 
 // ---- overview before ---------------------------------------------------------
 {
@@ -209,6 +291,7 @@ const results = { mode: MODE, txs: {}, refusals: {} };
   assert.equal(o.supported, true);
   assert.equal(o.delegation, null);
   assert.equal(o.stakerKey, controller);
+  assert.equal(o.waiting, '0');
 }
 
 // ---- the old one-transaction join is refused --------------------------------
@@ -223,41 +306,84 @@ if (MODE === 'block-one') {
   log('old one-transaction join refused:', r['reject-reason']);
 }
 
-// ---- join: two transactions, one block ---------------------------------------
-async function join(signer, what) {
-  const r = await ui('stakingDelegate', { signer });
-  const auth = await vsize(r.authorizationTxid, what + ' authorization');
-  const create = await vsize(r.txid, what + ' record');
-  // The record is funded by the authorization's coin alone.
-  assert.deepEqual(create.vin.map((i) => i.txid), [r.authorizationTxid]);
-  const blk = await mined([r.authorizationTxid, r.txid], what);
-  results.txs[what] = { authorization: r.authorizationTxid, record: r.txid, block: blk.height };
-  void auth;
-  return r;
+/// The wallet's own payment to its staking key, broadcast and mined: what a
+/// join's first step leaves at the key.
+async function payKey(atoms, what) {
+  const pset = await engine.withWollet(async () => engine.getNetwork().txBuilder()
+    .addRecordAuthorization(controller, atoms).feeRate(2000).finish(engine.getWollet()).toString());
+  const { txid } = await engine.broadcastRaw({ psetB64: await engine.signPset(pset) });
+  // The wallet holds its own payment at once (engine.broadcastRaw applies it).
+  const held = await engine.withWollet(async () => engine.getWollet().transactions().some((w) => w.txid().toString() === txid));
+  assert.ok(held, `${what}: the wallet holds the payment it sent`);
+  await mined([txid], what);
+  return { txid, hex: await seq.call('getrawtransaction', [txid, 0]) };
 }
 
 let joinBlock;
 if (MODE === 'block-one') {
-  // A join whose record is refused leaves the authorization coin; joining
-  // again spends that coin instead of paying the staking key twice.
-  shim.failNextPost(2);   // the second POST of the join is the record
+  // ---- the released extension's join: no statement ----------------------------
+  // Its recipe (src/staking.js at the release): a payment of RECORD_ATOMS + 520
+  // (260 vB at 2000/kvB) to the staking key, then the record with no tip and no
+  // expiry.
+  let releasedCoin = null;
+  if (old) {
+    releasedCoin = await payKey(100520n, 'released join: payment to the staking key');
+    const tip = await seq.call('getblockcount');
+    const built = old.buildDelegationCreateTx({
+      mnemonic: MNEMONIC, coinTxHex: releasedCoin.hex, coinVout: undefined, signer: P,
+      recordValue: '100000', feeAtoms: '520', locktime: tip,
+    }, oldNetwork);
+    assert.equal(built.expiryHeight, undefined, 'the released kit signs no statement');
+    if (await ruleBinds()) {
+      await mempoolRefuses(built.rawHex, /^bad-record-auth$/, 'released join');
+      await blockRefuses([built.rawHex], /bad-record-auth/, 'released join');
+    } else {
+      const id = await seq.call('sendrawtransaction', [built.rawHex]);
+      await mined([id], 'released join (no statement, rule not binding)');
+      assert.equal(await delegationOf(), P, 'the released join delegates where no statement is required');
+      results.txs.releasedJoin = { record: id };
+      // Taken back, so the extension's own join below starts from no record.
+      const r = await spendVia(null);
+      await mined([r.txid], 'leave the released join');
+      assert.equal(await delegationOf(), null);
+    }
+  }
+
+  // ---- a join whose record is refused, finished from its payment ---------------
+  // Where the released join left its payment at the key, this join spends that
+  // coin (its only broadcast is the record); otherwise it pays the key first.
+  const o0 = await ui('stakingOverview');
+  const coinFirst = o0.waiting !== '0';
+  if (old && await ruleBinds()) assert.equal(o0.waiting, '100520', 'the released join\'s payment is shown as waiting');
+  shim.failNextPost(coinFirst ? 1 : 2);   // the record's POST
   let err = null;
-  try { await ui('stakingDelegate', { signer: P }); } catch (e) { err = e; }
-  assert.ok(err && /went through \(([0-9a-f]{64})\) but the record was refused/.test(err.message), String(err && err.message));
-  const stranded = err.message.match(/\(([0-9a-f]{64})\)/)[1];
+  try { await joinVia(P); } catch (e) { err = e; }
+  assert.ok(err && /refused by the regtest shim/.test(err.message), String(err && err.message));
+  const paid = stored().authTxid;
+  if (coinFirst) assert.equal(paid, releasedCoin.txid, 'the join spends the coin the released join left');
   results.refusals.recordRefusedOnce = err.message;
-  log('record refused once (forced by the shim); authorization', stranded, 'left unspent');
-  const r = await ui('stakingDelegate', { signer: P });
-  assert.equal(r.authorizationTxid, stranded, 'the second join reuses the first payment');
-  const create = await vsize(r.txid, 'join record (resumed)');
-  assert.deepEqual(create.vin.map((i) => i.txid), [stranded]);
-  const blk = await mined([stranded, r.txid], 'join (resumed)');
-  results.txs.join = { authorization: stranded, record: r.txid, block: blk.height, resumed: true };
+  log('record refused once (forced by the shim); the join is kept, payment', paid);
+  // Joining again replaces the kept join with one spending the same coin: nothing
+  // more is paid.
+  const r = await joinVia(P);
+  assert.equal(r.keyCoin, true, 'the second join spends the coin the first one paid');
+  assert.equal(r.authorizationTxid, paid);
+  assert.equal(stored().createTxid, r.txid, 'the kept join is the new one');
+  const create = await measure(r.txid, 'join record');
+  assert.deepEqual(create.vin.map((i) => i.txid), [paid]);
+  const blk = await mined(coinFirst ? [r.txid] : [paid, r.txid], 'join (again, from the same coin)');
+  results.txs.join = { authorization: paid, record: r.txid, block: blk.height, replaced: true, spentReleasedCoin: coinFirst };
   joinBlock = blk.height;
+  await ui('stakingOverview');      // clears the stored join once it reads confirmed
+  assert.equal(stored(), null, 'the finished join is no longer kept');
 } else {
-  const r = await join(P, 'join');
-  joinBlock = results.txs.join.block;
-  void r;
+  const r = await joinVia(P);
+  await measure(r.authorizationTxid, 'join payment');
+  const create = await measure(r.txid, 'join record');
+  assert.deepEqual(create.vin.map((i) => i.txid), [r.authorizationTxid]);
+  const blk = await mined([r.authorizationTxid, r.txid], 'join');
+  results.txs.join = { authorization: r.authorizationTxid, record: r.txid, block: blk.height, fee: r.feeAtoms, expiry: r.expiry };
+  joinBlock = blk.height;
 }
 assert.equal(await delegationOf(), P, 'the node counts the delegation to P');
 log('getdelegationinfo:', controller, '->', P, 'at', joinBlock);
@@ -265,7 +391,7 @@ log('getdelegationinfo:', controller, '->', P, 'at', joinBlock);
 // ---- the record is found from the staking key's script ----------------------
 {
   await forgetHints();             // no hint, and the board lists no pool:
-  await engine.sync();             // only the staking key's script can find it
+  await engine.syncFresh();             // only the staking key's script can find it
   const o = await ui('stakingOverview');
   assert.ok(o.delegation, 'the overview finds the record');
   assert.equal(o.delegation.signer, P);
@@ -277,12 +403,14 @@ log('getdelegationinfo:', controller, '->', P, 'at', joinBlock);
 
 // ---- move ----------------------------------------------------------------------
 async function move(to, what, expectSigning) {
-  const r = await ui('stakingSpend', { rotateTo: to });
+  const r = await spendVia(to);
   assert.equal(r.repointed, true);
+  assert.equal(r.review.kind, 'move');
   assert.equal(r.signing, expectSigning, `${what} signing`);
-  await vsize(r.txid, what);
+  assert.ok(r.expiry > (await seq.call('getblockcount')), `${what}: carries a statement (expiry ${r.expiry})`);
+  await measure(r.txid, what);
   const blk = await mined([r.txid], what);
-  results.txs[what] = { txid: r.txid, block: blk.height, signing: r.signing };
+  results.txs[what] = { txid: r.txid, block: blk.height, signing: r.signing, fee: r.feeAtoms, expiry: r.expiry };
   assert.equal(await delegationOf(), to);
   return blk;
 }
@@ -296,7 +424,7 @@ if (MODE === 'fork') {
   while ((await seq.call('getblockcount')) < forkHeight - 3) await produce();
   tip = await seq.call('getblockcount');
   let err = null;
-  try { await ui('stakingSpend', { rotateTo: R }); } catch (e) { err = e; }
+  try { await spendVia(R); } catch (e) { err = e; }
   assert.ok(err && err.message.includes(`block ${forkHeight} changes how the network signs stake records`)
     && err.message.includes(`once block ${forkHeight - 1} is mined`), String(err && err.message));
   assert.equal(await delegationOf(), Q, 'nothing was broadcast');
@@ -308,7 +436,7 @@ if (MODE === 'fork') {
   const record = (await ui('stakingOverview')).delegation;
   const stale = lwk.buildDelegationSpendTx({
     mnemonic: MNEMONIC, recordTxid: record.txid, recordVout: record.vout, recordValue: record.atoms,
-    currentSigner: record.signer, rotateTo: R, feeAtoms: '600', locktime: tip, tipHeight: tip,
+    currentSigner: record.signer, rotateTo: R, feeAtoms: '900', locktime: tip, tipHeight: tip,
     recordsV2Height: forkHeight,
   }, engine.getNetwork());
   assert.equal(stale.signing, 'legacy');
@@ -323,13 +451,34 @@ if (MODE === 'fork') {
   assert.equal(results.txs['move at the fork'].block, forkHeight);
 } else {
   await move(Q, 'move', 'segwitV0');
+  // ---- the released extension's move: no statement -------------------------
+  if (old) {
+    const record = (await ui('stakingOverview')).delegation;
+    const tip = await seq.call('getblockcount');
+    const released = old.buildDelegationSpendTx({
+      mnemonic: MNEMONIC, recordTxid: record.txid, recordVout: record.vout, recordValue: record.atoms,
+      currentSigner: record.signer, rotateTo: R, feeAtoms: '600', locktime: tip, tipHeight: tip,
+    }, oldNetwork);
+    if (await ruleBinds()) {
+      await mempoolRefuses(released.rawHex, /^bad-record-auth$/, 'released move');
+      // This extension's move of the same record, valid in that same block.
+      const mine = await staking.buildSpend(record, R);
+      await blockRefuses([released.rawHex], /bad-record-auth/, 'released move');
+      await blockAccepts([mine.rawHex], 'this extension\'s move of the same record');
+    } else {
+      const t = (await seq.call('testmempoolaccept', [[released.rawHex]]))[0];
+      assert.equal(t.allowed, true, 'the released move is valid where no statement is required: ' + t['reject-reason']);
+      await blockAccepts([released.rawHex], 'released move (rule not binding)');
+      results.txs.releasedMove = 'valid in the mempool and in a block';
+    }
+  }
 }
 
 // ---- a spend without a chain tip is refused -----------------------------------
 {
   shim.failTipHeight(true);
   let err = null;
-  try { await ui('stakingSpend', { rotateTo: null }); } catch (e) { err = e; }
+  try { await spendVia(null); } catch (e) { err = e; }
   shim.failTipHeight(false);
   assert.ok(err && /could not read the chain height/.test(err.message), String(err && err.message));
   assert.deepEqual(await seq.call('getrawmempool'), []);
@@ -338,35 +487,142 @@ if (MODE === 'fork') {
 }
 
 // ---- leave -----------------------------------------------------------------------
-{
-  await engine.sync();
-  const before = BigInt((await engine.balances()).seq[policyAsset] || '0');
+async function leave(what) {
+  const before = await balanceSeq();
   const held = BigInt((await ui('stakingOverview')).delegation.atoms);
-  const r = await ui('stakingSpend', { rotateTo: null });
+  const r = await spendVia(null);
   assert.equal(r.repointed, false);
+  assert.equal(r.review.kind, 'leave');
+  assert.equal(r.review.back, (held - BigInt(r.feeAtoms)).toString(), 'the review shows what comes back');
   assert.equal(r.signing, 'segwitV0');
-  await vsize(r.txid, 'leave');
-  const blk = await mined([r.txid], 'leave');
-  results.txs.leave = { txid: r.txid, block: blk.height, signing: r.signing };
+  await measure(r.txid, what);
+  const blk = await mined([r.txid], what);
+  results.txs[what] = { txid: r.txid, block: blk.height, signing: r.signing, fee: r.feeAtoms };
   assert.equal(await delegationOf(), null, 'no delegation after leaving');
-  await engine.sync();
-  const after = BigInt((await engine.balances()).seq[policyAsset] || '0');
-  const back = after - before;
-  results.txs.leave.returnedAtoms = back.toString();
-  const spendFee = (staking.SPEND_VBYTES * 2000n + 999n) / 1000n;
-  assert.equal(back, held - spendFee, 'the record comes back less the spend fee');
-  const o = await ui('stakingOverview');
-  assert.equal(o.delegation, null);
+  const back = (await balanceSeq()) - before;
+  results.txs[what].returnedAtoms = back.toString();
+  assert.equal(back, held - BigInt(r.feeAtoms), 'the record comes back less the spend fee');
+  assert.equal((await ui('stakingOverview')).delegation, null);
+}
+await leave('leave');
+
+if (MODE === 'block-one') {
+  // ---- a plain join: both transactions in one block ---------------------------
+  {
+    const r = await joinVia(P);
+    assert.equal(r.keyCoin, false);
+    await measure(r.authorizationTxid, 'join payment');
+    await measure(r.txid, 'join record, paid in the same block');
+    await mined([r.authorizationTxid, r.txid], 'join');
+    assert.equal(await delegationOf(), P);
+    await ui('stakingOverview');
+    results.txs.plainJoin = { authorization: r.authorizationTxid, record: r.txid, fee: r.feeAtoms, vsize: r.vsize, expiry: r.expiry };
+    await leave('leave 2');
+  }
+
+  // ---- a stored join past its statement's expiry -------------------------------
+  {
+    const short = ctxWith({ statementBlocks: 3 });
+    const p = await SR.prepareJoin(short, Q);
+    shim.failNextPost(2);                       // the payment goes, the record does not
+    await assert.rejects(SR.commitJoin(short, p));
+    await mined([p.authTxid], 'expiring join: payment');
+    const coinAtoms = BigInt(stored().coinAtoms);
+    while ((await seq.call('getblockcount')) < p.expiry) await produce();
+    assert.equal(await seq.call('getblockcount'), p.expiry, 'the next block is past the statement');
+    if (await ruleBinds()) {
+      await mempoolRefuses(p.createHex, /^bad-record-auth-expired$/, 'stored join past its expiry');
+      await blockRefuses([p.createHex], /bad-record-auth-expired/, 'stored join past its expiry');
+    } else {
+      results.refusals['stored join past its expiry'] = 'not refused: the rule does not bind';
+    }
+    const o = await ui('stakingOverview');      // the extension's own resume
+    assert.equal(o.joined, 'rebuilt');
+    const again = stored();
+    assert.notEqual(again.createTxid, p.createTxid);
+    assert.ok(again.expiry > p.expiry);
+    const t = await measure(again.createTxid, 'join record, rebuilt');
+    assert.deepEqual(t.vin.map((i) => i.txid), [p.authTxid], 'the rebuilt join spends the coin paid');
+    const recordOut = t.vout.find((o2) => o2.scriptPubKey.type !== 'fee' && o2.scriptPubKey.type !== 'nulldata');
+    const fee = BigInt(results.sizes['join record, rebuilt'].fee);
+    assert.equal(BigInt(Math.round(recordOut.value * COIN)) + fee, coinAtoms, 'record + fee = the coin paid');
+    await mined([again.createTxid], 'expired join, rebuilt');
+    assert.equal(await delegationOf(), Q);
+    results.txs.expiredJoin = { payment: p.authTxid, expired: p.createTxid, expiry: p.expiry, rebuilt: again.createTxid,
+                                newExpiry: again.expiry, coinAtoms: coinAtoms.toString(), fee: fee.toString() };
+    await ui('stakingOverview');
+    assert.equal(stored(), null);
+    await leave('leave 3');
+  }
+
+  // ---- a lost join: its coin at the key spent by the next join ---------------------
+  {
+    const ctx = staking.stakeCtx();
+    const p = await SR.prepareJoin(ctx, R);
+    shim.failNextPost(2);
+    await assert.rejects(SR.commitJoin(ctx, p));
+    await mined([p.authTxid], 'lost join: payment');
+    globalThis.localStorage.removeItem(pendingKey);       // the extension's storage, cleared
+    const o = await ui('stakingOverview');
+    assert.equal(o.joined, 'none');
+    assert.equal(o.waiting, String(p.coinAtoms), 'the coin is shown as waiting');
+    const balBefore = await balanceSeq();
+    const r = await joinVia(R);
+    assert.equal(r.keyCoin, true);
+    assert.equal(r.authorizationTxid, p.authTxid, 'the next join spends that coin');
+    const t = await measure(r.txid, 'join record, from a waiting coin');
+    await mined([r.txid], 'join from a waiting coin');
+    assert.equal(await delegationOf(), R);
+    assert.equal(await balanceSeq(), balBefore, 'nothing more is paid');
+    assert.equal(BigInt(r.recordAtoms) + BigInt(r.feeAtoms), BigInt(p.coinAtoms));
+    results.txs.lostJoin = { coin: p.authTxid, coinAtoms: String(p.coinAtoms), record: r.txid, fee: r.feeAtoms };
+    void t;
+    await leave('leave 4');
+  }
+
+  // ---- the relay floor rate, under the node's default policy -----------------------
+  {
+    const floor = Math.round(results.relay.relayfee * COIN * 1000) / 1000;   // atoms per 1000 vB
+    const at = ctxWith({ feeRate: floor });
+    // The old constants at that rate: 260 vB for a join, 300 for a move.
+    const oldFee = (vb) => BigInt(Math.ceil(vb * floor / 1000));
+    const coin = await payKey(100000n + oldFee(260), 'floor: payment at the old join constant');
+    const tip = await seq.call('getblockcount');
+    const short = lwk.buildDelegationCreateTx({
+      mnemonic: MNEMONIC, coinTxHex: coin.hex, signer: P, recordValue: '100000', feeAtoms: oldFee(260).toString(),
+      locktime: tip, tipHeight: tip, expiryHeight: tip + 144,
+    }, engine.getNetwork());
+    await mempoolRefuses(short.rawHex, /min relay fee not met/, 'join at the old 260 vB constant, floor rate');
+    // The same coin, joined at the measured size.
+    const keyCoin = await SR.joinableKeyCoin(at);
+    assert.equal(keyCoin.txid, coin.txid);
+    const p = await SR.prepareJoin(at, P, { keyCoin });
+    await SR.commitJoin(at, p);
+    await measure(p.createTxid, 'join record at the floor rate');
+    await mined([p.createTxid], 'join at the floor rate');
+    assert.equal(await delegationOf(), P);
+    results.txs.floorJoin = { fee: p.createFee.toString(), vsize: p.createVsize, rate: floor };
+    await ui('stakingOverview');
+    const record = (await ui('stakingOverview')).delegation;
+    const deleg = { ...record, atoms: BigInt(record.atoms) };
+    const tip2 = await seq.call('getblockcount');
+    const oldMove = lwk.buildDelegationSpendTx({
+      mnemonic: MNEMONIC, recordTxid: record.txid, recordVout: record.vout, recordValue: record.atoms,
+      currentSigner: record.signer, rotateTo: Q, feeAtoms: oldFee(300).toString(), locktime: tip2, tipHeight: tip2,
+      expiryHeight: tip2 + 144,
+    }, engine.getNetwork());
+    await mempoolRefuses(oldMove.rawHex, /min relay fee not met/, 'move at the old 300 vB constant, floor rate');
+    const mv = await SR.buildMove(at, deleg, Q);
+    const id = (await engine.broadcastRaw({ hex: mv.rawHex })).txid;
+    await measure(id, 'move at the floor rate');
+    await mined([id], 'move at the floor rate');
+    assert.equal(await delegationOf(), Q);
+    results.txs.floorMove = { fee: mv.feeAtoms.toString(), vsize: mv.vsize, rate: floor };
+    await leave('leave 5');
+  }
 }
 
-// ---- fee allowances cover what was built ------------------------------------------
-results.sizes = sizes;
-console.log(JSON.stringify(results, null, 2));
-for (const [what, s] of Object.entries(sizes)) {
-  if (/authorization/.test(what)) continue;   // a wallet PSET, priced by the kit
-  const allowance = /record/.test(what) ? staking.CREATE_VBYTES : staking.SPEND_VBYTES;
-  assert.ok(BigInt(s.vsize) <= allowance, `${what}: ${s.vsize} vB exceeds the ${allowance} vB allowance`);
-}
+console.log(JSON.stringify(results, (k, v) => (typeof v === 'bigint' ? v.toString() : v), 2));
 
 await shim.close();
 await stopNode(seq);

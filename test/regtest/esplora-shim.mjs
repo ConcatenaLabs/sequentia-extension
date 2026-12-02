@@ -177,6 +177,8 @@ export function startEsploraShim({ rpc, port, pools = null }) {
         return res.end(Buffer.from(hex, 'hex'));
       }
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/hex$/))) return send(200, await call('getrawtransaction', [m[1], 0]));
+      // A transaction neither in a block nor in the mempool is unknown, as esplora answers.
+      if ((m = p.match(/^\/tx\/([0-9a-f]{64})(\/status)?$/)) && !(await live(m[1]))) return send(404, 'Transaction not found');
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/status$/))) return json(status(m[1]));
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})$/))) return json({ ...(txJson.get(m[1]) || jsonOf(await call('getrawtransaction', [m[1], true]))), status: status(m[1]) });
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/))) {

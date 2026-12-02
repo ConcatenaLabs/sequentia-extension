@@ -1,0 +1,168 @@
+// AN IDLE STAKE: a stake of this wallet's key that nothing makes blocks with.
+//
+// This wallet bonds a stake with no committee signing key (SWK's
+// `addStakeOutput` carries none) and makes no blocks itself, so a stake of its
+// key earns only while a pool makes blocks with its weight. Without one (staked
+// before joining a pool, after leaving one, after a join that never finished,
+// after a restore) the stake is idle. The wallet asks its owner once per stake,
+// in plain words, whether to join a pool with it or take it back, and carries
+// the answer out through that step's own review. It never signs anything by
+// itself: taking back a stake that is still locked sets a reminder, and when
+// the lock has passed the wallet shows that step's review for the owner to
+// confirm. It does not offer to sign with the stake itself: it can neither
+// register a signing key nor make blocks.
+//
+// No DOM here: index.html shows the question (askIfIdle) and the reminders
+// (offerWithdrawStep); idle-stake.test.mjs holds the rules and the words.
+
+// What the wallet remembers per staking key: { answers: { <bond txid>: answer },
+// time }. A stake once answered is not asked about or acted on again, whatever
+// the answer ("Not now" included); a stake bonded later is. An answer is kept
+// only once it is carried out: its step signed, or "Not now" or "Take back when
+// it unlocks" pressed.
+export const ASKED_PREFIX = 'swk.sequentia.idleAsked.';
+export const askedKey = (stakerPub) => ASKED_PREFIX + stakerPub;
+
+// The stakes already answered (an older store kept { txids, answer }).
+export function answered(asked) {
+  const out = new Set(Object.keys((asked && asked.answers) || {}));
+  for (const t of (asked && asked.txids) || []) out.add(t);
+  return out;
+}
+// `asked` with `answer` kept for `txids`, and nothing else changed.
+export function recordAnswer(asked, txids, answer, time = Date.now()) {
+  const answers = { ...((asked && asked.answers) || {}) };
+  for (const t of (asked && asked.txids) || []) if (!(t in answers)) answers[t] = asked.answer || 'later';
+  for (const t of txids) answers[t] = answer;
+  return { answers, time };
+}
+
+// The states (stake-records.js stakeState) in which a stake counts as stake.
+const COUNTING = new Set(['bonded', 'unbondable']);
+
+// The stakes that are idle: confirmed and still counting as stake, not set to
+// be taken back, while no delegation is live and no join is in flight.
+// `delegation` must be a fresh, complete reading (null: none); an unread one is
+// never taken for "none".
+export function idleStakes({ stakes, states, delegation, joinInFlight }) {
+  if (delegation || joinInFlight) return [];
+  return (stakes || []).filter((s) => {
+    const st = states && states.get(s.txid);
+    return st && COUNTING.has(st.state) && !s.withdraw;
+  });
+}
+
+// The idle stakes to ask about: those not answered before. The question is
+// about these alone, and its answer is carried out on these alone.
+export function toAsk(idle, asked) {
+  const seen = answered(asked);
+  return idle.filter((s) => !seen.has(s.txid));
+}
+export const shouldAsk = (idle, asked) => toAsk(idle, asked).length > 0;
+
+// Whether a pool's payout policy is in force: the board (the node's listpools)
+// carries it as an object, { activation, mode, ... }, and leaves it out while a
+// policy is only announced (policy_pending) or was never committed.
+export function policyInForce(p) {
+  const f = p && p.policy_in_force;
+  return !!f && typeof f === 'object' && typeof f.mode === 'string';
+}
+
+// The pools to offer, from the board's answer (`/pools`: { network_weight,
+// pools: [...] }), by one rule for every wallet: declared, eligible, payout
+// policy in force, producing (the board rates it above 0); never a pool that
+// holds a third or more of all stake; those producing their share (0.9 or more)
+// first, then the others, the smallest first within each. At most `n`.
+export const RELIABLE = 0.9;
+export const MAX_SHARE = 1 / 3;
+export function poolsToOffer(board, n = 3) {
+  const pools = (board && Array.isArray(board.pools)) ? board.pools : [];
+  const w = (p) => BigInt(Math.trunc(Number(p.weight) || 0));
+  const total = BigInt(Math.trunc(Number(board && board.network_weight) || 0)) || pools.reduce((t, p) => t + w(p), 0n);
+  const tier = (p) => (p.reliability >= RELIABLE ? 0 : 1);
+  return pools
+    .filter((p) => p.declared !== false && p.eligible !== false && policyInForce(p)
+      && typeof p.reliability === 'number' && p.reliability > 0
+      && total > 0n && w(p) * 3n < total)
+    .sort((a, b) => (tier(a) - tier(b)) || (w(a) < w(b) ? -1 : w(a) > w(b) ? 1 : 0))
+    .slice(0, n);
+}
+
+// What taking back each asked stake does now: its review at once where the
+// lock has passed, else a reminder for when it does.
+export function withdrawPlan(idle, states) {
+  const now = [], later = [];
+  for (const s of idle) (states.get(s.txid).state === 'unbondable' ? now : later).push(s);
+  return { now, later };
+}
+
+// A step of taking back that was sent is not offered again for this long: the
+// explorer may still show the stake as it was before.
+export const STEP_SENT_MS = 10 * 60 * 1000;
+
+// The reminders due for stakes set to be taken back (`withdraw: true`):
+//   due:  [{ txid, step: 'unbond' | 'claim' }], each shown as that step's review
+//   drop: the stakes whose reminder is dropped silently: no longer idle (a
+//         delegation is live while it still counts), or already back or gone.
+// A step sent less than STEP_SENT_MS ago is never due, whatever the explorer says.
+export function withdrawDue({ stakes, states, delegation, now = Date.now() }) {
+  const due = [], drop = [];
+  const sent = (x) => x && now - (x.time || 0) < STEP_SENT_MS;
+  for (const s of stakes || []) {
+    if (!s.withdraw) continue;
+    const st = states && states.get(s.txid);
+    if (!st) continue;
+    if (COUNTING.has(st.state) && delegation) { drop.push(s.txid); continue; }
+    if (['claimed', 'left', 'unknown'].includes(st.state)) { drop.push(s.txid); continue; }
+    if (st.state === 'unbondable' && !sent(s.unbond)) due.push({ txid: s.txid, step: 'unbond' });
+    else if (st.state === 'claimable' && !sent(s.claim)) due.push({ txid: s.txid, step: 'claim' });
+  }
+  return { due, drop };
+}
+
+// The board's verdict on a pool, in Ambra's words (app/lib/src/data/stake_words.dart poolVerdict).
+export function poolVerdict(p) {
+  if (p.eligible === false) return 'Too small to make blocks yet';
+  const r = p.reliability;
+  if (typeof r !== 'number' || r <= 0) return 'Not producing yet';
+  if (r >= RELIABLE) return 'Producing its share';
+  if (r >= 0.6) return 'Missing some blocks';
+  return 'Mostly offline';
+}
+
+// The words. Plain verbs, one balance; none of USER_MODE_FORBIDDEN_WORDS. The
+// steps have the names the Stake tab gives them (stake-words.js) and Ambra
+// gives them: Join, Take back, Return to wallet.
+export const IDLE_WORDS = Object.freeze({
+  title: 'Your stake is not making blocks',
+  why: (amount) => `Your ${amount} stake is in no pool, so it makes no blocks and earns nothing: this wallet cannot make blocks itself.`,
+  ask: 'What would you like to do with it?',
+  joinHead: 'Join a pool',
+  joinNote: 'The pool makes blocks with your stake. Your tSEQ does not move, the pool can never spend it, and you can '
+    + 'leave at any time. Pools producing their share come first, then the smallest; none holding a third of all stake is offered.',
+  joinButton: 'Join',
+  noPools: 'No pool is producing right now, so there is none to join yet. You can join one later from the Stake tab.',
+  poolLine: (name, share, verdict) => `${name} · ${share} of all stake · ${verdict}`,
+  takeBackHead: 'Take it back',
+  takeBackNow: 'It stops counting as stake once this confirms, and is ready to return to your wallet about two weeks later.',
+  takeBackLater: (date) => `It is locked until about ${date}. When the lock has passed, this wallet shows you that step to `
+    + 'confirm, the next time you open it; about two weeks after that, it is back in your wallet.',
+  // With several stakes in no pool, the answer handles one, named; the others stay as they are.
+  takeBackWhich: (amount) => `This takes back your ${amount} stake. Your other stakes stay as they are, and are asked about next time.`,
+  takeBackButton: 'Take back',
+  takeBackLaterButton: 'Take back when it unlocks',
+  notNow: 'Not now',
+  set: 'When its lock has passed, this wallet shows you that step to confirm.',
+  checking: 'Checking that this wallet is in no pool…',
+  alreadyInPool: 'This wallet is already in a pool, joined from another page or device. Nothing was done.',
+  readFailed: 'Could not check whether this wallet is in a pool. Nothing was done; try again in a moment.',
+  statusIdle: 'Not in a pool: your stake makes no blocks and earns nothing, because this wallet cannot make blocks itself. Choose a pool below.',
+  statusNone: 'Not in a pool.',
+  waitingCoin: (amount) => `${amount} set aside by an earlier join is waiting. Choose a pool and press Join this pool to finish it; nothing more is paid.`,
+  // A stake set to be taken back, on its line.
+  reminderSet: 'you chose to take it back: when its lock has passed, you are asked to confirm',
+  reminderDue: 'its lock has passed, and you chose to take it back',
+  takeBackNowButton: 'Take back now',
+  keepStaked: 'Keep staked',
+  boardStale: (time) => `This list could not be refreshed: it is from ${time}.`,
+});

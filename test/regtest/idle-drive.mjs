@@ -1,0 +1,582 @@
+#!/usr/bin/env node
+// Drives the idle-stake question in the extension's popup, in headless Chromium, on
+// a private chain anchored to a regtest parent. Four wallets, each with one stake
+// under the time lock a Sequentia wallet bonds with and no delegation:
+//
+//  A  Delegate: the question offers the producing pools, smallest first and chosen;
+//     Delegate opens the join's review, the join is mined, the node lends the
+//     stake to that pool, and the question is not asked again.
+//  C  Take back when it unlocks: nothing is signed; once the chain's clock passes
+//     the lock, the popup shows the unbond's review when it is opened (once per
+//     opening: cancelled, it does not come back until the next), and once the
+//     unbonding depth has passed, the claim's review; each confirmed, the coins
+//     are back.
+//  D  Not now: not asked again; the pool card says the stake earns nothing and
+//     names the coin an earlier join left at the staking key, and Delegate
+//     finishes that join with one transaction, paying nothing more.
+//  B  No pool producing, lock passed: Join is disabled; Take back opens the
+//     unbond's review in the question, the unbond is mined, and the claim's
+//     review is shown once it can be brought back.
+//  E  Take back when it unlocks, then a delegation made from another wallet of the
+//     same phrase: once the lock passes, nothing is offered or signed, and the
+//     choice to take it back is dropped.
+//
+// Only pools whose payout policy is in force are offered; a Back from the join's
+// review returns to the question, and an answer is kept only once carried out.
+//
+// Each step is screenshotted twice: at the popup's size (380 px wide) and with the
+// same page in a wide browser tab.
+//
+// The extension is copied into the work directory with its engine on the private
+// chain's network and its unbonding depth at the chain's; the browser reaches every
+// endpoint at https://sequentiatestnet.com through a stand-in box serving the
+// explorer, the anchor lookup and the pool board.
+//
+//   CHROME=… SEQUENTIAD=… [PORT_MIN=a PORT_MAX=b] node test/regtest/idle-drive.mjs <evidence-dir> <work-dir>
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import https from 'node:https';
+import path from 'node:path';
+import { register } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rpcCall, startEsploraShim } from './esplora-shim.mjs';
+import { freePort } from './ports.mjs';
+import { Browser, sleep } from '../leaves/cdp.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const { CHROME, SEQUENTIAD: EXE } = process.env;
+if (!CHROME || !EXE) { console.error('set CHROME and SEQUENTIAD'); process.exit(2); }
+const OUT = path.resolve(process.argv[2] || 'idle-evidence');
+const WORK = path.resolve(process.argv[3] || fs.mkdtempSync('/tmp/idle-drive-'));
+fs.mkdirSync(OUT, { recursive: true }); fs.mkdirSync(WORK, { recursive: true });
+const logFile = path.join(OUT, 'drive.log');
+fs.writeFileSync(logFile, '');
+const note = (s) => { console.log(s); fs.appendFileSync(logFile, s + '\n'); };
+let failures = 0;
+function check(name, ok, detail) {
+  note(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail !== undefined ? ': ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)) : ''}`);
+  if (!ok) failures++;
+  return ok;
+}
+async function until(what, fn, ms = 120000, every = 1000) {
+  const t0 = Date.now();
+  for (;;) {
+    let v; try { v = await fn(); } catch { v = null; }
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error('timed out waiting for ' + what);
+    await sleep(every);
+  }
+}
+
+const COIN = 100_000_000;
+const UNBONDING = 5, DEPTH = 3;
+const TIME_CSV = (1 << 22) | 2532;
+const PARENT_GENESIS = '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206';
+const PW = 'drive-password';
+
+// ---- nodes ---------------------------------------------------------------------
+const children = [];
+process.on('exit', () => { for (const c of children) if (c.exitCode == null) c.kill('SIGTERM'); });
+// A run stopped from outside (a timeout) takes its nodes with it.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(130));
+async function startNode(name, args, rpcPort) {
+  const dir = path.join(WORK, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const child = spawn(EXE, [
+    `-datadir=${dir}`, `-rpcport=${rpcPort}`, `-port=${await freePort()}`, '-listen=0', '-server',
+    '-printtoconsole=0', '-rpcuser=u', '-rpcpassword=p', '-disablewallet', '-txindex=1', ...args,
+  ], { stdio: 'ignore' });
+  children.push(child);
+  const rpc = { url: `http://127.0.0.1:${rpcPort}/`, auth: 'u:p' };
+  for (let i = 0; ; i++) {
+    try { await rpcCall(rpc, 'getblockcount'); break; } catch (e) {
+      if (i > 300) throw new Error(`${name} did not start: ${e.message}`);
+      await sleep(200);
+    }
+  }
+  return { rpc, child, call: (m, p) => rpcCall(rpc, m, p) };
+}
+async function stopNode(n) {
+  try { await n.call('stop'); } catch {}
+  if (n.child.exitCode == null) await new Promise((r) => n.child.once('exit', r));
+}
+
+const { secp256k1, btc } = await import(pathToFileURL(path.join(ROOT, 'vendor/btc.js')).href);
+const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+const producerSk = secp256k1.utils.randomSecretKey();
+const producer = { wif: btc.WIF({ wif: 0xef }).encode(producerSk), pub: hex(secp256k1.getPublicKey(producerSk, true)) };
+const randomKey = () => hex(secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true));
+
+const parentPort = await freePort();
+const parent = await startNode('parent', ['-chain=regtest'], parentPort);
+const parentDescriptor = (await parent.call('getdescriptorinfo', ['raw(51)'])).descriptor;
+await parent.call('generatetodescriptor', [5, parentDescriptor]);
+const KNOWS_AUTH = /posstakeauthheight/.test(execFileSync(EXE, ['-help-debug'], { encoding: 'utf8' }));
+const seqArgs = (extra) => [
+  '-chain=elementsregtest', '-par=1', '-persistmempool=0',
+  '-con_bitcoin_anchor=1', '-validateanchor=1', '-mainchainrpchost=127.0.0.1', `-mainchainrpcport=${parentPort}`,
+  '-mainchainrpcuser=u', '-mainchainrpcpassword=p', `-parentgenesisblockhash=${PARENT_GENESIS}`,
+  '-con_parent_chain_signblockscript=51', '-anchorpollinterval=1', '-anchorminconf=1',
+  '-con_pos=1', '-posvrf=1', '-posslotinterval=1', '-signblockscript=51', '-initialfreecoins=2100000000000000',
+  '-anyonecanspendaremine=0', '-con_blocksubsidy=0', '-con_connect_genesis_outputs=1', '-validatepegin=0',
+  '-con_default_blinded_addresses=0', `-posunbonding=${UNBONDING}`, `-posunbonddepth=${DEPTH}`, '-pospayoutnotice=3',
+  `-staker=${producer.pub}:${COIN}`,
+  ...(KNOWS_AUTH ? ['-posstakeauthheight=1'] : []),
+  ...extra,
+];
+const seqPort = await freePort();
+let seq = await startNode('sequentia', seqArgs(['-acceptnonstdtxn=1']), seqPort);
+note(`node: ${KNOWS_AUTH ? 'the statement rule binds from block 1' : 'no statement rule'}`);
+
+let clock = 0;   // the node's mock time once the clock has been moved, else 0
+async function produce() {
+  await parent.call('generatetodescriptor', [1, parentDescriptor]);
+  for (let i = 0; ; i++) {
+    try {
+      const r = await seq.call('generateposblock', [producer.wif]);
+      return (await seq.call('getblock', [r.hash, 1]));
+    } catch (e) {
+      if (clock && /time-too-new/.test(e.message)) {
+        const tipTime = (await seq.call('getblockheader', [await seq.call('getbestblockhash')])).time;
+        clock = Math.max(clock, tipTime) + 3600;
+        await seq.call('setmocktime', [clock]);
+        continue;
+      }
+      if (i > 50) throw e;
+      await sleep(200);
+    }
+  }
+}
+async function mined(txids, what) {
+  const b = await produce();
+  for (const t of txids) assert.ok(b.tx.includes(t), `${what}: ${t} is not in block ${b.height}`);
+  note(`     ${what}: block ${b.height} carries ${txids.join(', ')}`);
+  return b;
+}
+
+const genesisHash = await seq.call('getblockhash', [0]);
+const policyAsset = (await seq.call('getsidechaininfo')).pegged_asset;
+await produce();
+
+// ---- the harness's own engine (bonds and pays as the web wallet would) -------------
+const shimPort = await freePort();
+const board = { block_seconds: 1, pools: [], stakers: 0, network_weight: '0' };
+const shim = await startEsploraShim({ rpc: seq.rpc, port: shimPort, pools: board });
+register(pathToFileURL(path.join(ROOT, 'test/regtest/loader.mjs')).href, {
+  data: { base: shim.url, t4: 'http://127.0.0.1:9/', policyAsset, genesis: genesisHash, recordsV2Height: null, unbondDepth: DEPTH },
+});
+await import(pathToFileURL(path.join(ROOT, 'test/regtest/sw-stubs.mjs')).href);
+const lwk = await import(pathToFileURL(path.join(ROOT, 'pkg/lwk_wasm.js')).href);
+lwk.initSync({ module: fs.readFileSync(path.join(ROOT, 'pkg/lwk_wasm_bg.wasm')) });
+const engine = await import(pathToFileURL(path.join(ROOT, 'src/engine.js')).href);
+await import(pathToFileURL(path.join(ROOT, 'background.js')).href);
+const staking = await import(pathToFileURL(path.join(ROOT, 'src/staking.js')).href);
+const ui = globalThis.__sw.ui;   // the harness's own service worker, for E's other wallet
+const { IDLE_WORDS: W } = await import(pathToFileURL(path.join(ROOT, 'vendor/idle-stake.js')).href);
+const { STAKE_WORDS: SW } = await import(pathToFileURL(path.join(ROOT, 'vendor/stake-words.js')).href);
+const { forbiddenIn } = await import(pathToFileURL(path.join(ROOT, 'vendor/user-trade.js')).href);
+
+// Four wallets; their phrases stay in the work directory (a private chain, removed at the end).
+const wallets = {};
+for (const n of ['A', 'B', 'C', 'D', 'E']) {
+  const phrase = await engine.randomMnemonic(12);
+  await engine.openFromPhrase(phrase);
+  wallets[n] = { phrase, address: engine.currentAddress(false).address, key: engine.stakerPublicKey() };
+}
+fs.writeFileSync(path.join(WORK, 'phrases.json'), JSON.stringify(Object.fromEntries(Object.entries(wallets).map(([k, v]) => [k, v.phrase]))), { mode: 0o600 });
+{
+  const g = await seq.call('getblock', [genesisHash, 2]);
+  let src = null;
+  for (const tx of g.tx) for (const o of tx.vout) if (o.scriptPubKey.hex === '51' && o.value > 0) src = { txid: tx.txid, vout: o.n, value: o.value };
+  const opTrue = (await seq.call('decodescript', ['51'])).segwit.address;
+  const outs = Object.values(wallets).map((w) => ({ [w.address]: 1000 }));
+  const raw = await seq.call('createrawtransaction', [[{ txid: src.txid, vout: src.vout }],
+    [...outs, { [opTrue]: Number((src.value - 5000 - 0.001).toFixed(8)) }, { fee: 0.001 }]]);
+  await mined([await seq.call('sendrawtransaction', [raw])], 'funding the five wallets');
+}
+// From here on the node relays under its default policy, as the testnet does.
+await stopNode(seq);
+seq = await startNode('sequentia', seqArgs([]), seqPort);
+shim.setRpc(seq.rpc);
+
+// Each wallet bonds 60 tSEQ under the time lock, as Ambra bonds; D also leaves the coin of a
+// join it no longer remembers at its staking key.
+for (const [n, w] of Object.entries(wallets)) {
+  await engine.openFromPhrase(w.phrase);
+  await engine.syncFresh();
+  const pset = await engine.withWollet(async () => engine.getNetwork().txBuilder()
+    .addStakeOutput(w.key, TIME_CSV, BigInt(60 * COIN)).feeRate(2000).finish(engine.getWollet()).toString());
+  w.bond = (await engine.broadcastRaw({ psetB64: await engine.signPset(pset) })).txid;
+  if (n === 'D') {
+    const p2 = await engine.withWollet(async () => engine.getNetwork().txBuilder()
+      .addRecordAuthorization(w.key, 100750n).feeRate(2000).finish(engine.getWollet()).toString());
+    w.lostJoin = (await engine.broadcastRaw({ psetB64: await engine.signPset(p2) })).txid;
+  }
+}
+await mined([...Object.values(wallets).map((w) => w.bond), wallets.D.lostJoin], 'five bonds and D\'s lost join');
+const delegationOf = async (k) => (await seq.call('getdelegationinfo'))[k] ?? null;
+const seqBalance = async (w) => { await engine.openFromPhrase(w.phrase); await engine.syncFresh(); return BigInt((await engine.balances()).seq[policyAsset] || '0'); };
+async function stakeOf(w) {
+  await engine.openFromPhrase(w.phrase);
+  await engine.syncFresh();
+  return ((await staking.listStakes()).stakes || []).find((s) => s.txid === w.bond) || null;
+}
+
+const P = randomKey(), Q = randomKey(), R = randomKey(), S = randomKey(), M = randomKey();
+// A pool as the board (the node's listpools) gives it: `policy_in_force` the policy
+// itself, or left out while one is only announced; `reliability` absent until it
+// has been due a block.
+const pool = (signer, weight, made, inForce = true) => ({ signer, weight: String(weight), declared: true, eligible: true, blocks_produced: made,
+  delegators: 1, ...(made ? { reliability: 0.97 } : {}),
+  payout: inForce ? 'pays one delegator per block (lottery), operator commission 2.00%' : 'no policy committed: this pool keeps everything the blocks it produces earn',
+  ...(inForce ? { policy_in_force: { activation: 1, mode: 'lottery', commission_bp: 200 } } : {}) });
+// The board: two producing pools under a third of all stake with a policy in force,
+// one holding more than a third, one that has produced nothing, and the smallest of
+// all, producing, whose policy is only announced.
+const producingBoard = () => {
+  board.pools = [pool(Q, 9_000 * COIN, 400), pool(M, 2_000 * COIN, 40), pool(P, 1_000 * COIN, 12), pool(R, 500 * COIN, 0), pool(S, 100 * COIN, 30, false)];
+  board.network_weight = String(12_600 * COIN); board.stakers = 5;
+};
+
+// ---- the extension, its engine on this chain, behind a stand-in box ---------------
+const EXT = path.join(WORK, 'extension');
+fs.rmSync(EXT, { recursive: true, force: true });
+fs.cpSync(ROOT, EXT, { recursive: true, filter: (p) => !/\/(\.git|test|node_modules)(\/|$)/.test(p.slice(ROOT.length)) });
+const rewrite = (file, from, to) => {
+  const f = path.join(EXT, file), s = fs.readFileSync(f, 'utf8');
+  if (s.split(from).length !== 2) throw new Error(`${file}: "${from}" changed; update the drive`);
+  fs.writeFileSync(f, s.replace(from, to));
+};
+rewrite('src/engine.js', 'network = Network.sequentiaTestnet();',
+  `network = Network.regtestWithGenesis(new AssetId(${JSON.stringify(policyAsset)}), ${JSON.stringify(genesisHash)});`);
+rewrite('src/config.js', 'export const UNBOND_ANCHOR_DEPTH = 2016;', `export const UNBOND_ANCHOR_DEPTH = ${DEPTH};`);
+
+const key = path.join(WORK, 'box.key'), crt = path.join(WORK, 'box.crt');
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2',
+  '-subj', '/CN=sequentiatestnet.com', '-addext', 'subjectAltName=DNS:sequentiatestnet.com'], { stdio: 'ignore' });
+const boxPort = await freePort();
+const box = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(crt) }, async (req, res) => {
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'content-type' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+  const p = new URL(req.url, 'https://sequentiatestnet.com').pathname;
+  if (p.startsWith('/api/') || p.startsWith('/anchor/') || p === '/pools/pools.json') {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    try {
+      const r = await fetch(shim.url + req.url, { method: req.method, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined });
+      res.writeHead(r.status, { ...cors, 'Content-Type': r.headers.get('content-type') || 'text/plain' });
+      res.end(Buffer.from(await r.arrayBuffer()));
+    } catch (e) { res.writeHead(502, cors); res.end(String(e.message)); }
+    return;
+  }
+  res.writeHead(404, cors); res.end('not served by the stand-in box');
+});
+await new Promise((r) => box.listen(boxPort, '127.0.0.1', r));
+note(`box at 127.0.0.1:${boxPort}; extension copied to ${EXT}`);
+
+// ---- the browser ---------------------------------------------------------------------
+let browser = null, step = 0, current = null;
+async function launch(name) {
+  browser = new Browser({ chrome: CHROME, profile: path.join(WORK, 'profile-' + name), ext: EXT, consoleLog: path.join(OUT, `console-${name}.log`),
+    headless: true, extraArgs: ['--ignore-certificate-errors', `--host-resolver-rules=MAP sequentiatestnet.com 127.0.0.1:${boxPort}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`] });
+  await browser.launch(name);
+  await browser.serviceWorker();
+  const page = await browser.page(`chrome-extension://${browser.extId}/popup/popup.html`);
+  await size(page, 'popup');
+  current = page;
+  return page;
+}
+async function close() { if (browser) { await browser.close(); browser = null; } }
+async function size(page, kind) {
+  await browser.send('Emulation.setDeviceMetricsOverride', kind === 'popup'
+    ? { width: 380, height: 600, deviceScaleFactor: 2, mobile: false }
+    : { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false }, page.sessionId);
+}
+async function shot(page, name) {
+  step++;
+  const base = `${String(step).padStart(2, '0')}-${name}`;
+  await page.shot(path.join(OUT, base + '-popup.png'));
+  await size(page, 'tab');
+  await page.shot(path.join(OUT, base + '-tab.png'));
+  await size(page, 'popup');
+  note(`     screenshots ${base}-popup.png, ${base}-tab.png`);
+}
+async function importWallet(page, w) {
+  await page.waitFor("document.querySelector('#btnStartImport') && document.querySelector('#btnStartImport').offsetParent !== null && !!document.querySelector('#btnStartImport').onclick", 60000);
+  await page.click('#btnStartImport');
+  await page.set('importPhrase', w.phrase); await page.set('importPw', PW); await page.set('importPw2', PW);
+  await page.click('#btnImportGo');
+  await page.waitFor("document.querySelector('#vApp') && !document.querySelector('#vApp').classList.contains('hide')", 120000);
+}
+async function unlock(page) {
+  await page.waitFor("document.querySelector('#unlockPw') && document.querySelector('#unlockPw').offsetParent !== null && !!document.querySelector('#btnUnlock').onclick", 60000);
+  await page.set('unlockPw', PW);
+  await page.click('#btnUnlock');
+  try {
+    await page.waitFor("document.querySelector('#vApp') && !document.querySelector('#vApp').classList.contains('hide')", 120000);
+  } catch (e) {
+    await page.shot(path.join(OUT, 'unlock-failed.png')).catch(() => {});
+    const seen = await page.eval("JSON.stringify({ err: (document.querySelector('#unlockErr')||{}).textContent, views: [...document.querySelectorAll('[id^=v]')].filter((v) => !v.classList.contains('hide')).map((v) => v.id), url: location.href })").catch((x) => String(x));
+    note('     unlock did not open the wallet: ' + seen);
+    throw e;
+  }
+}
+// The popup opened again: a fresh page, its wallet view up and its tabs live.
+async function reopen(page) {
+  await page.eval('window.__before = 1; location.reload(); true').catch(() => {});
+  await page.waitFor("!window.__before && document.querySelector('#vApp') && !document.querySelector('#vApp').classList.contains('hide') && !!document.querySelector('[data-tab=stake]').onclick", 120000);
+}
+const questionShown = (page, ms = 120000) => page.waitFor("!!document.querySelector('#idleStakeQ')", ms);
+const questionText = (page) => page.text('#idleStakeQ');
+async function notAskedAgain(page, what) {
+  await reopen(page);
+  await page.click('[data-tab=stake]');
+  await page.waitFor("(document.querySelector('#stakeStatus')||{}).textContent && document.querySelector('#stakeStatus').textContent !== '…'", 120000);
+  await sleep(8000);
+  check(`${what}: not asked again`, !(await page.eval("!!document.querySelector('#idleStakeQ')")));
+}
+const mempool = () => seq.call('getrawmempool');
+function wordsPlain(text, what) {
+  check(`${what}: the question's words are plain (none a default screen may not show)`, forbiddenIn(text).length === 0, forbiddenIn(text));
+}
+
+async function main() {
+  // ---- A: Delegate ----------------------------------------------------------------------
+  producingBoard();
+  {
+    const w = wallets.A;
+    note('== A: Delegate');
+    const page = await launch('A');
+    await importWallet(page, w);
+    await questionShown(page);
+    const t = await questionText(page);
+    check('A: the question names the stake and why it earns nothing', t.includes(W.title) && t.includes('Your 60 tSEQ stake'), t.slice(0, 200));
+    const offered = await page.eval("[...document.querySelectorAll('#idleStakeQ input[name=idlePool]')].map((r) => [r.value, r.checked])");
+    check('A: producing pools with a policy in force, smallest first and chosen; none holding a third of all stake, none that produced nothing or whose policy is only announced',
+      JSON.stringify(offered) === JSON.stringify([[P, true], [M, false]]), offered);
+    check('A: each pool says what it pays', t.includes('Pays one member per block, drawn by stake'), t.slice(0, 900));
+    wordsPlain(t, 'A');
+    await shot(page, 'A1-question');
+    await page.click('#idleDelegate');
+    await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 30000);
+    await page.click('#btnJoinBack');
+    await page.waitFor("!!document.querySelector('#idleDelegate')", 30000);
+    check('A: Back from the review returns to the question', true);
+    await page.click('#idleDelegate');
+    await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 30000);
+    await shot(page, 'A2-join-review');
+    check('A: nothing is sent before the review is confirmed', (await mempool()).length === 0);
+    const before = await seqBalance(w);
+    await page.click('#btnJoinConfirm');
+    await page.waitFor("(document.querySelector('#joinStatus')||{}).textContent === 'Signing & broadcasting…' || !document.querySelector('#idleStakeQ')", 30000);
+    await shot(page, 'A2b-join-sending');
+    const mp = await until('A\'s join in the mempool', async () => { const m = await mempool(); return m.length === 2 ? m : null; }, 120000);
+    await mined(mp, 'A: the join (payment and record)');
+    check('A: the node lends A\'s stake to the smallest producing pool', (await delegationOf(w.key)) === P, await delegationOf(w.key));
+    const spent = before - (await seqBalance(w));
+    note(`     A: the join cost the wallet ${spent} atoms (0.001 tSEQ record + fees)`);
+    await notAskedAgain(page, 'A');
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool + ' Pool ' + P.slice(0, 8))})`, 120000);
+    await shot(page, 'A3-delegated');
+    await close();
+  }
+
+  // ---- C: Take back when it unlocks (its lock has not passed) -------------------------
+  {
+    const w = wallets.C;
+    note('== C: Take back when it unlocks');
+    const page = await launch('C');
+    await importWallet(page, w);
+    await questionShown(page);
+    const t = await questionText(page);
+    const btn = await page.text('#idleWithdraw');
+    check('C: the stake is locked, so taking it back is set for when it unlocks', btn === W.takeBackLaterButton && /It is locked until about/.test(t), { btn });
+    wordsPlain(t, 'C');
+    await shot(page, 'C1-question');
+    await page.click('#idleWithdraw');
+    await sleep(3000);
+    check('C: nothing is signed now', (await mempool()).length === 0);
+    await page.click('[data-tab=stake]');
+    await page.waitFor(`(document.querySelector('#stakeList')||{}).innerText && document.querySelector('#stakeList').innerText.includes(${JSON.stringify(W.reminderSet)})`, 60000);
+    await shot(page, 'C2-set-to-take-back');
+    await close();
+  }
+
+  // ---- D: Not now, then the waiting coin -------------------------------------------
+  {
+    const w = wallets.D;
+    note('== D: Not now');
+    const page = await launch('D');
+    await importWallet(page, w);
+    await questionShown(page);
+    wordsPlain(await questionText(page), 'D');
+    await shot(page, 'D1-question');
+    await page.click('#idleLater');
+    await notAskedAgain(page, 'D');
+    const status = await page.text('#stakeStatus');
+    const waiting = await page.waitFor("(document.querySelector('#stakeWaiting')||{}).textContent", 60000);
+    check('D: the pool card says the stake earns nothing', status === W.statusIdle, status);
+    check('D: and names the coin the earlier join set aside', waiting === W.waitingCoin('0.0010075 tSEQ'), waiting);
+    await shot(page, 'D2-waiting-coin');
+    const before = await seqBalance(w);
+    await page.set('stakeSigner', P);
+    await page.click('#btnDelegate');
+    await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 60000);
+    check('D: the join\'s review uses the waiting coin', (await page.text('.modal')).includes('set aside by an earlier join is used'));
+    await shot(page, 'D3-join-review-waiting-coin');
+    await page.click('#btnJoinConfirm');
+    const mp = await until('D\'s join in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
+    check('D: the join is one transaction, spending the waiting coin', mp.length === 1
+      && (await seq.call('getrawtransaction', [mp[0], 1])).vin.map((i) => i.txid).join() === w.lostJoin, mp);
+    await mined(mp, 'D: the join from the waiting coin');
+    check('D: delegated', (await delegationOf(w.key)) === P);
+    check('D: nothing more is paid', (await seqBalance(w)) === before);
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool)})`, 120000).catch(() => {});
+    await page.click('[data-tab=stake]');
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool)})`, 120000);
+    await shot(page, 'D4-delegated');
+    await close();
+  }
+
+  // ---- E: Take back when it unlocks, then delegated from another wallet --------------
+  {
+    const w = wallets.E;
+    note('== E: Take back when it unlocks, then delegated elsewhere');
+    const page = await launch('E');
+    await importWallet(page, w);
+    await questionShown(page);
+    await page.click('#idleWithdraw');
+    await page.click('[data-tab=stake]');
+    await page.waitFor(`(document.querySelector('#stakeList')||{}).innerText && document.querySelector('#stakeList').innerText.includes(${JSON.stringify(W.reminderSet)})`, 60000);
+    check('E: the stake line offers to keep it staked', await page.eval("!!document.querySelector('#stakeList [data-keep]')"));
+    await shot(page, 'E1-set-to-take-back');
+    await close();
+    // The same phrase in another wallet (the harness's) joins a pool.
+    await engine.openFromPhrase(w.phrase); await engine.syncFresh();
+    const rv = await ui('stakeJoinReview', { signer: P });
+    const r = await ui('stakeRecordConfirm', { id: rv.id });
+    await mined([r.authorizationTxid, r.txid], 'E: a join from another wallet of the same phrase');
+    check('E: delegated', (await delegationOf(w.key)) === P);
+  }
+
+  // ---- the clock moves 16 days on: the time locks pass -------------------------------
+  {
+    clock = Math.floor(Date.now() / 1000) + 16 * 86400;
+    await seq.call('setmocktime', [clock]);
+    await until('B\'s lock to pass', async () => { await produce(); const s = await stakeOf(wallets.B); return s && s.state === 'unbondable'; }, 600000, 0);
+    note(`     the locks have passed at block ${await seq.call('getblockcount')}`);
+  }
+
+  // ---- B: no pool producing, lock passed: Withdraw ---------------------------------
+  board.pools = [pool(R, 500 * COIN, 0)];
+  {
+    const w = wallets.B;
+    note('== B: no pool producing; Take back');
+    const page = await launch('B');
+    await importWallet(page, w);
+    await questionShown(page);
+    const t = await questionText(page);
+    check('B: no pool is producing, and Delegate is disabled', t.includes(W.noPools) && await page.eval("document.querySelector('#idleDelegate').disabled"));
+    check('B: the lock has passed: Take back, now', (await page.text('#idleWithdraw')) === W.takeBackButton && t.includes(W.takeBackNow));
+    wordsPlain(t, 'B');
+    await shot(page, 'B1-question');
+    const start = await seqBalance(w);
+    await page.click('#idleWithdraw');
+    await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 60000);
+    await shot(page, 'B2-unbond-review');
+    await page.click('#btnStakeConfirm');
+    const mp = await until('B\'s unbond in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
+    await mined(mp, 'B: the unbond');
+    await until('B\'s stake claimable', async () => { await produce(); const s = await stakeOf(w); return s && s.state === 'claimable'; }, 300000, 0);
+    await reopen(page);   // the popup opened again
+    await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
+    check('B: opened again, the popup shows the claim\'s review; nothing is sent before it is confirmed', (await mempool()).length === 0);
+    await shot(page, 'B3-claim-review');
+    await page.click('#btnStakeConfirm');
+    const claim = await until('B\'s claim in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
+    await mined(claim, 'B: the claim, confirmed in its review');
+    const back = (await seqBalance(w)) - start;
+    check('B: the stake is back in the wallet, less two fees', back > 59n * BigInt(COIN) && back < 60n * BigInt(COIN), back.toString());
+    await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
+    await page.waitFor("(document.querySelector('#stakeList')||{}).innerText === 'No stakes.'", 60000);
+    await shot(page, 'B4-back-in-the-wallet');
+    await close();
+  }
+
+  // ---- C again: each step of the withdrawal is offered as a review ---------------
+  {
+    const w = wallets.C;
+    note('== C: the lock has passed');
+    const start = await seqBalance(w);
+    const page = await launch('C');
+    await unlock(page);
+    await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
+    check('C: opened, the popup shows the unbond\'s review; nothing is signed by itself', (await mempool()).length === 0);
+    await page.eval("[...document.querySelectorAll('.modal button')].find((b) => b.textContent === 'Cancel').click()");
+    await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
+    await page.waitFor("!!document.querySelector('#stakeList [data-unbond]')", 60000);
+    await sleep(8000);
+    check('C: cancelled, it is not shown again while the popup stays open', !(await page.eval("!!document.querySelector('.modal')")) && (await mempool()).length === 0);
+    check('C: the stake line offers Take back now and Keep staked',
+      (await page.text('#stakeList [data-unbond]')) === W.takeBackNowButton && await page.eval("!!document.querySelector('#stakeList [data-keep]')"));
+    await shot(page, 'C3-line-withdraw-now');
+    await reopen(page);
+    await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
+    await shot(page, 'C4-unbond-review');
+    await page.click('#btnStakeConfirm');
+    const unbond = await until('C\'s unbond in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
+    await mined(unbond, 'C: the unbond, confirmed in its review');
+    check('C: the question was not asked again', !(await page.eval("!!document.querySelector('#idleStakeQ')")));
+    await until('C\'s stake claimable', async () => { await produce(); const s = await stakeOf(w); return s && s.state === 'claimable'; }, 300000, 0);
+    await reopen(page);
+    await page.waitFor("!!document.querySelector('#btnStakeConfirm')", 120000);
+    check('C: opened again, the claim\'s review', (await mempool()).length === 0);
+    await shot(page, 'C5-claim-review');
+    await page.click('#btnStakeConfirm');
+    const claim = await until('C\'s claim in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
+    await mined(claim, 'C: the claim, confirmed in its review');
+    const back = (await seqBalance(w)) - start;
+    check('C: the stake is back in the wallet, less two fees', back > 59n * BigInt(COIN) && back < 60n * BigInt(COIN), back.toString());
+    await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
+    await page.waitFor("(document.querySelector('#stakeList')||{}).innerText === 'No stakes.'", 60000);
+    await shot(page, 'C6-back-in-the-wallet');
+    await close();
+  }
+
+  // ---- E again: the lock has passed while a delegation is live ---------------------
+  {
+    const w = wallets.E;
+    note('== E: the lock has passed; delegated');
+    const page = await launch('E');
+    await unlock(page);
+    await page.click('[data-tab=stake]');
+    await page.waitFor("(document.querySelector('#stakeList')||{}).innerText && document.querySelector('#stakeList').innerText.includes('its lock has passed')", 120000);
+    await sleep(10000);
+    check('E: nothing is offered or signed once the lock passes', !(await page.eval("!!document.querySelector('.modal')")) && (await mempool()).length === 0);
+    await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
+    await page.waitFor("(document.querySelector('#stakeList')||{}).innerText && document.querySelector('#stakeList').innerText.includes('its lock has passed')", 120000);
+    { const lines = await page.text('#stakeList');
+      check('E: the choice to take it back is dropped', !lines.includes(W.reminderSet) && !lines.includes(W.reminderDue)); }
+    check('E: still delegated, and the stake still counts', (await delegationOf(w.key)) === P && (await stakeOf(w)).state === 'unbondable');
+    await shot(page, 'E2-still-staked');
+    await close();
+  }
+}
+
+try { await main(); }
+catch (e) {
+  failures++; note('FAIL ' + (e && e.stack || e));
+  // What the popup showed when it stopped: the open card's text, and a screenshot.
+  if (browser && current) {
+    note('     the popup said: ' + JSON.stringify(await current.eval("(document.querySelector('.modal')||document.body).innerText").catch((x) => String(x))).slice(0, 1500));
+    await current.shot(path.join(OUT, 'failed.png')).catch(() => {});
+  }
+}
+finally {
+  await close().catch(() => {});
+  box.close(); await shim.close();
+  await stopNode(seq); await stopNode(parent);
+  if (process.env.KEEP !== '1') fs.rmSync(WORK, { recursive: true, force: true });
+}
+note(failures ? `FAILED: ${failures}` : 'ALL PASSED');
+process.exit(failures ? 1 : 0);
