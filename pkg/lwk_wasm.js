@@ -471,6 +471,224 @@ export function tapscriptDescribe(tx_hex, input_index, prevouts_hex, leaf_script
 }
 
 /**
+ * Unblind the outputs of a CoinJoin round transaction that belong to this wallet.
+ *
+ * This is the participant's ONLY way to answer the question that decides whether to sign: does this
+ * transaction actually pay me what the round owed me? The coordinator built and blinded it, so its
+ * word for the amounts is worth nothing; the wallet's own SLIP-77 blinding key is what settles it.
+ *
+ * An output is "mine" exactly when it unblinds under the blinding key this descriptor derives for
+ * that scriptPubKey — which is true precisely for the addresses this wallet handed out. Outputs
+ * belonging to other participants stay opaque here, as they must.
+ * @param {string} tx_hex
+ * @param {WolletDescriptor} descriptor
+ * @returns {any}
+ */
+export function coinjoinUnblindOutputs(tx_hex, descriptor) {
+    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    _assertClass(descriptor, WolletDescriptor);
+    const ret = wasm.coinjoinUnblindOutputs(ptr0, len0, descriptor.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Sign the participant's own inputs of a CoinJoin round transaction.
+ *
+ * `request`:
+ * ```js
+ * { txHex, mnemonic, inputs: [{ txid, vout, value: "1000000000", spkHex, chain, index }] }
+ * ```
+ * Returns the transaction hex with witnesses attached for those inputs only. Inputs are matched by
+ * outpoint, so the coordinator's shuffling of the round cannot make the wallet sign a coin it did
+ * not mean to.
+ * @param {any} request
+ * @param {Network} network
+ * @returns {string}
+ */
+export function coinjoinSignInputs(request, network) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        _assertClass(network, Network);
+        const ret = wasm.coinjoinSignInputs(request, network.__wbg_ptr);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Build the canonical Sequentia delegation-record script for a 33-byte hex
+ * controller and signer; returns the scriptPubKey as hex. Cross-checked
+ * byte-for-byte against the node's `getdelegationscript`, and pinned by a
+ * shared test vector on both sides.
+ * @param {string} controller
+ * @param {string} signer
+ * @returns {string}
+ */
+export function sequentiaDelegationScript(controller, signer) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(signer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.sequentiaDelegationScript(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * Read a delegation record back out of a scriptPubKey hex, returning
+ * `{ controller, signer }`, or `null` if the script is not one.
+ *
+ * This is how a wallet finds a delegation it has no local note of, which is the
+ * case that matters: restore a seed on a new device and the record is still
+ * out there lending your weight to a pool. Scanning the wallet's own history
+ * for a script this recognises needs no index, no extra service and no pool
+ * list, because the transaction that funded the record spent this wallet's
+ * coins and is therefore in its history.
+ * @param {string} script_hex
+ * @returns {any}
+ */
+export function parseDelegationScript(script_hex) {
+    const ptr0 = passStringToWasm0(script_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parseDelegationScript(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Every delegation record in `tx_hex` naming `controller` as its controller,
+ * as `[{ vout, signer, value }]`.
+ *
+ * This is how a wallet finds a delegation it has no local note of, which is
+ * the case that matters: restore a seed on another device and the record is
+ * still out there lending your weight to a pool. The wallet does not hold the
+ * record as one of its own coins (a bare script matches no descriptor), but
+ * the transaction that FUNDED it spent this wallet's coins and is therefore in
+ * its history, so scanning that history finds it with no index, no pool list
+ * and no stored state. Whether it is still unspent is a separate question only
+ * the explorer can answer, because a transaction spending a bare script need
+ * not touch this wallet at all.
+ * @param {string} tx_hex
+ * @param {string} controller
+ * @returns {any}
+ */
+export function findDelegationRecords(tx_hex, controller) {
+    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.findDelegationRecords(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Build and sign the spend of a delegation record. Returns
+ * `{ rawHex, txid, outValue, repointed, signing, expiryHeight }`, the last
+ * only for a move.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildDelegationSpendTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildDelegationSpendTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Build and sign the transaction that creates a delegation record, funded by
+ * a coin of the wallet's staking key and nothing else, the record at output 0
+ * and the staking key's statement over it at output 1. Returns
+ * `{ rawHex, txid, recordValue, changeValue, expiryHeight }`.
+ *
+ * Broadcast it right after the transaction holding the coin; it may spend
+ * that coin unconfirmed, and the two are mined together.
+ * @param {any} recipe
+ * @param {Network} network
+ * @returns {any}
+ */
+export function buildDelegationCreateTx(recipe, network) {
+    _assertClass(network, Network);
+    const ret = wasm.buildDelegationCreateTx(recipe, network.__wbg_ptr);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * The signature a stake record spend built against `tipHeight` needs in the
+ * next block: `"legacy"` or `"segwitV0"`. `recordsV2Height` overrides the
+ * network's fork height (163,000 on the testnet, 1 elsewhere) for a custom
+ * chain started with `-posrecordsv2height`.
+ * @param {Network} network
+ * @param {number} tip_height
+ * @param {number | null} [records_v2_height]
+ * @returns {string}
+ */
+export function stakeRecordSigning(network, tip_height, records_v2_height) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        _assertClass(network, Network);
+        const ret = wasm.stakeRecordSigning(network.__wbg_ptr, tip_height, isLikeNone(records_v2_height) ? 0x100000001 : (records_v2_height) >>> 0);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+let cachedUint32ArrayMemory0 = null;
+
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
+}
+
+function getArrayU32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+/**
  * `{ secretHex, hashHex }` — a fresh preimage + its hashlock. Persist (sealed)
  * before any money moves; the secret is non-HD and gates the BTC claim.
  * @returns {any}
@@ -1098,199 +1316,6 @@ export function sequentiaStakeScript(staker_pubkey, csv) {
 }
 
 /**
- * The swap HTLC for these terms: `{scriptPubkey, leaves: [{name, script,
- * control}]}`. A wallet compares `scriptPubkey` with the output it claims.
- * @param {any} terms
- * @returns {any}
- */
-export function swapHtlcTree(terms) {
-    const ret = wasm.swapHtlcTree(terms);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * The fee pot for these terms, in the same shape as [`swap_htlc_tree`].
- * @param {any} terms
- * @returns {any}
- */
-export function swapFeePotTree(terms) {
-    const ret = wasm.swapFeePotTree(terms);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * `SHA256(secret)`, hex.
- * @param {string} secret_hex
- * @returns {string}
- */
-export function swapSecretHash(secret_hex) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(secret_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.swapSecretHash(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * The claim cut-off before `T_seq`, in seconds. A wallet never broadcasts a
- * claim at or after `T_seq` minus this.
- * @returns {number}
- */
-export function swapClaimCutoffSeconds() {
-    const ret = wasm.swapClaimCutoffSeconds();
-    return ret >>> 0;
-}
-
-/**
- * The buyer's claim, unsigned, as transaction hex: the HTLC and its pot in,
- * the HTLC's whole amount to the buyer's enclave, the pot less the fee to
- * the buyer's own address, and the fee out.
- * @param {any} recipe
- * @returns {string}
- */
-export function swapBuildClaim(recipe) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ret = wasm.swapBuildClaim(recipe);
-        var ptr1 = ret[0];
-        var len1 = ret[1];
-        if (ret[3]) {
-            ptr1 = 0; len1 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred2_0 = ptr1;
-        deferred2_1 = len1;
-        return getStringFromWasm0(ptr1, len1);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * Completes a claim from [`swap_build_claim`] with the policy signature, the
- * buyer's two signatures and the secret. Before it places the secret it
- * refuses a claim at or after the cut-off, a secret of another hash, spent
- * coins that are not the HTLC and pot the terms build, a claim that does not
- * pay the HTLC's whole amount to the buyer's enclave, and any signature that
- * does not verify over the claim.
- * @param {any} recipe
- * @returns {string}
- */
-export function swapFinishClaim(recipe) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ret = wasm.swapFinishClaim(recipe);
-        var ptr1 = ret[0];
-        var len1 = ret[1];
-        if (ret[3]) {
-            ptr1 = 0; len1 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred2_0 = ptr1;
-        deferred2_1 = len1;
-        return getStringFromWasm0(ptr1, len1);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * The secret a claim of `hash` revealed, hex, or `undefined` if the
- * transaction carries none.
- * @param {string} tx_hex
- * @param {string} hash_hex
- * @returns {string | undefined}
- */
-export function swapExtractSecret(tx_hex, hash_hex) {
-    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(hash_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.swapExtractSecret(ptr0, len0, ptr1, len1);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
-    }
-    let v3;
-    if (ret[0] !== 0) {
-        v3 = getStringFromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    }
-    return v3;
-}
-
-/**
- * A gated order (a resting offer to sell a restricted asset) for these
- * terms: `{scriptPubkey, leaves: [{name, script, control}]}`, the same shape
- * as [`swap_htlc_tree`]. A taker fills it as an ordinary SeqDEX order with
- * the `fill` leaf and its control block (`buildCovenantFillTx`), paying the
- * asset to its own enclave, and hands the transaction to the policy server
- * with `order_inputs` and `"broadcast": true`; the server completes the order
- * input's witness and broadcasts.
- * @param {any} terms
- * @returns {any}
- */
-export function gatedOrderTree(terms) {
-    const ret = wasm.gatedOrderTree(terms);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Convert the given string to a QR code image uri
- *
- * The image format is monocromatic bitmap, returned as an encoded in base64 uri.
- *
- * Without `pixel_per_module` the default is no border, and 1 pixel per module, to be used
- * for example in html: `style="image-rendering: pixelated; border: 20px solid white;"`
- * @param {string} str
- * @param {number | null} [pixel_per_module]
- * @returns {string}
- */
-export function stringToQr(str, pixel_per_module) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(str, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.stringToQr(ptr0, len0, isLikeNone(pixel_per_module) ? 0xFFFFFF : pixel_per_module);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
  * `adaptorSign(privkey_hex, msg_hex, tPointHex) -> â` (spec §8).
  *
  * - `privkey_hex`: the signer secret `d`, 64-hex (BIP340-normalized internally).
@@ -1696,24 +1721,13 @@ export function buildUnbondClaimTx(recipe, network) {
 }
 
 /**
- * Unblind the outputs of a CoinJoin round transaction that belong to this wallet.
- *
- * This is the participant's ONLY way to answer the question that decides whether to sign: does this
- * transaction actually pay me what the round owed me? The coordinator built and blinded it, so its
- * word for the amounts is worth nothing; the wallet's own SLIP-77 blinding key is what settles it.
- *
- * An output is "mine" exactly when it unblinds under the blinding key this descriptor derives for
- * that scriptPubKey — which is true precisely for the addresses this wallet handed out. Outputs
- * belonging to other participants stay opaque here, as they must.
- * @param {string} tx_hex
- * @param {WolletDescriptor} descriptor
+ * The swap HTLC for these terms: `{scriptPubkey, leaves: [{name, script,
+ * control}]}`. A wallet compares `scriptPubkey` with the output it claims.
+ * @param {any} terms
  * @returns {any}
  */
-export function coinjoinUnblindOutputs(tx_hex, descriptor) {
-    const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    _assertClass(descriptor, WolletDescriptor);
-    const ret = wasm.coinjoinUnblindOutputs(ptr0, len0, descriptor.__wbg_ptr);
+export function swapHtlcTree(terms) {
+    const ret = wasm.swapHtlcTree(terms);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -1721,25 +1735,66 @@ export function coinjoinUnblindOutputs(tx_hex, descriptor) {
 }
 
 /**
- * Sign the participant's own inputs of a CoinJoin round transaction.
- *
- * `request`:
- * ```js
- * { txHex, mnemonic, inputs: [{ txid, vout, value: "1000000000", spkHex, chain, index }] }
- * ```
- * Returns the transaction hex with witnesses attached for those inputs only. Inputs are matched by
- * outpoint, so the coordinator's shuffling of the round cannot make the wallet sign a coin it did
- * not mean to.
- * @param {any} request
- * @param {Network} network
+ * The fee pot for these terms, in the same shape as [`swap_htlc_tree`].
+ * @param {any} terms
+ * @returns {any}
+ */
+export function swapFeePotTree(terms) {
+    const ret = wasm.swapFeePotTree(terms);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * `SHA256(secret)`, hex.
+ * @param {string} secret_hex
  * @returns {string}
  */
-export function coinjoinSignInputs(request, network) {
+export function swapSecretHash(secret_hex) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(secret_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.swapSecretHash(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The claim cut-off before `T_seq`, in seconds. A wallet never broadcasts a
+ * claim at or after `T_seq` minus this.
+ * @returns {number}
+ */
+export function swapClaimCutoffSeconds() {
+    const ret = wasm.swapClaimCutoffSeconds();
+    return ret >>> 0;
+}
+
+/**
+ * The buyer's claim, unsigned, as transaction hex: the HTLC and its pot in,
+ * the HTLC's whole amount to the buyer's enclave, the pot less the fee to
+ * the buyer's own address, and the fee out.
+ * @param {any} recipe
+ * @returns {string}
+ */
+export function swapBuildClaim(recipe) {
     let deferred2_0;
     let deferred2_1;
     try {
-        _assertClass(network, Network);
-        const ret = wasm.coinjoinSignInputs(request, network.__wbg_ptr);
+        const ret = wasm.swapBuildClaim(recipe);
         var ptr1 = ret[0];
         var len1 = ret[1];
         if (ret[3]) {
@@ -1755,100 +1810,71 @@ export function coinjoinSignInputs(request, network) {
 }
 
 /**
- * Build the canonical Sequentia delegation-record script for a 33-byte hex
- * controller and signer; returns the scriptPubKey as hex. Cross-checked
- * byte-for-byte against the node's `getdelegationscript`, and pinned by a
- * shared test vector on both sides.
- * @param {string} controller
- * @param {string} signer
+ * Completes a claim from [`swap_build_claim`] with the policy signature, the
+ * buyer's two signatures and the secret. Before it places the secret it
+ * refuses a claim at or after the cut-off, a secret of another hash, spent
+ * coins that are not the HTLC and pot the terms build, a claim that does not
+ * pay the HTLC's whole amount to the buyer's enclave, and any signature that
+ * does not verify over the claim.
+ * @param {any} recipe
  * @returns {string}
  */
-export function sequentiaDelegationScript(controller, signer) {
-    let deferred4_0;
-    let deferred4_1;
+export function swapFinishClaim(recipe) {
+    let deferred2_0;
+    let deferred2_1;
     try {
-        const ptr0 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(signer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ret = wasm.sequentiaDelegationScript(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
+        const ret = wasm.swapFinishClaim(recipe);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
         if (ret[3]) {
-            ptr3 = 0; len3 = 0;
+            ptr1 = 0; len1 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
     } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
 
 /**
- * Read a delegation record back out of a scriptPubKey hex, returning
- * `{ controller, signer }`, or `null` if the script is not one.
- *
- * This is how a wallet finds a delegation it has no local note of, which is the
- * case that matters: restore a seed on a new device and the record is still
- * out there lending your weight to a pool. Scanning the wallet's own history
- * for a script this recognises needs no index, no extra service and no pool
- * list, because the transaction that funded the record spent this wallet's
- * coins and is therefore in its history.
- * @param {string} script_hex
- * @returns {any}
- */
-export function parseDelegationScript(script_hex) {
-    const ptr0 = passStringToWasm0(script_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.parseDelegationScript(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Every delegation record in `tx_hex` naming `controller` as its controller,
- * as `[{ vout, signer, value }]`.
- *
- * This is how a wallet finds a delegation it has no local note of, which is
- * the case that matters: restore a seed on another device and the record is
- * still out there lending your weight to a pool. The wallet does not hold the
- * record as one of its own coins (a bare script matches no descriptor), but
- * the transaction that FUNDED it spent this wallet's coins and is therefore in
- * its history, so scanning that history finds it with no index, no pool list
- * and no stored state. Whether it is still unspent is a separate question only
- * the explorer can answer, because a transaction spending a bare script need
- * not touch this wallet at all.
+ * The secret a claim of `hash` revealed, hex, or `undefined` if the
+ * transaction carries none.
  * @param {string} tx_hex
- * @param {string} controller
- * @returns {any}
+ * @param {string} hash_hex
+ * @returns {string | undefined}
  */
-export function findDelegationRecords(tx_hex, controller) {
+export function swapExtractSecret(tx_hex, hash_hex) {
     const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(controller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const ptr1 = passStringToWasm0(hash_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.findDelegationRecords(ptr0, len0, ptr1, len1);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
+    const ret = wasm.swapExtractSecret(ptr0, len0, ptr1, len1);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
     }
-    return takeFromExternrefTable0(ret[0]);
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getStringFromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
 }
 
 /**
- * Build and sign the spend of a delegation record. Returns
- * `{ rawHex, txid, outValue, repointed, signing, expiryHeight }`, the last
- * only for a move.
- * @param {any} recipe
- * @param {Network} network
+ * A gated order (a resting offer to sell a restricted asset) for these
+ * terms: `{scriptPubkey, leaves: [{name, script, control}]}`, the same shape
+ * as [`swap_htlc_tree`]. A taker fills it as an ordinary SeqDEX order with
+ * the `fill` leaf and its control block (`buildCovenantFillTx`), paying the
+ * asset to its own enclave, and hands the transaction to the policy server
+ * with `order_inputs` and `"broadcast": true`; the server completes the order
+ * input's witness and broadcasts.
+ * @param {any} terms
  * @returns {any}
  */
-export function buildDelegationSpendTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildDelegationSpendTx(recipe, network.__wbg_ptr);
+export function gatedOrderTree(terms) {
+    const ret = wasm.gatedOrderTree(terms);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -1856,77 +1882,51 @@ export function buildDelegationSpendTx(recipe, network) {
 }
 
 /**
- * Build and sign the transaction that creates a delegation record, funded by
- * a coin of the wallet's staking key and nothing else, the record at output 0
- * and the staking key's statement over it at output 1. Returns
- * `{ rawHex, txid, recordValue, changeValue, expiryHeight }`.
+ * Convert the given string to a QR code image uri
  *
- * Broadcast it right after the transaction holding the coin; it may spend
- * that coin unconfirmed, and the two are mined together.
- * @param {any} recipe
- * @param {Network} network
- * @returns {any}
- */
-export function buildDelegationCreateTx(recipe, network) {
-    _assertClass(network, Network);
-    const ret = wasm.buildDelegationCreateTx(recipe, network.__wbg_ptr);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * The signature a stake record spend built against `tipHeight` needs in the
- * next block: `"legacy"` or `"segwitV0"`. `recordsV2Height` overrides the
- * network's fork height (163,000 on the testnet, 1 elsewhere) for a custom
- * chain started with `-posrecordsv2height`.
- * @param {Network} network
- * @param {number} tip_height
- * @param {number | null} [records_v2_height]
+ * The image format is monocromatic bitmap, returned as an encoded in base64 uri.
+ *
+ * Without `pixel_per_module` the default is no border, and 1 pixel per module, to be used
+ * for example in html: `style="image-rendering: pixelated; border: 20px solid white;"`
+ * @param {string} str
+ * @param {number | null} [pixel_per_module]
  * @returns {string}
  */
-export function stakeRecordSigning(network, tip_height, records_v2_height) {
-    let deferred1_0;
-    let deferred1_1;
+export function stringToQr(str, pixel_per_module) {
+    let deferred3_0;
+    let deferred3_1;
     try {
-        _assertClass(network, Network);
-        const ret = wasm.stakeRecordSigning(network.__wbg_ptr, tip_height, isLikeNone(records_v2_height) ? 0x100000001 : (records_v2_height) >>> 0);
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
+        const ptr0 = passStringToWasm0(str, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.stringToQr(ptr0, len0, isLikeNone(pixel_per_module) ? 0xFFFFFF : pixel_per_module);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
     } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 
-let cachedUint32ArrayMemory0 = null;
-
-function getUint32ArrayMemory0() {
-    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
-        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
-    }
-    return cachedUint32ArrayMemory0;
-}
-
-function getArrayU32FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
-}
 function __wbg_adapter_6(arg0, arg1, arg2) {
-    wasm.closure2128_externref_shim(arg0, arg1, arg2);
-}
-
-function __wbg_adapter_21(arg0, arg1, arg2) {
     wasm.closure2944_externref_shim(arg0, arg1, arg2);
 }
 
-function __wbg_adapter_24(arg0, arg1) {
-    wasm.wasm_bindgen__convert__closures_____invoke__h3c25c7484968f562(arg0, arg1);
+function __wbg_adapter_15(arg0, arg1, arg2) {
+    wasm.closure2128_externref_shim(arg0, arg1, arg2);
 }
 
-function __wbg_adapter_31(arg0, arg1) {
+function __wbg_adapter_20(arg0, arg1) {
     wasm.wasm_bindgen__convert__closures_____invoke__he4358746220713bc(arg0, arg1);
+}
+
+function __wbg_adapter_23(arg0, arg1) {
+    wasm.wasm_bindgen__convert__closures_____invoke__h3c25c7484968f562(arg0, arg1);
 }
 
 function __wbg_adapter_801(arg0, arg1, arg2, arg3) {
@@ -10614,72 +10614,6 @@ export class Wollet {
         return ret[0] === 0 ? undefined : TxDetails.__wrap(ret[0]);
     }
     /**
-     * Build a SeqDEX same-chain SwapRequest (the taker / proposer half).
-     *
-     * - `asset_p` / `amount_p`: the asset and amount the taker sends (fee-exclusive).
-     * - `asset_r` / `amount_r`: the asset and amount the taker receives.
-     * - `receive_address`: the taker's own address that receives `asset_r` and any
-     *   `asset_p` change. Its unconfidential form (`address.toUnconfidential()`)
-     *   receives explicitly and spends explicit coins only; its confidential form
-     *   receives blinded.
-     * - `fee_asset` / `fee_amount` / `fee_rate`: the open-fee-market network fee.
-     *   `fee_amount == 0` ⇒ maker-funds the fee in `asset_r` (default). Otherwise
-     *   the taker funds the fee in `fee_asset` (any held, fee-eligible asset
-     *   except `asset_r`), adding a fee input + explicit fee output; `fee_rate`
-     *   is `fee_asset`'s published rate (atoms per 1e8 native), used only for the
-     *   dust threshold.
-     *
-     * Returns a [`SwapRequest`] carrying the unsigned/unblinded PSETv2 + the
-     * revealed `unblinded_inputs`. POST it to the daemon's `ProposeTrade`
-     * (`/v1/trade/propose`). To complete: the daemon returns a SwapAccept; check
-     * it with [`Wollet::seqdex_verify_accept`] before anything else. Its
-     * PSET contains the taker's input but, being a bare PSET, no bip32
-     * derivation — so before `Signer.sign` works on it, re-attach the taker
-     * input's keypath locally with `Wollet.psetDetails`/`add_details` (the lwk
-     * signer signs via the PSET bip32 derivation). After signing, the extra
-     * bip32/global-xpub fields must be removed again (the daemon's go-elements
-     * parser rejects them) before POSTing to `CompleteTrade`
-     * (`/v1/trade/complete`); the partial signature itself is preserved.
-     * @param {AssetId} asset_p
-     * @param {bigint} amount_p
-     * @param {AssetId} asset_r
-     * @param {bigint} amount_r
-     * @param {Address} receive_address
-     * @param {AssetId} fee_asset
-     * @param {bigint} fee_amount
-     * @param {bigint} fee_rate
-     * @returns {SwapRequest}
-     */
-    seqdexSwapRequest(asset_p, amount_p, asset_r, amount_r, receive_address, fee_asset, fee_amount, fee_rate) {
-        _assertClass(asset_p, AssetId);
-        _assertClass(asset_r, AssetId);
-        _assertClass(receive_address, Address);
-        _assertClass(fee_asset, AssetId);
-        const ret = wasm.wollet_seqdexSwapRequest(this.__wbg_ptr, asset_p.__wbg_ptr, amount_p, asset_r.__wbg_ptr, amount_r, receive_address.__wbg_ptr, fee_asset.__wbg_ptr, fee_amount, fee_rate);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return SwapRequest.__wrap(ret[0]);
-    }
-    /**
-     * Check the maker's co-signed `SwapAccept` PSET against this wallet's own
-     * `request` before signing it. Throws, naming the reason, unless every input
-     * the request spent is there unchanged and signed over the whole transaction,
-     * no other coin of this wallet is spent, and every output the request put in
-     * pays the same script the same asset and amount, explicit where the request
-     * asked explicit and blinded to this wallet's key where it asked blinded.
-     * @param {SwapRequest} request
-     * @param {Pset} accept
-     */
-    seqdexVerifyAccept(request, accept) {
-        _assertClass(request, SwapRequest);
-        _assertClass(accept, Pset);
-        const ret = wasm.wollet_seqdexVerifyAccept(this.__wbg_ptr, request.__wbg_ptr, accept.__wbg_ptr);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
      * Create a `Wollet`
      * @param {Network} network
      * @param {WolletDescriptor} descriptor
@@ -11021,6 +10955,72 @@ export class Wollet {
     isAmp0() {
         const ret = wasm.wollet_isAmp0(this.__wbg_ptr);
         return ret !== 0;
+    }
+    /**
+     * Build a SeqDEX same-chain SwapRequest (the taker / proposer half).
+     *
+     * - `asset_p` / `amount_p`: the asset and amount the taker sends (fee-exclusive).
+     * - `asset_r` / `amount_r`: the asset and amount the taker receives.
+     * - `receive_address`: the taker's own address that receives `asset_r` and any
+     *   `asset_p` change. Its unconfidential form (`address.toUnconfidential()`)
+     *   receives explicitly and spends explicit coins only; its confidential form
+     *   receives blinded.
+     * - `fee_asset` / `fee_amount` / `fee_rate`: the open-fee-market network fee.
+     *   `fee_amount == 0` ⇒ maker-funds the fee in `asset_r` (default). Otherwise
+     *   the taker funds the fee in `fee_asset` (any held, fee-eligible asset
+     *   except `asset_r`), adding a fee input + explicit fee output; `fee_rate`
+     *   is `fee_asset`'s published rate (atoms per 1e8 native), used only for the
+     *   dust threshold.
+     *
+     * Returns a [`SwapRequest`] carrying the unsigned/unblinded PSETv2 + the
+     * revealed `unblinded_inputs`. POST it to the daemon's `ProposeTrade`
+     * (`/v1/trade/propose`). To complete: the daemon returns a SwapAccept; check
+     * it with [`Wollet::seqdex_verify_accept`] before anything else. Its
+     * PSET contains the taker's input but, being a bare PSET, no bip32
+     * derivation — so before `Signer.sign` works on it, re-attach the taker
+     * input's keypath locally with `Wollet.psetDetails`/`add_details` (the lwk
+     * signer signs via the PSET bip32 derivation). After signing, the extra
+     * bip32/global-xpub fields must be removed again (the daemon's go-elements
+     * parser rejects them) before POSTing to `CompleteTrade`
+     * (`/v1/trade/complete`); the partial signature itself is preserved.
+     * @param {AssetId} asset_p
+     * @param {bigint} amount_p
+     * @param {AssetId} asset_r
+     * @param {bigint} amount_r
+     * @param {Address} receive_address
+     * @param {AssetId} fee_asset
+     * @param {bigint} fee_amount
+     * @param {bigint} fee_rate
+     * @returns {SwapRequest}
+     */
+    seqdexSwapRequest(asset_p, amount_p, asset_r, amount_r, receive_address, fee_asset, fee_amount, fee_rate) {
+        _assertClass(asset_p, AssetId);
+        _assertClass(asset_r, AssetId);
+        _assertClass(receive_address, Address);
+        _assertClass(fee_asset, AssetId);
+        const ret = wasm.wollet_seqdexSwapRequest(this.__wbg_ptr, asset_p.__wbg_ptr, amount_p, asset_r.__wbg_ptr, amount_r, receive_address.__wbg_ptr, fee_asset.__wbg_ptr, fee_amount, fee_rate);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return SwapRequest.__wrap(ret[0]);
+    }
+    /**
+     * Check the maker's co-signed `SwapAccept` PSET against this wallet's own
+     * `request` before signing it. Throws, naming the reason, unless every input
+     * the request spent is there unchanged and signed over the whole transaction,
+     * no other coin of this wallet is spent, and every output the request put in
+     * pays the same script the same asset and amount, explicit where the request
+     * asked explicit and blinded to this wallet's key where it asked blinded.
+     * @param {SwapRequest} request
+     * @param {Pset} accept
+     */
+    seqdexVerifyAccept(request, accept) {
+        _assertClass(request, SwapRequest);
+        _assertClass(accept, Pset);
+        const ret = wasm.wollet_seqdexVerifyAccept(this.__wbg_ptr, request.__wbg_ptr, accept.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
 }
 if (Symbol.dispose) Wollet.prototype[Symbol.dispose] = Wollet.prototype.free;
@@ -12042,7 +12042,7 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbindgen_cast_3ad747e574039cc2 = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("ErrorEvent")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_15);
         return ret;
     };
     imports.wbg.__wbindgen_cast_4625c577ab2ec9ee = function(arg0) {
@@ -12052,22 +12052,22 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbindgen_cast_6692eb49db2ec925 = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 2329, function: Function { arguments: [], shim_idx: 2330, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2329, __wbg_adapter_24);
+        const ret = makeMutClosure(arg0, arg1, 2329, __wbg_adapter_23);
         return ret;
     };
     imports.wbg.__wbindgen_cast_6af305f5cf7ea01e = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 2933, function: Function { arguments: [Externref], shim_idx: 2944, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2933, __wbg_adapter_21);
+        const ret = makeMutClosure(arg0, arg1, 2933, __wbg_adapter_6);
         return ret;
     };
     imports.wbg.__wbindgen_cast_8013a9f40214071c = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_15);
         return ret;
     };
     imports.wbg.__wbindgen_cast_927294fc7d4ee198 = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("Event")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_15);
         return ret;
     };
     imports.wbg.__wbindgen_cast_9ae0607507abb057 = function(arg0) {
@@ -12077,7 +12077,7 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbindgen_cast_9c2c6a81876016fe = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 2895, function: Function { arguments: [], shim_idx: 2896, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2895, __wbg_adapter_31);
+        const ret = makeMutClosure(arg0, arg1, 2895, __wbg_adapter_20);
         return ret;
     };
     imports.wbg.__wbindgen_cast_cb9088102bce6b30 = function(arg0, arg1) {
@@ -12092,7 +12092,7 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbindgen_cast_ef607d63d23cf17d = function(arg0, arg1) {
         // Cast intrinsic for `Closure(Closure { dtor_idx: 2127, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 2128, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_6);
+        const ret = makeMutClosure(arg0, arg1, 2127, __wbg_adapter_15);
         return ret;
     };
     imports.wbg.__wbindgen_init_externref_table = function() {

@@ -387,7 +387,19 @@ token (already public in sequentia-web-wallet) — not a secret.
   extension's own half is the service worker's glue: the join in flight kept per
   staking key (`keyedStore`), joins sent from the worker under `navigator.locks`,
   each join, move and leave built as a review the popup confirms
-  (`prepareJoinReview`, `prepareSpendReview`, `confirmRecordReview`), a scan
+  (`prepareJoinReview`, `prepareSpendReview`, `confirmRecordReview`; take back
+  and return likewise, `prepareUnbond`, `prepareClaim`, `confirmStakeStep`).
+  A review's id is random (`crypto.randomUUID`), it lives ten minutes, every one
+  is dropped when the wallet locks, and a confirm carries what its card showed
+  (kind, pool or stake, the transaction or amount): the worker sends nothing
+  unless that is what it holds under that id, for the wallet open now
+  (`takeReview`; its answers are `src/stake-texts.js`). Whether the wallet is in a
+  pool is always the shared module's strict finder (`findDelegation`, which
+  follows a moved membership and needs no hint), and what this wallet paid to its
+  staking key counts in the balance whether or not a membership is live. Every
+  staking transaction pays tSEQ's rate on the node (`A.policyFeeRate`, read again
+  before each review) and a leave may fall to the node's minimum
+  (`A.policyFloorRate`). A scan is
   begun before a join's payment is built, the question to ask (`idleQuestion`,
   on a complete reading), the answer kept once carried out (`answerIdle`), and
   the steps due for a stake set to be taken back (`withdrawDue`), which the popup

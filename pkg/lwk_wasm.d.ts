@@ -62,6 +62,87 @@ export function tapscriptSighash(tx_hex: string, input_index: number, prevouts_h
  */
 export function tapscriptDescribe(tx_hex: string, input_index: number, prevouts_hex: string[], leaf_script_hex: string, control_block_hex: string, sighash_type: number, genesis_hex: string): string[];
 /**
+ * Unblind the outputs of a CoinJoin round transaction that belong to this wallet.
+ *
+ * This is the participant's ONLY way to answer the question that decides whether to sign: does this
+ * transaction actually pay me what the round owed me? The coordinator built and blinded it, so its
+ * word for the amounts is worth nothing; the wallet's own SLIP-77 blinding key is what settles it.
+ *
+ * An output is "mine" exactly when it unblinds under the blinding key this descriptor derives for
+ * that scriptPubKey — which is true precisely for the addresses this wallet handed out. Outputs
+ * belonging to other participants stay opaque here, as they must.
+ */
+export function coinjoinUnblindOutputs(tx_hex: string, descriptor: WolletDescriptor): any;
+/**
+ * Sign the participant's own inputs of a CoinJoin round transaction.
+ *
+ * `request`:
+ * ```js
+ * { txHex, mnemonic, inputs: [{ txid, vout, value: "1000000000", spkHex, chain, index }] }
+ * ```
+ * Returns the transaction hex with witnesses attached for those inputs only. Inputs are matched by
+ * outpoint, so the coordinator's shuffling of the round cannot make the wallet sign a coin it did
+ * not mean to.
+ */
+export function coinjoinSignInputs(request: any, network: Network): string;
+/**
+ * Build the canonical Sequentia delegation-record script for a 33-byte hex
+ * controller and signer; returns the scriptPubKey as hex. Cross-checked
+ * byte-for-byte against the node's `getdelegationscript`, and pinned by a
+ * shared test vector on both sides.
+ */
+export function sequentiaDelegationScript(controller: string, signer: string): string;
+/**
+ * Read a delegation record back out of a scriptPubKey hex, returning
+ * `{ controller, signer }`, or `null` if the script is not one.
+ *
+ * This is how a wallet finds a delegation it has no local note of, which is the
+ * case that matters: restore a seed on a new device and the record is still
+ * out there lending your weight to a pool. Scanning the wallet's own history
+ * for a script this recognises needs no index, no extra service and no pool
+ * list, because the transaction that funded the record spent this wallet's
+ * coins and is therefore in its history.
+ */
+export function parseDelegationScript(script_hex: string): any;
+/**
+ * Every delegation record in `tx_hex` naming `controller` as its controller,
+ * as `[{ vout, signer, value }]`.
+ *
+ * This is how a wallet finds a delegation it has no local note of, which is
+ * the case that matters: restore a seed on another device and the record is
+ * still out there lending your weight to a pool. The wallet does not hold the
+ * record as one of its own coins (a bare script matches no descriptor), but
+ * the transaction that FUNDED it spent this wallet's coins and is therefore in
+ * its history, so scanning that history finds it with no index, no pool list
+ * and no stored state. Whether it is still unspent is a separate question only
+ * the explorer can answer, because a transaction spending a bare script need
+ * not touch this wallet at all.
+ */
+export function findDelegationRecords(tx_hex: string, controller: string): any;
+/**
+ * Build and sign the spend of a delegation record. Returns
+ * `{ rawHex, txid, outValue, repointed, signing, expiryHeight }`, the last
+ * only for a move.
+ */
+export function buildDelegationSpendTx(recipe: any, network: Network): any;
+/**
+ * Build and sign the transaction that creates a delegation record, funded by
+ * a coin of the wallet's staking key and nothing else, the record at output 0
+ * and the staking key's statement over it at output 1. Returns
+ * `{ rawHex, txid, recordValue, changeValue, expiryHeight }`.
+ *
+ * Broadcast it right after the transaction holding the coin; it may spend
+ * that coin unconfirmed, and the two are mined together.
+ */
+export function buildDelegationCreateTx(recipe: any, network: Network): any;
+/**
+ * The signature a stake record spend built against `tipHeight` needs in the
+ * next block: `"legacy"` or `"segwitV0"`. `recordsV2Height` overrides the
+ * network's fork height (163,000 on the testnet, 1 elsewhere) for a custom
+ * chain started with `-posrecordsv2height`.
+ */
+export function stakeRecordSigning(network: Network, tip_height: number, records_v2_height?: number | null): string;
+/**
  * `{ secretHex, hashHex }` — a fresh preimage + its hashlock. Persist (sealed)
  * before any money moves; the secret is non-HD and gates the BTC claim.
  */
@@ -220,63 +301,6 @@ export function decideRewardConversion(batch_json: string, quote_json: string, s
  */
 export function sequentiaStakeScript(staker_pubkey: string, csv: number): string;
 /**
- * The swap HTLC for these terms: `{scriptPubkey, leaves: [{name, script,
- * control}]}`. A wallet compares `scriptPubkey` with the output it claims.
- */
-export function swapHtlcTree(terms: any): any;
-/**
- * The fee pot for these terms, in the same shape as [`swap_htlc_tree`].
- */
-export function swapFeePotTree(terms: any): any;
-/**
- * `SHA256(secret)`, hex.
- */
-export function swapSecretHash(secret_hex: string): string;
-/**
- * The claim cut-off before `T_seq`, in seconds. A wallet never broadcasts a
- * claim at or after `T_seq` minus this.
- */
-export function swapClaimCutoffSeconds(): number;
-/**
- * The buyer's claim, unsigned, as transaction hex: the HTLC and its pot in,
- * the HTLC's whole amount to the buyer's enclave, the pot less the fee to
- * the buyer's own address, and the fee out.
- */
-export function swapBuildClaim(recipe: any): string;
-/**
- * Completes a claim from [`swap_build_claim`] with the policy signature, the
- * buyer's two signatures and the secret. Before it places the secret it
- * refuses a claim at or after the cut-off, a secret of another hash, spent
- * coins that are not the HTLC and pot the terms build, a claim that does not
- * pay the HTLC's whole amount to the buyer's enclave, and any signature that
- * does not verify over the claim.
- */
-export function swapFinishClaim(recipe: any): string;
-/**
- * The secret a claim of `hash` revealed, hex, or `undefined` if the
- * transaction carries none.
- */
-export function swapExtractSecret(tx_hex: string, hash_hex: string): string | undefined;
-/**
- * A gated order (a resting offer to sell a restricted asset) for these
- * terms: `{scriptPubkey, leaves: [{name, script, control}]}`, the same shape
- * as [`swap_htlc_tree`]. A taker fills it as an ordinary SeqDEX order with
- * the `fill` leaf and its control block (`buildCovenantFillTx`), paying the
- * asset to its own enclave, and hands the transaction to the policy server
- * with `order_inputs` and `"broadcast": true`; the server completes the order
- * input's witness and broadcasts.
- */
-export function gatedOrderTree(terms: any): any;
-/**
- * Convert the given string to a QR code image uri
- *
- * The image format is monocromatic bitmap, returned as an encoded in base64 uri.
- *
- * Without `pixel_per_module` the default is no border, and 1 pixel per module, to be used
- * for example in html: `style="image-rendering: pixelated; border: 20px solid white;"`
- */
-export function stringToQr(str: string, pixel_per_module?: number | null): string;
-/**
  * `adaptorSign(privkey_hex, msg_hex, tPointHex) -> â` (spec §8).
  *
  * - `privkey_hex`: the signer secret `d`, 64-hex (BIP340-normalized internally).
@@ -396,86 +420,62 @@ export function buildUnbondTx(recipe: any, network: Network): any;
  */
 export function buildUnbondClaimTx(recipe: any, network: Network): any;
 /**
- * Unblind the outputs of a CoinJoin round transaction that belong to this wallet.
+ * The swap HTLC for these terms: `{scriptPubkey, leaves: [{name, script,
+ * control}]}`. A wallet compares `scriptPubkey` with the output it claims.
+ */
+export function swapHtlcTree(terms: any): any;
+/**
+ * The fee pot for these terms, in the same shape as [`swap_htlc_tree`].
+ */
+export function swapFeePotTree(terms: any): any;
+/**
+ * `SHA256(secret)`, hex.
+ */
+export function swapSecretHash(secret_hex: string): string;
+/**
+ * The claim cut-off before `T_seq`, in seconds. A wallet never broadcasts a
+ * claim at or after `T_seq` minus this.
+ */
+export function swapClaimCutoffSeconds(): number;
+/**
+ * The buyer's claim, unsigned, as transaction hex: the HTLC and its pot in,
+ * the HTLC's whole amount to the buyer's enclave, the pot less the fee to
+ * the buyer's own address, and the fee out.
+ */
+export function swapBuildClaim(recipe: any): string;
+/**
+ * Completes a claim from [`swap_build_claim`] with the policy signature, the
+ * buyer's two signatures and the secret. Before it places the secret it
+ * refuses a claim at or after the cut-off, a secret of another hash, spent
+ * coins that are not the HTLC and pot the terms build, a claim that does not
+ * pay the HTLC's whole amount to the buyer's enclave, and any signature that
+ * does not verify over the claim.
+ */
+export function swapFinishClaim(recipe: any): string;
+/**
+ * The secret a claim of `hash` revealed, hex, or `undefined` if the
+ * transaction carries none.
+ */
+export function swapExtractSecret(tx_hex: string, hash_hex: string): string | undefined;
+/**
+ * A gated order (a resting offer to sell a restricted asset) for these
+ * terms: `{scriptPubkey, leaves: [{name, script, control}]}`, the same shape
+ * as [`swap_htlc_tree`]. A taker fills it as an ordinary SeqDEX order with
+ * the `fill` leaf and its control block (`buildCovenantFillTx`), paying the
+ * asset to its own enclave, and hands the transaction to the policy server
+ * with `order_inputs` and `"broadcast": true`; the server completes the order
+ * input's witness and broadcasts.
+ */
+export function gatedOrderTree(terms: any): any;
+/**
+ * Convert the given string to a QR code image uri
  *
- * This is the participant's ONLY way to answer the question that decides whether to sign: does this
- * transaction actually pay me what the round owed me? The coordinator built and blinded it, so its
- * word for the amounts is worth nothing; the wallet's own SLIP-77 blinding key is what settles it.
+ * The image format is monocromatic bitmap, returned as an encoded in base64 uri.
  *
- * An output is "mine" exactly when it unblinds under the blinding key this descriptor derives for
- * that scriptPubKey — which is true precisely for the addresses this wallet handed out. Outputs
- * belonging to other participants stay opaque here, as they must.
+ * Without `pixel_per_module` the default is no border, and 1 pixel per module, to be used
+ * for example in html: `style="image-rendering: pixelated; border: 20px solid white;"`
  */
-export function coinjoinUnblindOutputs(tx_hex: string, descriptor: WolletDescriptor): any;
-/**
- * Sign the participant's own inputs of a CoinJoin round transaction.
- *
- * `request`:
- * ```js
- * { txHex, mnemonic, inputs: [{ txid, vout, value: "1000000000", spkHex, chain, index }] }
- * ```
- * Returns the transaction hex with witnesses attached for those inputs only. Inputs are matched by
- * outpoint, so the coordinator's shuffling of the round cannot make the wallet sign a coin it did
- * not mean to.
- */
-export function coinjoinSignInputs(request: any, network: Network): string;
-/**
- * Build the canonical Sequentia delegation-record script for a 33-byte hex
- * controller and signer; returns the scriptPubKey as hex. Cross-checked
- * byte-for-byte against the node's `getdelegationscript`, and pinned by a
- * shared test vector on both sides.
- */
-export function sequentiaDelegationScript(controller: string, signer: string): string;
-/**
- * Read a delegation record back out of a scriptPubKey hex, returning
- * `{ controller, signer }`, or `null` if the script is not one.
- *
- * This is how a wallet finds a delegation it has no local note of, which is the
- * case that matters: restore a seed on a new device and the record is still
- * out there lending your weight to a pool. Scanning the wallet's own history
- * for a script this recognises needs no index, no extra service and no pool
- * list, because the transaction that funded the record spent this wallet's
- * coins and is therefore in its history.
- */
-export function parseDelegationScript(script_hex: string): any;
-/**
- * Every delegation record in `tx_hex` naming `controller` as its controller,
- * as `[{ vout, signer, value }]`.
- *
- * This is how a wallet finds a delegation it has no local note of, which is
- * the case that matters: restore a seed on another device and the record is
- * still out there lending your weight to a pool. The wallet does not hold the
- * record as one of its own coins (a bare script matches no descriptor), but
- * the transaction that FUNDED it spent this wallet's coins and is therefore in
- * its history, so scanning that history finds it with no index, no pool list
- * and no stored state. Whether it is still unspent is a separate question only
- * the explorer can answer, because a transaction spending a bare script need
- * not touch this wallet at all.
- */
-export function findDelegationRecords(tx_hex: string, controller: string): any;
-/**
- * Build and sign the spend of a delegation record. Returns
- * `{ rawHex, txid, outValue, repointed, signing, expiryHeight }`, the last
- * only for a move.
- */
-export function buildDelegationSpendTx(recipe: any, network: Network): any;
-/**
- * Build and sign the transaction that creates a delegation record, funded by
- * a coin of the wallet's staking key and nothing else, the record at output 0
- * and the staking key's statement over it at output 1. Returns
- * `{ rawHex, txid, recordValue, changeValue, expiryHeight }`.
- *
- * Broadcast it right after the transaction holding the coin; it may spend
- * that coin unconfirmed, and the two are mined together.
- */
-export function buildDelegationCreateTx(recipe: any, network: Network): any;
-/**
- * The signature a stake record spend built against `tipHeight` needs in the
- * next block: `"legacy"` or `"segwitV0"`. `recordsV2Height` overrides the
- * network's fork height (163,000 on the testnet, 1 elsewhere) for a custom
- * chain started with `-posrecordsv2height`.
- */
-export function stakeRecordSigning(network: Network, tip_height: number, records_v2_height?: number | null): string;
+export function stringToQr(str: string, pixel_per_module?: number | null): string;
 /**
  * Wallet chain
  */
@@ -3352,44 +3352,6 @@ export class Wollet {
    */
   txDetails(txid: Txid, opt: TxOpt): TxDetails | undefined;
   /**
-   * Build a SeqDEX same-chain SwapRequest (the taker / proposer half).
-   *
-   * - `asset_p` / `amount_p`: the asset and amount the taker sends (fee-exclusive).
-   * - `asset_r` / `amount_r`: the asset and amount the taker receives.
-   * - `receive_address`: the taker's own address that receives `asset_r` and any
-   *   `asset_p` change. Its unconfidential form (`address.toUnconfidential()`)
-   *   receives explicitly and spends explicit coins only; its confidential form
-   *   receives blinded.
-   * - `fee_asset` / `fee_amount` / `fee_rate`: the open-fee-market network fee.
-   *   `fee_amount == 0` ⇒ maker-funds the fee in `asset_r` (default). Otherwise
-   *   the taker funds the fee in `fee_asset` (any held, fee-eligible asset
-   *   except `asset_r`), adding a fee input + explicit fee output; `fee_rate`
-   *   is `fee_asset`'s published rate (atoms per 1e8 native), used only for the
-   *   dust threshold.
-   *
-   * Returns a [`SwapRequest`] carrying the unsigned/unblinded PSETv2 + the
-   * revealed `unblinded_inputs`. POST it to the daemon's `ProposeTrade`
-   * (`/v1/trade/propose`). To complete: the daemon returns a SwapAccept; check
-   * it with [`Wollet::seqdex_verify_accept`] before anything else. Its
-   * PSET contains the taker's input but, being a bare PSET, no bip32
-   * derivation — so before `Signer.sign` works on it, re-attach the taker
-   * input's keypath locally with `Wollet.psetDetails`/`add_details` (the lwk
-   * signer signs via the PSET bip32 derivation). After signing, the extra
-   * bip32/global-xpub fields must be removed again (the daemon's go-elements
-   * parser rejects them) before POSTing to `CompleteTrade`
-   * (`/v1/trade/complete`); the partial signature itself is preserved.
-   */
-  seqdexSwapRequest(asset_p: AssetId, amount_p: bigint, asset_r: AssetId, amount_r: bigint, receive_address: Address, fee_asset: AssetId, fee_amount: bigint, fee_rate: bigint): SwapRequest;
-  /**
-   * Check the maker's co-signed `SwapAccept` PSET against this wallet's own
-   * `request` before signing it. Throws, naming the reason, unless every input
-   * the request spent is there unchanged and signed over the whole transaction,
-   * no other coin of this wallet is spent, and every output the request put in
-   * pays the same script the same asset and amount, explicit where the request
-   * asked explicit and blinded to this wallet's key where it asked blinded.
-   */
-  seqdexVerifyAccept(request: SwapRequest, accept: Pset): void;
-  /**
    * Create a `Wollet`
    */
   constructor(network: Network, descriptor: WolletDescriptor);
@@ -3537,6 +3499,44 @@ export class Wollet {
    * Whether the wallet is AMP0
    */
   isAmp0(): boolean;
+  /**
+   * Build a SeqDEX same-chain SwapRequest (the taker / proposer half).
+   *
+   * - `asset_p` / `amount_p`: the asset and amount the taker sends (fee-exclusive).
+   * - `asset_r` / `amount_r`: the asset and amount the taker receives.
+   * - `receive_address`: the taker's own address that receives `asset_r` and any
+   *   `asset_p` change. Its unconfidential form (`address.toUnconfidential()`)
+   *   receives explicitly and spends explicit coins only; its confidential form
+   *   receives blinded.
+   * - `fee_asset` / `fee_amount` / `fee_rate`: the open-fee-market network fee.
+   *   `fee_amount == 0` ⇒ maker-funds the fee in `asset_r` (default). Otherwise
+   *   the taker funds the fee in `fee_asset` (any held, fee-eligible asset
+   *   except `asset_r`), adding a fee input + explicit fee output; `fee_rate`
+   *   is `fee_asset`'s published rate (atoms per 1e8 native), used only for the
+   *   dust threshold.
+   *
+   * Returns a [`SwapRequest`] carrying the unsigned/unblinded PSETv2 + the
+   * revealed `unblinded_inputs`. POST it to the daemon's `ProposeTrade`
+   * (`/v1/trade/propose`). To complete: the daemon returns a SwapAccept; check
+   * it with [`Wollet::seqdex_verify_accept`] before anything else. Its
+   * PSET contains the taker's input but, being a bare PSET, no bip32
+   * derivation — so before `Signer.sign` works on it, re-attach the taker
+   * input's keypath locally with `Wollet.psetDetails`/`add_details` (the lwk
+   * signer signs via the PSET bip32 derivation). After signing, the extra
+   * bip32/global-xpub fields must be removed again (the daemon's go-elements
+   * parser rejects them) before POSTing to `CompleteTrade`
+   * (`/v1/trade/complete`); the partial signature itself is preserved.
+   */
+  seqdexSwapRequest(asset_p: AssetId, amount_p: bigint, asset_r: AssetId, amount_r: bigint, receive_address: Address, fee_asset: AssetId, fee_amount: bigint, fee_rate: bigint): SwapRequest;
+  /**
+   * Check the maker's co-signed `SwapAccept` PSET against this wallet's own
+   * `request` before signing it. Throws, naming the reason, unless every input
+   * the request spent is there unchanged and signed over the whole transaction,
+   * no other coin of this wallet is spent, and every output the request put in
+   * pays the same script the same asset and amount, explicit where the request
+   * asked explicit and blinded to this wallet's key where it asked blinded.
+   */
+  seqdexVerifyAccept(request: SwapRequest, accept: Pset): void;
 }
 /**
  * A builder for constructing [`Wollet`] instances.
@@ -3962,6 +3962,91 @@ export interface InitOutput {
   readonly xpub_identifier: (a: number) => [number, number];
   readonly xpub_fingerprint: (a: number) => [number, number];
   readonly xpub_isValidWithKeyOrigin: (a: number, b: number) => number;
+  readonly __wbg_balance_free: (a: number, b: number) => void;
+  readonly balance_toJSON: (a: number) => [number, number, number];
+  readonly balance_entries: (a: number) => [number, number, number];
+  readonly balance_toString: (a: number) => [number, number];
+  readonly __wbg_txoutsecrets_free: (a: number, b: number) => void;
+  readonly txoutsecrets_fromExplicit: (a: number, b: bigint) => number;
+  readonly txoutsecrets_asset: (a: number) => number;
+  readonly txoutsecrets_assetBlindingFactor: (a: number) => number;
+  readonly txoutsecrets_value: (a: number) => bigint;
+  readonly txoutsecrets_valueBlindingFactor: (a: number) => number;
+  readonly txoutsecrets_isExplicit: (a: number) => number;
+  readonly txoutsecrets_assetCommitment: (a: number) => [number, number];
+  readonly txoutsecrets_valueCommitment: (a: number) => [number, number];
+  readonly __wbg_fees_free: (a: number, b: number) => void;
+  readonly fees_entries: (a: number) => [number, number, number];
+  readonly fees_toJSON: (a: number) => [number, number, number];
+  readonly fees_toString: (a: number) => [number, number];
+  readonly __wbg_pricesfetcher_free: (a: number, b: number) => void;
+  readonly __wbg_pricesfetcherbuilder_free: (a: number, b: number) => void;
+  readonly pricesfetcher_new: () => [number, number, number];
+  readonly pricesfetcher_rates: (a: number, b: number) => any;
+  readonly __wbg_currencycode_free: (a: number, b: number) => void;
+  readonly currencycode_new: (a: number, b: number) => [number, number, number];
+  readonly currencycode_name: (a: number) => [number, number];
+  readonly currencycode_alpha3: (a: number) => [number, number];
+  readonly currencycode_exp: (a: number) => number;
+  readonly __wbg_exchangerates_free: (a: number, b: number) => void;
+  readonly exchangerates_median: (a: number) => number;
+  readonly exchangerates_results: (a: number) => [number, number, number];
+  readonly exchangerates_resultsCount: (a: number) => number;
+  readonly exchangerates_serialize: (a: number) => [number, number, number, number];
+  readonly coinjoinUnblindOutputs: (a: number, b: number, c: number) => [number, number, number];
+  readonly coinjoinSignInputs: (a: any, b: number) => [number, number, number, number];
+  readonly __wbg_posconfig_free: (a: number, b: number) => void;
+  readonly posconfig_new: (a: number, b: number) => number;
+  readonly posconfig_withOptions: (a: number, b: number, c: number, d: number) => number;
+  readonly posconfig_decode: (a: number, b: number) => [number, number, number];
+  readonly posconfig_encode: (a: number) => [number, number, number, number];
+  readonly posconfig_descriptor: (a: number) => number;
+  readonly posconfig_currency: (a: number) => number;
+  readonly posconfig_show_gear: (a: number) => number;
+  readonly posconfig_show_description: (a: number) => number;
+  readonly posconfig_toString: (a: number) => [number, number];
+  readonly sequentiaDelegationScript: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly parseDelegationScript: (a: number, b: number) => [number, number, number];
+  readonly findDelegationRecords: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly buildDelegationSpendTx: (a: any, b: number) => [number, number, number];
+  readonly buildDelegationCreateTx: (a: any, b: number) => [number, number, number];
+  readonly stakeRecordSigning: (a: number, b: number, c: number) => [number, number];
+  readonly __wbg_wollet_free: (a: number, b: number) => void;
+  readonly wollet_new: (a: number, b: number) => [number, number, number];
+  readonly wollet_address: (a: number, b: number) => [number, number, number];
+  readonly wollet_dwid: (a: number) => [number, number, number, number];
+  readonly wollet_addressFullPath: (a: number, b: number) => [number, number, number, number];
+  readonly wollet_applyUpdate: (a: number, b: number) => [number, number];
+  readonly wollet_applyTransaction: (a: number, b: number) => [number, number, number];
+  readonly wollet_balance: (a: number) => [number, number, number];
+  readonly wollet_assetsOwned: (a: number) => [number, number, number];
+  readonly wollet_transactions: (a: number) => [number, number, number, number];
+  readonly wollet_transactionsPaginated: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly wollet_utxos: (a: number) => [number, number, number, number];
+  readonly wollet_txos: (a: number) => [number, number, number, number];
+  readonly wollet_bumpFeeOf: (a: number, b: number) => [number, number, number];
+  readonly wollet_replaceTxOf: (a: number, b: number) => [number, number, number];
+  readonly wollet_cpfpOf: (a: number, b: number) => [number, number, number];
+  readonly wollet_cpfpSuggestedFeerate: (a: number, b: number, c: number) => [number, number, number];
+  readonly wollet_finalize: (a: number, b: number) => [number, number, number];
+  readonly wollet_psetDetails: (a: number, b: number) => [number, number, number];
+  readonly wollet_descriptor: (a: number) => [number, number, number];
+  readonly wollet_status: (a: number) => bigint;
+  readonly wollet_tip: (a: number) => number;
+  readonly wollet_neverScanned: (a: number) => number;
+  readonly wollet_isAmp0: (a: number) => number;
+  readonly __wbg_tip_free: (a: number, b: number) => void;
+  readonly tip_height: (a: number) => number;
+  readonly tip_hash: (a: number) => [number, number];
+  readonly tip_timestamp: (a: number) => number;
+  readonly __wbg_wolletbuilder_free: (a: number, b: number) => void;
+  readonly wolletbuilder_new: (a: number, b: number) => number;
+  readonly wolletbuilder_withMergeThreshold: (a: number, b: number) => number;
+  readonly wolletbuilder_utxoOnly: (a: number, b: number) => number;
+  readonly wolletbuilder_withExperimentalStore: (a: number, b: any) => number;
+  readonly wolletbuilder_withTxsStore: (a: number, b: any) => number;
+  readonly wolletbuilder_setEncryptionTxsStore: (a: number, b: number) => number;
+  readonly wolletbuilder_build: (a: number) => [number, number, number];
   readonly __wbg_outpoint_free: (a: number, b: number) => void;
   readonly outpoint_new: (a: number, b: number) => [number, number, number];
   readonly outpoint_fromParts: (a: number, b: number) => number;
@@ -4072,30 +4157,6 @@ export interface InitOutput {
   readonly update_onlyTip: (a: number) => number;
   readonly update_prune: (a: number, b: number) => void;
   readonly txbuilder_new: (a: number) => number;
-  readonly __wbg_amp2_free: (a: number, b: number) => void;
-  readonly __wbg_amp2descriptor_free: (a: number, b: number) => void;
-  readonly amp2descriptor_descriptor: (a: number) => number;
-  readonly amp2descriptor_toString: (a: number) => [number, number];
-  readonly amp2descriptor_newWithCustomDescriptor: (a: number) => number;
-  readonly amp2_new: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly amp2_newTestnet: () => number;
-  readonly amp2_descriptorFromStr: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
-  readonly amp2_register: (a: number, b: number) => any;
-  readonly amp2_cosign: (a: number, b: number) => any;
-  readonly __wbg_contract_free: (a: number, b: number) => void;
-  readonly contract_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
-  readonly contract_toString: (a: number) => [number, number];
-  readonly contract_domain: (a: number) => [number, number];
-  readonly contract_clone: (a: number) => number;
-  readonly swapHtlcTree: (a: any) => [number, number, number];
-  readonly swapFeePotTree: (a: any) => [number, number, number];
-  readonly swapSecretHash: (a: number, b: number) => [number, number, number, number];
-  readonly swapClaimCutoffSeconds: () => number;
-  readonly swapBuildClaim: (a: any) => [number, number, number, number];
-  readonly swapFinishClaim: (a: any) => [number, number, number, number];
-  readonly swapExtractSecret: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-  readonly gatedOrderTree: (a: any) => [number, number, number];
-  readonly stringToQr: (a: number, b: number, c: number) => [number, number, number, number];
   readonly adaptorSign: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
   readonly adaptorComplete: (a: number, b: number, c: number, d: number) => [number, number, number, number];
   readonly adaptorExtract: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -4139,60 +4200,30 @@ export interface InitOutput {
   readonly unbondFeeCap: (a: number, b: number) => [number, number, number, number];
   readonly buildUnbondTx: (a: any, b: number) => [number, number, number];
   readonly buildUnbondClaimTx: (a: any, b: number) => [number, number, number];
-  readonly coinjoinUnblindOutputs: (a: number, b: number, c: number) => [number, number, number];
-  readonly coinjoinSignInputs: (a: any, b: number) => [number, number, number, number];
-  readonly __wbg_posconfig_free: (a: number, b: number) => void;
-  readonly posconfig_new: (a: number, b: number) => number;
-  readonly posconfig_withOptions: (a: number, b: number, c: number, d: number) => number;
-  readonly posconfig_decode: (a: number, b: number) => [number, number, number];
-  readonly posconfig_encode: (a: number) => [number, number, number, number];
-  readonly posconfig_descriptor: (a: number) => number;
-  readonly posconfig_currency: (a: number) => number;
-  readonly posconfig_show_gear: (a: number) => number;
-  readonly posconfig_show_description: (a: number) => number;
-  readonly posconfig_toString: (a: number) => [number, number];
-  readonly sequentiaDelegationScript: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-  readonly parseDelegationScript: (a: number, b: number) => [number, number, number];
-  readonly findDelegationRecords: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly buildDelegationSpendTx: (a: any, b: number) => [number, number, number];
-  readonly buildDelegationCreateTx: (a: any, b: number) => [number, number, number];
-  readonly stakeRecordSigning: (a: number, b: number, c: number) => [number, number];
-  readonly __wbg_wollet_free: (a: number, b: number) => void;
-  readonly wollet_new: (a: number, b: number) => [number, number, number];
-  readonly wollet_address: (a: number, b: number) => [number, number, number];
-  readonly wollet_dwid: (a: number) => [number, number, number, number];
-  readonly wollet_addressFullPath: (a: number, b: number) => [number, number, number, number];
-  readonly wollet_applyUpdate: (a: number, b: number) => [number, number];
-  readonly wollet_applyTransaction: (a: number, b: number) => [number, number, number];
-  readonly wollet_balance: (a: number) => [number, number, number];
-  readonly wollet_assetsOwned: (a: number) => [number, number, number];
-  readonly wollet_transactions: (a: number) => [number, number, number, number];
-  readonly wollet_transactionsPaginated: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly wollet_utxos: (a: number) => [number, number, number, number];
-  readonly wollet_txos: (a: number) => [number, number, number, number];
-  readonly wollet_bumpFeeOf: (a: number, b: number) => [number, number, number];
-  readonly wollet_replaceTxOf: (a: number, b: number) => [number, number, number];
-  readonly wollet_cpfpOf: (a: number, b: number) => [number, number, number];
-  readonly wollet_cpfpSuggestedFeerate: (a: number, b: number, c: number) => [number, number, number];
-  readonly wollet_finalize: (a: number, b: number) => [number, number, number];
-  readonly wollet_psetDetails: (a: number, b: number) => [number, number, number];
-  readonly wollet_descriptor: (a: number) => [number, number, number];
-  readonly wollet_status: (a: number) => bigint;
-  readonly wollet_tip: (a: number) => number;
-  readonly wollet_neverScanned: (a: number) => number;
-  readonly wollet_isAmp0: (a: number) => number;
-  readonly __wbg_tip_free: (a: number, b: number) => void;
-  readonly tip_height: (a: number) => number;
-  readonly tip_hash: (a: number) => [number, number];
-  readonly tip_timestamp: (a: number) => number;
-  readonly __wbg_wolletbuilder_free: (a: number, b: number) => void;
-  readonly wolletbuilder_new: (a: number, b: number) => number;
-  readonly wolletbuilder_withMergeThreshold: (a: number, b: number) => number;
-  readonly wolletbuilder_utxoOnly: (a: number, b: number) => number;
-  readonly wolletbuilder_withExperimentalStore: (a: number, b: any) => number;
-  readonly wolletbuilder_withTxsStore: (a: number, b: any) => number;
-  readonly wolletbuilder_setEncryptionTxsStore: (a: number, b: number) => number;
-  readonly wolletbuilder_build: (a: number) => [number, number, number];
+  readonly __wbg_amp2_free: (a: number, b: number) => void;
+  readonly __wbg_amp2descriptor_free: (a: number, b: number) => void;
+  readonly amp2descriptor_descriptor: (a: number) => number;
+  readonly amp2descriptor_toString: (a: number) => [number, number];
+  readonly amp2descriptor_newWithCustomDescriptor: (a: number) => number;
+  readonly amp2_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly amp2_newTestnet: () => number;
+  readonly amp2_descriptorFromStr: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+  readonly amp2_register: (a: number, b: number) => any;
+  readonly amp2_cosign: (a: number, b: number) => any;
+  readonly __wbg_contract_free: (a: number, b: number) => void;
+  readonly contract_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+  readonly contract_toString: (a: number) => [number, number];
+  readonly contract_domain: (a: number) => [number, number];
+  readonly contract_clone: (a: number) => number;
+  readonly swapHtlcTree: (a: any) => [number, number, number];
+  readonly swapFeePotTree: (a: any) => [number, number, number];
+  readonly swapSecretHash: (a: number, b: number) => [number, number, number, number];
+  readonly swapClaimCutoffSeconds: () => number;
+  readonly swapBuildClaim: (a: any) => [number, number, number, number];
+  readonly swapFinishClaim: (a: any) => [number, number, number, number];
+  readonly swapExtractSecret: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly gatedOrderTree: (a: any) => [number, number, number];
+  readonly stringToQr: (a: number, b: number, c: number) => [number, number, number, number];
   readonly __wbg_externalutxo_free: (a: number, b: number) => void;
   readonly externalutxo_new: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
   readonly __wbg_contracttemplate_free: (a: number, b: number) => void;
@@ -4252,37 +4283,6 @@ export interface InitOutput {
   readonly psetoutput_amount: (a: number) => [number, bigint];
   readonly psetoutput_asset: (a: number) => number;
   readonly psetoutput_blinderIndex: (a: number) => number;
-  readonly __wbg_balance_free: (a: number, b: number) => void;
-  readonly balance_toJSON: (a: number) => [number, number, number];
-  readonly balance_entries: (a: number) => [number, number, number];
-  readonly balance_toString: (a: number) => [number, number];
-  readonly __wbg_txoutsecrets_free: (a: number, b: number) => void;
-  readonly txoutsecrets_fromExplicit: (a: number, b: bigint) => number;
-  readonly txoutsecrets_asset: (a: number) => number;
-  readonly txoutsecrets_assetBlindingFactor: (a: number) => number;
-  readonly txoutsecrets_value: (a: number) => bigint;
-  readonly txoutsecrets_valueBlindingFactor: (a: number) => number;
-  readonly txoutsecrets_isExplicit: (a: number) => number;
-  readonly txoutsecrets_assetCommitment: (a: number) => [number, number];
-  readonly txoutsecrets_valueCommitment: (a: number) => [number, number];
-  readonly __wbg_fees_free: (a: number, b: number) => void;
-  readonly fees_entries: (a: number) => [number, number, number];
-  readonly fees_toJSON: (a: number) => [number, number, number];
-  readonly fees_toString: (a: number) => [number, number];
-  readonly __wbg_pricesfetcher_free: (a: number, b: number) => void;
-  readonly __wbg_pricesfetcherbuilder_free: (a: number, b: number) => void;
-  readonly pricesfetcher_new: () => [number, number, number];
-  readonly pricesfetcher_rates: (a: number, b: number) => any;
-  readonly __wbg_currencycode_free: (a: number, b: number) => void;
-  readonly currencycode_new: (a: number, b: number) => [number, number, number];
-  readonly currencycode_name: (a: number) => [number, number];
-  readonly currencycode_alpha3: (a: number) => [number, number];
-  readonly currencycode_exp: (a: number) => number;
-  readonly __wbg_exchangerates_free: (a: number, b: number) => void;
-  readonly exchangerates_median: (a: number) => number;
-  readonly exchangerates_results: (a: number) => [number, number, number];
-  readonly exchangerates_resultsCount: (a: number) => number;
-  readonly exchangerates_serialize: (a: number) => [number, number, number, number];
   readonly rust_0_7_free: (a: number) => void;
   readonly rust_0_7_malloc: (a: number) => number;
   readonly rust_0_7_calloc: (a: number, b: number) => number;
@@ -4305,10 +4305,10 @@ export interface InitOutput {
   readonly __externref_table_dealloc: (a: number) => void;
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
   readonly __externref_drop_slice: (a: number, b: number) => void;
-  readonly closure2128_externref_shim: (a: number, b: number, c: any) => void;
   readonly closure2944_externref_shim: (a: number, b: number, c: any) => void;
-  readonly wasm_bindgen__convert__closures_____invoke__h3c25c7484968f562: (a: number, b: number) => void;
+  readonly closure2128_externref_shim: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen__convert__closures_____invoke__he4358746220713bc: (a: number, b: number) => void;
+  readonly wasm_bindgen__convert__closures_____invoke__h3c25c7484968f562: (a: number, b: number) => void;
   readonly closure3792_externref_shim: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_start: () => void;
 }

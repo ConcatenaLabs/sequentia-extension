@@ -115,7 +115,7 @@ const seqArgs = (extra) => [
   '-con_parent_chain_signblockscript=51', '-anchorpollinterval=1', '-anchorminconf=1',
   '-con_pos=1', '-posvrf=1', '-posslotinterval=1', '-signblockscript=51', '-initialfreecoins=2100000000000000',
   '-anyonecanspendaremine=0', '-con_blocksubsidy=0', '-con_connect_genesis_outputs=1', '-validatepegin=0',
-  '-con_default_blinded_addresses=0', `-posunbonding=${UNBONDING}`, '-posunbonddepth=3', '-pospayoutnotice=3',
+  '-con_default_blinded_addresses=0', '-con_any_asset_fees=1', `-posunbonding=${UNBONDING}`, '-posunbonddepth=3', '-pospayoutnotice=3',
   `-staker=${producerKey.pub}:${COIN}`,
   ...(KNOWS_AUTH ? [`-posstakeauthheight=${AUTH_HEIGHT}`] : []),
   ...(forkHeight ? [`-posrecordsv2height=${forkHeight}`, `-poshardeningheight=${forkHeight}`] : []),
@@ -276,14 +276,17 @@ const balanceSeq = async () => { await engine.syncFresh(); return BigInt((await 
 const ctxWith = (over) => ({ ...staking.stakeCtx(), ...over });
 /// A join, a move and a leave as the popup makes them: the review built by the
 /// service worker, then confirmed.
+const shownOf = (rv) => ({ kind: rv.kind, signer: rv.signer, txid: rv.txid });
 async function joinVia(signer) {
   const rv = await ui('stakeJoinReview', { signer });
-  return { review: rv, ...(await ui('stakeRecordConfirm', { id: rv.id })) };
+  return { review: rv, ...(await ui('stakeRecordConfirm', { id: rv.id, shown: shownOf(rv) })) };
 }
 async function spendVia(rotateTo) {
   const rv = await ui('stakeSpendReview', { rotateTo });
-  return { review: rv, ...(await ui('stakeRecordConfirm', { id: rv.id })) };
+  return { review: rv, ...(await ui('stakeRecordConfirm', { id: rv.id, shown: shownOf(rv) })) };
 }
+const setRate = async (r) => { await seq.call('setfeeexchangerates', [{ [policyAsset]: r }]); };
+const attempt = async (f) => { try { return { ok: await f() }; } catch (e) { return { err: String(e && e.message || e) }; } };
 
 // ---- overview before ---------------------------------------------------------
 {
@@ -358,7 +361,8 @@ if (MODE === 'block-one') {
   shim.failNextPost(coinFirst ? 1 : 2);   // the record's POST
   let err = null;
   try { await joinVia(P); } catch (e) { err = e; }
-  assert.ok(err && /refused by the regtest shim/.test(err.message), String(err && err.message));
+  // The popup is told the join is kept and finished by itself, never "Failed".
+  assert.ok(err && err.message === staking.JOIN_KEPT, String(err && err.message));
   const paid = stored().authTxid;
   if (coinFirst) assert.equal(paid, releasedCoin.txid, 'the join spends the coin the released join left');
   results.refusals.recordRefusedOnce = err.message;
@@ -619,6 +623,91 @@ if (MODE === 'block-one') {
     assert.equal(await delegationOf(), Q);
     results.txs.floorMove = { fee: mv.feeAtoms.toString(), vsize: mv.vsize, rate: floor };
     await leave('leave 5');
+  }
+}
+
+if (MODE === 'block-one') {
+  // ---- F: fees at tSEQ's rate on the node, 4 and 12 times lower and at 4,000,000 ----
+  results.rates = {};
+  for (const rate of [25_000_000, 8_333_334, 4_000_000]) {
+    await setRate(rate);
+    const r = { policyFeeRate: Math.ceil(2000 * 1e8 / rate) };
+    const j = await joinVia(P);
+    await mined(j.keyCoin ? [j.txid] : [j.authorizationTxid, j.txid], `join at tSEQ rate ${rate}`);
+    await ui('stakingOverview');
+    const mv = await spendVia(Q);
+    await mined([mv.txid], `move at tSEQ rate ${rate}`);
+    const lv = await spendVia(null);
+    await mined([lv.txid], `leave at tSEQ rate ${rate}`);
+    assert.equal(await delegationOf(), null);
+    for (const [k, id] of [['join', j.txid], ['move', mv.txid], ['leave', lv.txid]]) {
+      const t = await seq.call('getrawtransaction', [id, 1]);
+      const fee = t.vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((a, o) => a + Math.round(o.value * COIN), 0);
+      r[k] = { vsize: t.vsize, fee, valueRfa: Math.floor(fee * rate / 1e8) };
+      assert.ok(fee >= Math.ceil(t.vsize * r.policyFeeRate / 1000), `${k} at ${rate}: pays the rate in force`);
+    }
+    results.rates[rate] = r;
+    log(`tSEQ rate ${rate}: join, move and leave mined under default relay policy`, JSON.stringify(r));
+  }
+  await setRate(100_000_000);
+
+  // ---- C: a moved membership, no hint, its pool off the board: shown and left ----
+  {
+    const j = await joinVia(P);
+    await mined(j.keyCoin ? [j.txid] : [j.authorizationTxid, j.txid], 'C: join');
+    await ui('stakingOverview');
+    const mv = await spendVia(R);
+    await mined([mv.txid], 'C: move to a pool off the board');
+    await forgetHints();                                  // a restore, or a move made in another wallet
+    assert.equal(pools.pools.length, 0, 'R is not on the board');
+    const o = await ui('stakingOverview');
+    assert.ok(o.delegation && o.delegation.signer === R && o.delegation.confirmed, 'the overview finds the moved membership: ' + JSON.stringify(o.delegation));
+    const staked = await staking.stakedSum({ maxAgeMs: 0 });
+    assert.ok(BigInt(staked.delegation) > 0n, 'the balance counts it');
+    const lv = await spendVia(null);
+    assert.equal(lv.review.from, R);
+    await mined([lv.txid], 'C: leave the moved membership');
+    assert.equal(await delegationOf(), null);
+    results.moved = { found: R.slice(0, 8), staked: staked.delegation, left: lv.txid };
+  }
+
+  // ---- A: a confirm acts only on the review its card showed ----
+  {
+    const r1 = await ui('stakeJoinReview', { signer: P });
+    const r2 = await ui('stakeJoinReview', { signer: Q });
+    assert.ok(/^[0-9a-f-]{36}$/.test(r1.id) && r1.id !== r2.id, 'random, unique ids');
+    // Another card's details with this id: refused, nothing sent.
+    const crossed = await attempt(() => ui('stakeRecordConfirm', { id: r1.id, shown: shownOf(r2) }));
+    assert.equal(crossed.err, staking.REVIEW_MISMATCH);
+    assert.deepEqual(await seq.call('getrawmempool'), []);
+    // A restarted worker (a second instance of the module) holds no review under that id.
+    const second = await import(pathToFileURL(path.join(ROOT, 'src/staking.js')).href + '?worker=2');
+    const restarted = await attempt(() => second.confirmRecordReview(r2.id, shownOf(r2)));
+    assert.equal(restarted.err, staking.REVIEW_GONE);
+    // Without what was shown: refused too.
+    const bare = await attempt(() => ui('stakeRecordConfirm', { id: r2.id }));
+    assert.equal(bare.err, staking.REVIEW_MISMATCH);
+    assert.deepEqual(await seq.call('getrawmempool'), []);
+    results.reviewIds = { crossed: crossed.err, restarted: restarted.err, bare: bare.err };
+    await ui('stakeRecordDrop', { id: r2.id });
+  }
+
+  // ---- D: a confirm after the wallet locked sends nothing ----
+  {
+    const j = await joinVia(P);
+    await mined(j.keyCoin ? [j.txid] : [j.authorizationTxid, j.txid], 'D: join');
+    await ui('stakingOverview');
+    const rv = await ui('stakeSpendReview', { rotateTo: null });
+    results.lockCall = await attempt(() => ui('lock'));
+    const locked = await attempt(() => ui('stakeRecordConfirm', { id: rv.id, shown: shownOf(rv) }));
+    assert.ok(locked.err === staking.WALLET_LOCKED || locked.err === staking.REVIEW_GONE, String(locked.err));
+    assert.deepEqual(await seq.call('getrawmempool'), [], 'nothing sent after the lock');
+    await engine.openFromPhrase(MNEMONIC);
+    await engine.syncFresh();
+    const again = await attempt(() => ui('stakeRecordConfirm', { id: rv.id, shown: shownOf(rv) }));
+    assert.equal(again.err, staking.REVIEW_GONE, 'the lock dropped the review');
+    results.locked = { confirmLocked: locked.err, afterUnlock: again.err };
+    await leave('leave after D');
   }
 }
 

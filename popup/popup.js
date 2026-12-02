@@ -13,6 +13,7 @@ import { IDLE_WORDS } from '../vendor/idle-stake.js';
 import { STAKE_WORDS, poolName, poolPayout, formatDate } from '../vendor/stake-words.js';
 import { JOIN_IN_FLIGHT, JOIN_PENDING, ALREADY_IN_POOL } from '../vendor/stake-records.js';
 import { poolVerdict } from '../vendor/idle-stake.js';
+import { JOIN_KEPT, REVIEW_ENDED } from '../src/stake-texts.js';
 import { NAME_WORDS, nameProblem } from '../vendor/lnaddr.js';
 import { receiveView, nameShown } from '../src/receive-view.js';
 import { makeReceiveWatch } from '../vendor/receive-watch.js';
@@ -471,7 +472,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (msg.event === 'ln-progress' && lnProgressTarget && lnProgressTarget.isConnected) {
       lnProgressTarget.className = 'status'; lnProgressTarget.textContent = msg.text;
     }
-    if (msg.event === 'locked') view('vUnlock');
+    if (msg.event === 'locked') { for (const x of document.querySelectorAll('.modal')) x.remove(); view('vUnlock'); }
     // The leaf wallet's balance changed: the figures and the headline count it.
     if (msg.event === 'leaves-changed' && OV) rpc('overview', { withLn: false }).then((v) => { OV = v; renderOverview(); if (isDefault() && !$('tSend').classList.contains('hide')) updateDefaultAvail(); }).catch(() => {});
   }
@@ -1162,6 +1163,7 @@ function reviewCard(title, body, kv, host, ids = {}) {
   let m, c;
   if (host) { ({ m, c } = host); c.innerHTML = ''; c.appendChild(el('h2', null, title)); }
   else ({ m, c } = modal(title));
+  c.classList.add('stake-review');   // its sentences wrap between words (ui.css)
   if (body) c.appendChild(el('p', 'sub', body));
   for (const [k, v] of kv) { const d = el('div', 'kv'); d.appendChild(el('span', 'k', k)); d.appendChild(el('span', 'v', v)); c.appendChild(d); }
   const st = el('div', 'status'); st.id = ids.status || '';
@@ -1174,7 +1176,9 @@ function reviewCard(title, body, kv, host, ids = {}) {
 }
 
 // Take back (`unbond`) and Return to wallet (`claim`): one stake per review.
-async function stakeReview(kind, s, signed, host) {
+// `remember`: the idle-stake question's answer this step carries out, kept by the worker once
+// the step is sent (so a popup closed at that moment loses nothing).
+async function stakeReview(kind, s, signed, host, remember = null) {
   $('stakeListMsg').className = 'status'; $('stakeListMsg').textContent = '';
   let rv;
   try { rv = await rpc(kind === 'unbond' ? 'stakeUnbondReview' : 'stakeClaimReview', { txid: s.txid }); }
@@ -1194,7 +1198,8 @@ async function stakeReview(kind, s, signed, host) {
     ok.onclick = async () => {
       ok.disabled = no.disabled = true; st.className = 'status'; st.textContent = 'Signing & broadcasting…';
       try {
-        const res = await rpc('stakeStepConfirm', { id: rv.id });
+        const res = await rpc('stakeStepConfirm', { id: rv.id, remember,
+          shown: { kind, txid: rv.txid, amount: kind === 'unbond' ? rv.unbonding : rv.out } });
         if (signed) await signed();
         m.remove();
         toast((kind === 'unbond' ? SW.takeBackSent : SW.returnSent) + ' ' + String(res.txid).slice(0, 20) + '…');
@@ -1309,7 +1314,7 @@ function paintStakeStatus() {
   if (!STAKE || !STAKE.supported) return;
   const d = STAKE.delegation;
   const counting = !!(STAKES_R && (STAKES_R.stakes || []).some((x) => x.state === 'bonded' || x.state === 'unbondable'));
-  $('stakeStatus').textContent = !d
+  $('stakeStatus').textContent = STAKE.delegationUnread ? IDLE_WORDS.readFailed : !d
     ? (counting ? IDLE_WORDS.statusIdle : IDLE_WORDS.statusNone)
     : (d.confirmed ? `${SW.inPool} ${poolName(d.signer)}: ${SW.joinKeeps(tseq(d.atoms))}.` : SW.joining);
   const w = $('stakeWaiting');
@@ -1321,7 +1326,7 @@ function paintStakeStatus() {
 // What a join's sending met, in the web wallet's words.
 function joinRefusal(msg) {
   if (/bad-delegation-exists/.test(msg)) return { text: SW.otherDevice, final: true };
-  if (msg === JOIN_IN_FLIGHT || msg === JOIN_PENDING || msg === ALREADY_IN_POOL) return { text: msg, final: true };
+  if (msg === JOIN_IN_FLIGHT || msg === JOIN_PENDING || msg === ALREADY_IN_POOL || REVIEW_ENDED.includes(msg)) return { text: msg, final: true, kept: msg === JOIN_KEPT };
   return { text: 'Failed: ' + msg, final: false };
 }
 
@@ -1345,7 +1350,7 @@ async function reviewJoin(signer, host, say) {
     ok.onclick = async () => {
       ok.disabled = no.disabled = true; st.className = 'status'; st.textContent = 'Signing & broadcasting…';
       try {
-        const r = await rpc('stakeRecordConfirm', { id: rv.id });
+        const r = await rpc('stakeRecordConfirm', { id: rv.id, shown: { kind: 'join', signer: rv.signer, txid: rv.txid } });
         m.remove();
         toast(SW.joiningToast + ' ' + String(r.txid).slice(0, 16) + '…');
         $('stakeSigner').value = ''; STAKE_SEL = null;
@@ -1354,10 +1359,11 @@ async function reviewJoin(signer, host, say) {
         refreshOverview();
       } catch (e) {
         const why = joinRefusal(e.message);
-        st.className = 'status err'; st.textContent = why.text;
+        st.className = why.kept ? 'status' : 'status err'; st.textContent = why.text;
+        // The review was spent either way: Back or Cancel closes it, and the pool card offers
+        // Join again (a join kept is finished by itself, and shown as joining).
         no.disabled = false;
-        if (why.final) { no.onclick = () => { close(); resolve(false); renderStake(); }; }
-        else ok.disabled = false;
+        no.onclick = () => { close(); resolve(false); renderStake(); };
       }
     };
   });
@@ -1379,7 +1385,7 @@ async function reviewSpend(rotateTo) {
   ok.onclick = async () => {
     ok.disabled = no.disabled = true; st.className = 'status'; st.textContent = 'Signing & broadcasting…';
     try {
-      const r = await rpc('stakeRecordConfirm', { id: rv.id });
+      const r = await rpc('stakeRecordConfirm', { id: rv.id, shown: { kind: rv.kind, signer: rv.signer, txid: rv.txid } });
       m.remove();
       toast((rv.kind === 'move' ? SW.moving : SW.leaving) + ' ' + String(r.txid).slice(0, 16) + '…');
       $('stakeSigner').value = ''; STAKE_SEL = null;
@@ -1516,7 +1522,9 @@ function showIdleQuestion(q) {
         // Its review; only once it is signed is the answer kept for this stake, and
         // the reminder set that shows its return's review when due.
         try {
-          await stakeReview('unbond', { txid: t.txid }, async () => { await answerFor([t.txid], 'take-back', [t.txid]); }, host);
+          // The answer, and the reminder that offers the return when due, are kept by the
+          // worker as it sends the step: a popup closed at that moment loses neither.
+          await stakeReview('unbond', { txid: t.txid }, null, host, { txids: [t.txid], answer: 'take-back', withdraw: [t.txid] });
         } catch (e) { ask('Failed: ' + e.message); }
       } else {
         try {

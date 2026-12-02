@@ -44,7 +44,6 @@ import {
 } from './src/vault.js';
 import { stGet, stSet, parseAtoms } from './src/util.js';
 import { vestingFor, vestingAtoms, vestingAssets } from './vendor/default-arca.js';
-import { RECORD_ATOMS } from './vendor/stake-records.js';
 import { tagOf } from './src/mode.js';
 import { EXPLORER_TX, EXPLORER_T4_TX } from './src/config.js';
 
@@ -180,6 +179,8 @@ async function afterUnlock() {
 
 async function doLock() {
   await vaultLock();
+  // No review outlives the lock: a confirm after it sends nothing.
+  staking.dropAllReviews();
   engine.closeWallet();
   await leaves.stop();
   await dm.stopArk();
@@ -508,14 +509,17 @@ const uiMethods = {
     // the record it creates is found; one whose statement has expired is built
     // again from the coin it paid.
     const joined = await staking.resumeJoin();
-    const delegation = await staking.findDelegation(board).catch(() => null);
-    // What an earlier join set aside at the staking key, when no record is live.
+    // Read completely: a lookup that does not answer is said, never taken for "not in a pool".
+    let delegation = null, delegationUnread = false;
+    try { delegation = await staking.findDelegation(board, { strict: true }); } catch { delegationUnread = true; }
+    // What this wallet paid to its staking key and no membership spent.
     let waiting = 0n;
-    if (!delegation) { try { waiting = await staking.waitingAtoms(); } catch {} }
+    try { waiting = await staking.waitingAtoms(); } catch {}
     return {
       supported: true,
       board,
       boardError,
+      delegationUnread,
       delegation: delegation && { ...delegation, atoms: delegation.atoms.toString() },
       warnings: staking.warnings(delegation, board),
       stakerKey: engine.getSigner().stakerPublicKey(),
@@ -570,9 +574,9 @@ const uiMethods = {
   },
   'stakeUnbondReview': async ({ txid }) => { await engine.ensureOpen(); return await staking.prepareUnbond(txid); },
   'stakeClaimReview': async ({ txid }) => { await engine.ensureOpen(); return await staking.prepareClaim(txid); },
-  'stakeStepConfirm': async ({ id }) => {
-    await engine.ensureOpen();
-    const r = await staking.confirmStakeStep(id);
+  'stakeStepConfirm': async ({ id, shown, remember }) => {
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED);
+    const r = await staking.confirmStakeStep(id, shown, remember || null);
     engine.syncFresh().catch(() => {});
     return r;
   },
@@ -581,17 +585,17 @@ const uiMethods = {
   // popup, and sent only once it is confirmed there.
   'stakeJoinReview': async ({ signer }) => {
     await engine.ensureOpen();
-    // Default mode: tSEQ that vests later cannot pay the record; said with its date.
-    if ((await leaves.mode()) === 'user') await dm.refuseIfVesting(engine.getPolicyHex(), RECORD_ATOMS);
+    // Default mode: tSEQ that vests later cannot pay what a join takes; said with its date.
+    if ((await leaves.mode()) === 'user') await dm.refuseIfVesting(engine.getPolicyHex(), await staking.joinCostAtoms());
     // Two transactions: the wallet pays its staking key, then the record is
     // created from that coin (or from a coin an earlier join of this wallet left there).
     return await staking.prepareJoinReview(signer);
   },
   // `rotateTo` null: leave.
   'stakeSpendReview': async ({ rotateTo }) => { await engine.ensureOpen(); return await staking.prepareSpendReview(rotateTo || null); },
-  'stakeRecordConfirm': async ({ id }) => {
-    await engine.ensureOpen();
-    const r = await staking.confirmRecordReview(id);
+  'stakeRecordConfirm': async ({ id, shown }) => {
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED);
+    const r = await staking.confirmRecordReview(id, shown);
     engine.syncFresh().catch(() => {});
     return r;
   },
@@ -1046,7 +1050,8 @@ async function runRewardPass() {
 try {
   // A join in flight finished while the wallet is unlocked, with no window open.
   // Stakes are never moved by themselves: their steps are reviewed in the popup.
-  chrome.alarms.create('stakeUpkeep', { periodInMinutes: 5 });
+  // Created once: re-creating it at every worker start would restart its period each time.
+  chrome.alarms.get('stakeUpkeep').then((a) => { if (!a) chrome.alarms.create('stakeUpkeep', { periodInMinutes: 5 }); }).catch(() => {});
   chrome.alarms.onAlarm.addListener((a) => {
     if (a && a.name === 'stakeUpkeep') {
       engine.ensureOpen().then((up) => (up && staking.supported() ? staking.upkeep() : null)).catch(() => {});

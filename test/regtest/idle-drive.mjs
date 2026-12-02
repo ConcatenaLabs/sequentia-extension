@@ -120,7 +120,7 @@ const seqArgs = (extra) => [
   '-con_parent_chain_signblockscript=51', '-anchorpollinterval=1', '-anchorminconf=1',
   '-con_pos=1', '-posvrf=1', '-posslotinterval=1', '-signblockscript=51', '-initialfreecoins=2100000000000000',
   '-anyonecanspendaremine=0', '-con_blocksubsidy=0', '-con_connect_genesis_outputs=1', '-validatepegin=0',
-  '-con_default_blinded_addresses=0', `-posunbonding=${UNBONDING}`, `-posunbonddepth=${DEPTH}`, '-pospayoutnotice=3',
+  '-con_default_blinded_addresses=0', '-con_any_asset_fees=1', `-posunbonding=${UNBONDING}`, `-posunbonddepth=${DEPTH}`, '-pospayoutnotice=3',
   `-staker=${producer.pub}:${COIN}`,
   ...(KNOWS_AUTH ? ['-posstakeauthheight=1'] : []),
   ...extra,
@@ -260,7 +260,7 @@ const box = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSyn
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'content-type' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   const p = new URL(req.url, 'https://sequentiatestnet.com').pathname;
-  if (p.startsWith('/api/') || p.startsWith('/anchor/') || p === '/pools/pools.json') {
+  if (p.startsWith('/api/') || p.startsWith('/anchor/') || p === '/pools/pools.json' || p === '/feerates') {
     const chunks = []; for await (const c of req) chunks.push(c);
     try {
       const r = await fetch(shim.url + req.url, { method: req.method, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined });
@@ -454,7 +454,7 @@ async function main() {
     // The same phrase in another wallet (the harness's) joins a pool.
     await engine.openFromPhrase(w.phrase); await engine.syncFresh();
     const rv = await ui('stakeJoinReview', { signer: P });
-    const r = await ui('stakeRecordConfirm', { id: rv.id });
+    const r = await ui('stakeRecordConfirm', { id: rv.id, shown: { kind: rv.kind, signer: rv.signer, txid: rv.txid } });
     await mined([r.authorizationTxid, r.txid], 'E: a join from another wallet of the same phrase');
     check('E: delegated', (await delegationOf(w.key)) === P);
   }

@@ -100,7 +100,7 @@ const seqArgs = (extra) => [
   '-con_parent_chain_signblockscript=51', '-anchorpollinterval=1', '-anchorminconf=1',
   '-con_pos=1', '-posvrf=1', '-posslotinterval=1', '-signblockscript=51', '-initialfreecoins=2100000000000000',
   '-anyonecanspendaremine=0', '-con_blocksubsidy=0', '-con_connect_genesis_outputs=1', '-validatepegin=0',
-  '-con_default_blinded_addresses=0', `-posunbonding=${UNBONDING}`, `-posunbonddepth=${DEPTH}`, '-pospayoutnotice=3',
+  '-con_default_blinded_addresses=0', '-con_any_asset_fees=1', `-posunbonding=${UNBONDING}`, `-posunbonddepth=${DEPTH}`, '-pospayoutnotice=3',
   `-staker=${producerKey.pub}:${COIN}`,
   ...extra,
 ];
@@ -262,15 +262,21 @@ assert.deepEqual(await seq.call('getrawmempool'), [], 'nothing early reached the
   log(`produced to block ${n} in ${Math.round((Date.now() - t0) / 1000)} s; next block ${n + 1} is the height lock's ${target}`);
 }
 
+// tSEQ worth 12 times less on the node from here: the unbonds and the claims pay its rate in force.
+const LOW_RATE = 8_333_334;
+await seq.call('setfeeexchangerates', [{ [policyAsset]: LOW_RATE }]);
+log('tSEQ rate on the node:', LOW_RATE);
+
 // ---- both unbonded, each through its review ---------------------------------------------
 for (const [txid, what] of [[hBond, 'height'], [tBond, 'time']]) {
   const s = one(await listed(), txid);
   assert.equal(s.state, 'unbondable', `${what}: ${JSON.stringify(s)}`);
   const rv = await ui('stakeUnbondReview', { txid });
+  assert.equal(BigInt(rv.fee), BigInt(Math.ceil(SR.VBYTES.unbond * Math.ceil(2000 * 1e8 / LOW_RATE) / 1000)), 'the unbond pays tSEQ\'s rate in force');
   const cap = BigInt(lwk.unbondFeeCap(rv.stake));
   assert.ok(BigInt(rv.fee) <= cap && BigInt(rv.fee) > 0n, 'the fee is out of the stake, at most 1% of it');
   assert.equal(BigInt(rv.stake) - BigInt(rv.fee), BigInt(rv.unbonding));
-  const r = await ui('stakeStepConfirm', { id: rv.id });
+  const r = await ui('stakeStepConfirm', { id: rv.id, shown: { kind: 'unbond', txid, amount: rv.unbonding } });
   assert.equal(r.signing, 'segwitV0');
   const tx = await seq.call('getrawtransaction', [r.txid, 1]);
   const fee = tx.vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((a, o) => a + Math.round(o.value * COIN), 0);
@@ -310,7 +316,7 @@ for (const [txid, what] of [[hBond, 'height'], [tBond, 'time']]) {
   const s = one(await listed(), txid);
   assert.equal(s.state, 'claimable', `${what}: ${JSON.stringify(s)}`);
   const rv = await ui('stakeClaimReview', { txid });
-  const r = await ui('stakeStepConfirm', { id: rv.id });
+  const r = await ui('stakeStepConfirm', { id: rv.id, shown: { kind: 'claim', txid, amount: rv.out } });
   const blk = await mined([r.txid], `withdrawal of the ${what}-locked stake`);
   const tx = await seq.call('getrawtransaction', [r.txid, 1]);
   results.txs[`withdraw ${what}`] = { txid: r.txid, block: blk.height, out: rv.out, fee: rv.fee, vsize: tx.vsize };

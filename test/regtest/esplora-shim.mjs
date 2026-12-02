@@ -148,6 +148,8 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       log.push(`${req.method} ${p}`);
       let m;
       if (p === '/pools/pools.json' && pools) return json(pools);
+      // The box's fee exchange rates: the node's own (getfeeexchangerates), tSEQ keyed "bitcoin".
+      if (p === '/feerates') return json(await call('getfeeexchangerates'));
       // The box's anchor lookup: the Bitcoin height a Sequentia block is anchored to.
       if ((m = p.match(/^\/anchor\/([0-9a-f]{64})$/))) return json({ anchorheight: (await call('getblockheader', [m[1]])).anchorheight });
       if (req.method === 'POST' && p === '/tx') {

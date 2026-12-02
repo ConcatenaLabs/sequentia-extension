@@ -69,12 +69,13 @@ test('asking signs nothing; an answer is kept only once it is carried out', () =
   assert.doesNotMatch(ask, /stakeRecordConfirm|stakeStepConfirm|stakeJoinReview|stakeUnbondReview/);
   assert.match(question, /join\.onclick = async \(\) => \{[\s\S]*rpc\('stakeDelegationNow'\)[\s\S]*if \(await reviewJoin\(pick, host\)\) await answer\('join'\)/,
     'Join reads the delegation again, then its review in the question; the answer kept once it is sent');
-  assert.match(question, /stakeReview\('unbond', \{ txid: t\.txid \}, async \(\) => \{ await answerFor\(\[t\.txid\], 'take-back', \[t\.txid\]\); \}, host\)/,
-    'one named stake per take-back; its answer and reminder kept once it is signed');
+  assert.match(question, /stakeReview\('unbond', \{ txid: t\.txid \}, null, host, \{ txids: \[t\.txid\], answer: 'take-back', withdraw: \[t\.txid\] \}\)/,
+    'one named stake per take-back; its answer and reminder go with the confirm, kept by the worker once it is sent');
+  assert.match(fn(staking, 'export async function confirmStakeStep('), /if \(remember && Array\.isArray\(remember\.txids\) && remember\.answer\) \{\s*try \{ answerIdle\(remember\); \}/);
   assert.match(question, /await answerFor\(\[t\.txid\], 'take-back-later', \[t\.txid\]\);/, 'a reminder for that stake alone');
   // Only "Not now", "Take back when it unlocks" and "in a pool already" keep an answer before a signature.
   assert.deepEqual((question.match(/answer(?:For\([^,]+,)?\(?\s*'[a-z-]+'/g) || []).map((x) => x.replace(/^answerFor\([^,]+,\s*/, 'answerFor ').replace(/^answer\('/, "answer '")).sort(),
-    ["answer 'in-pool'", "answer 'join'", "answer 'later'", "answerFor 'take-back'", "answerFor 'take-back-later'"]);
+    ["answer 'in-pool'", "answer 'join'", "answer 'later'", "answerFor 'take-back-later'"]);
   const q = fn(staking, 'export async function idleQuestion(');
   assert.match(q, /if \(!r\.complete\) return null;/, 'every stake read');
   assert.match(q, /try \{ \(\{ board, delegation \} = await strictDelegation\(ctx\)\); \} catch \{ return null; \}/, 'a failed read asks nothing');
@@ -97,4 +98,44 @@ test('a stake set to be taken back is never signed by itself: each step is a rev
 
 test('the join in flight is kept per staking key', () => {
   assert.match(fn(staking, 'export function keyedStore('), /key === stakeRecords\.PENDING_JOIN_KEY \? `\$\{key\}\.\$\{pub\}` : key/);
+});
+
+test('a confirm acts only on the review its card showed, for the wallet open now', () => {
+  assert.match(staking, /const newReviewId = \(\) => crypto\.randomUUID\(\);/, 'ids never repeat across workers');
+  assert.doesNotMatch(staking, /nextRecordReview|nextReview|reviewId\(/, 'no counter');
+  const take = fn(staking, 'function takeReview(');
+  assert.match(take, /Date\.now\(\) - r\.at > REVIEW_MS/, 'reviews expire');
+  assert.match(take, /if \(!pub \|\| !getMnemonic\(\)\) throw new Error\(WALLET_LOCKED\)/, 'never once the wallet locked');
+  assert.match(take, /keys\.some\(\(k\) => String\(shown\[k\] \?\? ''\) !== String\(r\.shown\[k\] \?\? ''\)\)/, 'what was shown must match');
+  assert.match(fn(staking, 'export async function confirmRecordReview('), /takeReview\(recordReviews, id, shown, \['kind', 'signer', 'txid'\]\)/);
+  assert.match(fn(staking, 'export async function confirmStakeStep('), /takeReview\(reviews, id, shown, \['kind', 'txid', 'amount'\]\)/);
+  assert.match(bg, /staking\.dropAllReviews\(\);\n  engine\.closeWallet\(\);/, 'a lock drops every review');
+  assert.match(popup, /if \(msg\.event === 'locked'\) \{ for \(const x of document\.querySelectorAll\('\.modal'\)\) x\.remove\(\);/);
+  assert.match(popup, /rpc\('stakeRecordConfirm', \{ id: rv\.id, shown: \{ kind: 'join', signer: rv\.signer, txid: rv\.txid \} \}\)/);
+});
+
+test('a membership is found by the shared finder everywhere, and counted with this wallet\'s coins at the key', () => {
+  const f = fn(staking, 'export async function findDelegation(');
+  assert.match(f, /stakeRecords\.findDelegation\(\{ \.\.\.ctx, hints: \(\) => groups \}, \{ strict \}\)/);
+  assert.doesNotMatch(staking, /recordsFromStakerScript/, 'no finder of the extension\'s own');
+  assert.match(fn(staking, 'export async function prepareSpendReview('), /findDelegation\(board, \{ strict: true \}\)/);
+  assert.match(bg, /delegation = await staking\.findDelegation\(board, \{ strict: true \}\); \} catch \{ delegationUnread = true; \}/);
+  const sum = fn(staking, 'export async function stakedSum(');
+  assert.match(sum, /: board, \{ strict: true \}\);/);
+  assert.match(sum, /\n    waiting = await waitingAtoms\(\);/, 'key coins counted whether or not a membership is live');
+});
+
+test('staking pays tSEQ\'s rate on the node, and a leave is given the network\'s minimum', () => {
+  assert.doesNotMatch(staking, /FEE_RATE_SAT_KVB|feeRate: Number\(/, 'no fixed rate');
+  assert.match(staking, /get feeRate\(\) \{ return stakingFeeRate\(\); \}/);
+  assert.match(staking, /get floorRate\(\) \{ return stakingFloorRate\(\); \}/);
+  assert.match(fn(staking, 'async function signAuthorization('), /\.feeRate\(stakingFeeRate\(\)\)/);
+  assert.match(read('src/assets.js'), /export function policyFloorRate\(\) \{\n  const pr = Number\(feeRateFor\(POLICY_HEX\)\);\n  return Math\.max\(1, Math\.ceil\(MIN_RELAY_FEERATE \* EXCHANGE_RATE_SCALE \/ pr\)\);/);
+});
+
+test('a join that was kept says so; a spent review is not offered again; review text wraps between words', () => {
+  assert.match(fn(staking, 'export async function confirmRecordReview('), /if \(kept && kept\.createTxid === r\.p\.createTxid\) \{ const k = new Error\(JOIN_KEPT\);/);
+  const j = fn(popup, 'async function reviewJoin(');
+  assert.doesNotMatch(j, /ok\.disabled = false/, 'Confirm is never offered again on a spent review');
+  assert.match(read('popup/ui.css'), /\.stake-review \.kv \.v \{ word-break: normal; overflow-wrap: anywhere; \}/);
 });

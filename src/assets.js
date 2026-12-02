@@ -199,6 +199,14 @@ export function policyFeeRate() {
   return Math.max(1, Math.ceil(DEFAULT_FEERATE * EXCHANGE_RATE_SCALE / pr));
 }
 
+// The node's minimum relay fee rate (reference units per 1000 vbytes, the node's default), at
+// tSEQ's rate: the least a tSEQ fee may be and still be relayed.
+export const MIN_RELAY_FEERATE = 100;
+export function policyFloorRate() {
+  const pr = Number(feeRateFor(POLICY_HEX));
+  return Math.max(1, Math.ceil(MIN_RELAY_FEERATE * EXCHANGE_RATE_SCALE / pr));
+}
+
 // The assets currently usable for fees (for the popup's fee picker).
 export function feePricedAssets(heldHexes) {
   return heldHexes.filter((h) => { const e = feeRateEntry(h); return e && e.rate > 0; });

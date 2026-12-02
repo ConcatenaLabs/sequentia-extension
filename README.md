@@ -306,8 +306,9 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   signs one only once its explorer's first block is the chain its network signs
   for. A membership not mined by that height can never be, so a join kept in
   flight is built again from the coin it paid once its statement has expired or
-  is about to. Each fee is the built transaction's own size at the wallet's
-  rate. Both steps of a join are kept before either is sent, one join runs at a
+  is about to. Each fee is the built transaction's own size at tSEQ's rate on
+  the node, as every other tSEQ fee of the wallet. Each review is confirmed only
+  as shown, and none survives a lock. Both steps of a join are kept before either is sent, one join runs at a
   time, and the wallet finishes a join in flight whenever it is unlocked; a new
   join from the same coin replaces it, and one not finished within a day is
   retired. Leaving shows a join still waiting for the network, which would then
