@@ -88,7 +88,7 @@ function render(a) {
   if (Array.isArray(d.deltas)) {
     for (const x of d.deltas) {
       const v = BigInt(x.atoms);
-      add(v < 0n ? 'You send' : 'You receive', fmtAtoms(x.atoms, x.precision) + ' ' + x.ticker);
+      add(v < 0n ? 'You send' : 'You receive', fmtAtoms(v < 0n ? -v : v, x.precision) + ' ' + x.ticker);
     }
   }
   // The fee as an amount of its asset, or the words that say why there is no figure.

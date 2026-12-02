@@ -1,41 +1,6 @@
 /* tslint:disable */
 /* eslint-disable */
 /**
- * `adaptorSign(privkey_hex, msg_hex, tPointHex) -> â` (spec §8).
- *
- * - `privkey_hex`: the signer secret `d`, 64-hex (BIP340-normalized internally).
- * - `msg_hex`: the 32-byte sighash the pre-signature commits to, 64-hex.
- * - `t_point_hex`: the adaptor point `T = t·G`, 66-hex COMPRESSED sec1.
- *
- * Returns the 65-byte pre-signature `â` (130-hex) `= compressed(R+T) || ŝ`.
- * Deterministic for fixed inputs (spec 0.4(4)).
- */
-export function adaptorSign(privkey_hex: string, msg_hex: string, t_point_hex: string): string;
-/**
- * `adaptorComplete(presig_hex, t_hex) -> σ` (spec §8).
- *
- * Completes the pre-signature with the coupling secret `t` (64-hex) into a standard
- * 64-byte BIP340 signature (128-hex) that verifies byte-identically under stock
- * `secp256k1` schnorr verification.
- */
-export function adaptorComplete(presig_hex: string, t_hex: string): string;
-/**
- * `adaptorExtract(sig_hex, presig_hex) -> t` (spec §8).
- *
- * Recovers the coupling secret `t` (64-hex) from the completed signature `σ`
- * (128-hex) and the pre-signature `â` (130-hex) it was completed from.
- */
-export function adaptorExtract(sig_hex: string, presig_hex: string): string;
-/**
- * `adaptorVerify(pubkey_xonly_hex, msg_hex, tPointHex, presig_hex) -> bool` (spec §8).
- *
- * The seller's normative release gate: returns `true` only for a well-formed
- * pre-signature `â` that is valid under the buyer key `P` (64-hex x-only), message
- * `m` (64-hex), and adaptor point `T` (66-hex compressed). Returns `false` for any
- * tampered or malformed input; never throws for a bad `â`.
- */
-export function adaptorVerify(pubkey_xonly_hex: string, msg_hex: string, t_point_hex: string, presig_hex: string): boolean;
-/**
  * A fresh random owner nonce, 32 bytes as hex, for a leaf the wallet asks
  * for or publishes in a receive request. Each leaf gets its own, and with it
  * its own key.
@@ -56,6 +21,70 @@ export function arkLeafKeyPath(account: number, owner_nonce_hex: string): string
  * kind of error as the Arca vectors do.
  */
 export function arkParseRecord(record: string): any;
+/**
+ * Build the canonical Sequentia stake script for a 33-byte hex `staker_pubkey`
+ * and a `csv` relative-timelock; returns the scriptPubKey as hex. Can be
+ * cross-checked byte-for-byte against the node's `getstakescript`.
+ */
+export function sequentiaStakeScript(staker_pubkey: string, csv: number): string;
+/**
+ * Convert the given string to a QR code image uri
+ *
+ * The image format is monocromatic bitmap, returned as an encoded in base64 uri.
+ *
+ * Without `pixel_per_module` the default is no border, and 1 pixel per module, to be used
+ * for example in html: `style="image-rendering: pixelated; border: 20px solid white;"`
+ */
+export function stringToQr(str: string, pixel_per_module?: number | null): string;
+/**
+ * The 32-byte digest (hex) an Arca script verifies for `message`, rebuilt
+ * from its fields. Refuses fields a script cannot produce.
+ */
+export function csfsDigest(message: any): string;
+/**
+ * What signing `message` authorises, for the wallet to show before it asks
+ * for approval: `{ kind, digest, lines }`, one plain sentence per line.
+ */
+export function csfsDescribe(message: any): any;
+/**
+ * Compute the OpenAMP AID locally from a set of 64-hex x-only pubkeys (spec 0.2),
+ * identical to Go `store.AID`. Wallets MUST call this and assert equality with the
+ * server's AID after registration (spec 1.3).
+ */
+export function openampComputeAid(pubkeys: any): string;
+/**
+ * The OpenAMP tagged hash (spec 0.4(2)) over a hex message, returned as 32-byte
+ * hex. Exposed for cross-checking / testing; signing uses
+ * `Signer.openampSignTagged`.
+ */
+export function openampTaggedHash(tag: string, message_hex: string): string;
+/**
+ * Recompute the Elements taproot enclave sighash (SIGHASH_DEFAULT,
+ * genesis-committed) for a foreign NUMS script-path input (SWK-6, spec 0.4(3)).
+ *
+ * - `tx_hex`: the FULL transaction the wallet is asked to sign.
+ * - `input_index`: which input this enclave spend is.
+ * - `prevouts`: array of `{asset, value, script}` aligned with the tx inputs.
+ * - `leaf_script_hex`: the enclave transfer leaf (`<K_user> CSV <K_policy> CS`).
+ * - `control_block_hex`: the leaf control block (its first byte is the leaf
+ *   version `0xc4` with the parity bit).
+ * - `genesis_hex`: the network genesis block hash (the taproot sighash domain
+ *   separator; the wallet supplies its own network's genesis).
+ *
+ * Returns the 32-byte sighash as hex. The wallet MUST sign THIS value, refusing
+ * if it differs from the server's `to_sign` digest.
+ */
+export function enclaveSighash(tx_hex: string, input_index: number, prevouts: any, leaf_script_hex: string, control_block_hex: string, genesis_hex: string): string;
+/**
+ * Decode a candidate enclave-spend transaction into the effects to display before
+ * signing (SWK-6, spec 0.4(3)): which of my UTXOs are spent, every output's
+ * asset/amount/recipient, which outputs are receipts to me, and whether anything
+ * is confidential. `my_scripts` is an array of MY enclave scriptPubKeys (hex).
+ *
+ * Returns a JS object `{ txid, inputs[], outputs[], my_inputs_spent[],
+ * any_confidential }`.
+ */
+export function decodeEnclaveSpend(tx_hex: string, prevouts: any, my_scripts: any): any;
 /**
  * Generate a fresh 32-byte swap secret `s` and its `H = sha256(s)`.
  *
@@ -130,25 +159,62 @@ export function buildCovenantRefundTx(recipe: any, network: Network): any;
  */
 export function scriptToAddress(spk_hex: string, network: Network): string;
 /**
- * The canonical unbonding output script for a 33-byte hex staker key, as hex.
- * Cross-checked byte-for-byte against the node's `BuildUnbondScript`.
+ * The BIP341 script-path signature hash of input `inputIndex` of `txHex`,
+ * spent through `leafScriptHex` at the leaf version its control block
+ * carries, with the Elements tagged hashes and the genesis hash.
+ *
+ * - `prevoutsHex`: every input's spent output, consensus-serialised hex, in
+ *   input order.
+ * - `sighashType`: the BIP341 type byte; 0 is `SIGHASH_DEFAULT`.
+ * - `genesisHex`: the chain's genesis hash, display hex.
+ *
+ * Refuses when the control block does not commit the leaf to the output the
+ * input spends. Returns 32 bytes as hex.
  */
-export function sequentiaUnbondScript(staker_pubkey: string): string;
+export function tapscriptSighash(tx_hex: string, input_index: number, prevouts_hex: string[], leaf_script_hex: string, control_block_hex: string, sighash_type: number, genesis_hex: string): string;
 /**
- * The most unbonding may pay in fees out of a stake of `staked_atoms` (a
- * decimal string): 1%, rounded as the node rounds it. Returns a string.
+ * What a signature over this spend would authorise, as plain lines for the
+ * wallet to show before it asks for approval: the coin and the leaf, what the
+ * sighash type covers (under `SIGHASH_NONE`, no output at all), the outputs,
+ * the fee and the locks. Takes the same arguments as `tapscriptSighash` and
+ * refuses the same spends.
  */
-export function unbondFeeCap(staked_atoms: string): string;
+export function tapscriptDescribe(tx_hex: string, input_index: number, prevouts_hex: string[], leaf_script_hex: string, control_block_hex: string, sighash_type: number, genesis_hex: string): string[];
 /**
- * Unbonding, step 1: spend the staking outputs into an unbonding output of
- * the same key (vout 0). Returns `{ rawHex, txid, unbondingValue, signing }`.
+ * `adaptorSign(privkey_hex, msg_hex, tPointHex) -> â` (spec §8).
+ *
+ * - `privkey_hex`: the signer secret `d`, 64-hex (BIP340-normalized internally).
+ * - `msg_hex`: the 32-byte sighash the pre-signature commits to, 64-hex.
+ * - `t_point_hex`: the adaptor point `T = t·G`, 66-hex COMPRESSED sec1.
+ *
+ * Returns the 65-byte pre-signature `â` (130-hex) `= compressed(R+T) || ŝ`.
+ * Deterministic for fixed inputs (spec 0.4(4)).
  */
-export function buildUnbondTx(recipe: any, network: Network): any;
+export function adaptorSign(privkey_hex: string, msg_hex: string, t_point_hex: string): string;
 /**
- * Unbonding, step 2: send the unbonding outputs to `address`. Returns
- * `{ rawHex, txid, outValue, signing }`.
+ * `adaptorComplete(presig_hex, t_hex) -> σ` (spec §8).
+ *
+ * Completes the pre-signature with the coupling secret `t` (64-hex) into a standard
+ * 64-byte BIP340 signature (128-hex) that verifies byte-identically under stock
+ * `secp256k1` schnorr verification.
  */
-export function buildUnbondClaimTx(recipe: any, network: Network): any;
+export function adaptorComplete(presig_hex: string, t_hex: string): string;
+/**
+ * `adaptorExtract(sig_hex, presig_hex) -> t` (spec §8).
+ *
+ * Recovers the coupling secret `t` (64-hex) from the completed signature `σ`
+ * (128-hex) and the pre-signature `â` (130-hex) it was completed from.
+ */
+export function adaptorExtract(sig_hex: string, presig_hex: string): string;
+/**
+ * `adaptorVerify(pubkey_xonly_hex, msg_hex, tPointHex, presig_hex) -> bool` (spec §8).
+ *
+ * The seller's normative release gate: returns `true` only for a well-formed
+ * pre-signature `â` that is valid under the buyer key `P` (64-hex x-only), message
+ * `m` (64-hex), and adaptor point `T` (66-hex compressed). Returns `false` for any
+ * tampered or malformed input; never throws for a bad `â`.
+ */
+export function adaptorVerify(pubkey_xonly_hex: string, msg_hex: string, t_point_hex: string, presig_hex: string): boolean;
 /**
  * Unblind the outputs of a CoinJoin round transaction that belong to this wallet.
  *
@@ -173,6 +239,54 @@ export function coinjoinUnblindOutputs(tx_hex: string, descriptor: WolletDescrip
  * not mean to.
  */
 export function coinjoinSignInputs(request: any, network: Network): string;
+/**
+ * The swap HTLC for these terms: `{scriptPubkey, leaves: [{name, script,
+ * control}]}`. A wallet compares `scriptPubkey` with the output it claims.
+ */
+export function swapHtlcTree(terms: any): any;
+/**
+ * The fee pot for these terms, in the same shape as [`swap_htlc_tree`].
+ */
+export function swapFeePotTree(terms: any): any;
+/**
+ * `SHA256(secret)`, hex.
+ */
+export function swapSecretHash(secret_hex: string): string;
+/**
+ * The claim cut-off before `T_seq`, in seconds. A wallet never broadcasts a
+ * claim at or after `T_seq` minus this.
+ */
+export function swapClaimCutoffSeconds(): number;
+/**
+ * The buyer's claim, unsigned, as transaction hex: the HTLC and its pot in,
+ * the HTLC's whole amount to the buyer's enclave, the pot less the fee to
+ * the buyer's own address, and the fee out.
+ */
+export function swapBuildClaim(recipe: any): string;
+/**
+ * Completes a claim from [`swap_build_claim`] with the policy signature, the
+ * buyer's two signatures and the secret. Before it places the secret it
+ * refuses a claim at or after the cut-off, a secret of another hash, spent
+ * coins that are not the HTLC and pot the terms build, a claim that does not
+ * pay the HTLC's whole amount to the buyer's enclave, and any signature that
+ * does not verify over the claim.
+ */
+export function swapFinishClaim(recipe: any): string;
+/**
+ * The secret a claim of `hash` revealed, hex, or `undefined` if the
+ * transaction carries none.
+ */
+export function swapExtractSecret(tx_hex: string, hash_hex: string): string | undefined;
+/**
+ * A gated order (a resting offer to sell a restricted asset) for these
+ * terms: `{scriptPubkey, leaves: [{name, script, control}]}`, the same shape
+ * as [`swap_htlc_tree`]. A taker fills it as an ordinary SeqDEX order with
+ * the `fill` leaf and its control block (`buildCovenantFillTx`), paying the
+ * asset to its own enclave, and hands the transaction to the policy server
+ * with `order_inputs` and `"broadcast": true`; the server completes the order
+ * input's witness and broadcasts.
+ */
+export function gatedOrderTree(terms: any): any;
 /**
  * Build the canonical Sequentia delegation-record script for a 33-byte hex
  * controller and signer; returns the scriptPubKey as hex. Cross-checked
@@ -229,76 +343,25 @@ export function buildDelegationCreateTx(recipe: any, network: Network): any;
  */
 export function stakeRecordSigning(network: Network, tip_height: number, records_v2_height?: number | null): string;
 /**
- * The 32-byte digest (hex) an Arca script verifies for `message`, rebuilt
- * from its fields. Refuses fields a script cannot produce.
+ * The canonical unbonding output script for a 33-byte hex staker key, as hex.
+ * Cross-checked byte-for-byte against the node's `BuildUnbondScript`.
  */
-export function csfsDigest(message: any): string;
+export function sequentiaUnbondScript(staker_pubkey: string): string;
 /**
- * What signing `message` authorises, for the wallet to show before it asks
- * for approval: `{ kind, digest, lines }`, one plain sentence per line.
+ * The most unbonding may pay in fees out of a stake of `staked_atoms` (a
+ * decimal string): 1%, rounded as the node rounds it. Returns a string.
  */
-export function csfsDescribe(message: any): any;
+export function unbondFeeCap(staked_atoms: string): string;
 /**
- * Compute the OpenAMP AID locally from a set of 64-hex x-only pubkeys (spec 0.2),
- * identical to Go `store.AID`. Wallets MUST call this and assert equality with the
- * server's AID after registration (spec 1.3).
+ * Unbonding, step 1: spend the staking outputs into an unbonding output of
+ * the same key (vout 0). Returns `{ rawHex, txid, unbondingValue, signing }`.
  */
-export function openampComputeAid(pubkeys: any): string;
+export function buildUnbondTx(recipe: any, network: Network): any;
 /**
- * The OpenAMP tagged hash (spec 0.4(2)) over a hex message, returned as 32-byte
- * hex. Exposed for cross-checking / testing; signing uses
- * `Signer.openampSignTagged`.
+ * Unbonding, step 2: send the unbonding outputs to `address`. Returns
+ * `{ rawHex, txid, outValue, signing }`.
  */
-export function openampTaggedHash(tag: string, message_hex: string): string;
-/**
- * Recompute the Elements taproot enclave sighash (SIGHASH_DEFAULT,
- * genesis-committed) for a foreign NUMS script-path input (SWK-6, spec 0.4(3)).
- *
- * - `tx_hex`: the FULL transaction the wallet is asked to sign.
- * - `input_index`: which input this enclave spend is.
- * - `prevouts`: array of `{asset, value, script}` aligned with the tx inputs.
- * - `leaf_script_hex`: the enclave transfer leaf (`<K_user> CSV <K_policy> CS`).
- * - `control_block_hex`: the leaf control block (its first byte is the leaf
- *   version `0xc4` with the parity bit).
- * - `genesis_hex`: the network genesis block hash (the taproot sighash domain
- *   separator; the wallet supplies its own network's genesis).
- *
- * Returns the 32-byte sighash as hex. The wallet MUST sign THIS value, refusing
- * if it differs from the server's `to_sign` digest.
- */
-export function enclaveSighash(tx_hex: string, input_index: number, prevouts: any, leaf_script_hex: string, control_block_hex: string, genesis_hex: string): string;
-/**
- * Decode a candidate enclave-spend transaction into the effects to display before
- * signing (SWK-6, spec 0.4(3)): which of my UTXOs are spent, every output's
- * asset/amount/recipient, which outputs are receipts to me, and whether anything
- * is confidential. `my_scripts` is an array of MY enclave scriptPubKeys (hex).
- *
- * Returns a JS object `{ txid, inputs[], outputs[], my_inputs_spent[],
- * any_confidential }`.
- */
-export function decodeEnclaveSpend(tx_hex: string, prevouts: any, my_scripts: any): any;
-/**
- * The BIP341 script-path signature hash of input `inputIndex` of `txHex`,
- * spent through `leafScriptHex` at the leaf version its control block
- * carries, with the Elements tagged hashes and the genesis hash.
- *
- * - `prevoutsHex`: every input's spent output, consensus-serialised hex, in
- *   input order.
- * - `sighashType`: the BIP341 type byte; 0 is `SIGHASH_DEFAULT`.
- * - `genesisHex`: the chain's genesis hash, display hex.
- *
- * Refuses when the control block does not commit the leaf to the output the
- * input spends. Returns 32 bytes as hex.
- */
-export function tapscriptSighash(tx_hex: string, input_index: number, prevouts_hex: string[], leaf_script_hex: string, control_block_hex: string, sighash_type: number, genesis_hex: string): string;
-/**
- * What a signature over this spend would authorise, as plain lines for the
- * wallet to show before it asks for approval: the coin and the leaf, what the
- * sighash type covers (under `SIGHASH_NONE`, no output at all), the outputs,
- * the fee and the locks. Takes the same arguments as `tapscriptSighash` and
- * refuses the same spends.
- */
-export function tapscriptDescribe(tx_hex: string, input_index: number, prevouts_hex: string[], leaf_script_hex: string, control_block_hex: string, sighash_type: number, genesis_hex: string): string[];
+export function buildUnbondClaimTx(recipe: any, network: Network): any;
 /**
  * `{ secretHex, hashHex }` — a fresh preimage + its hashlock. Persist (sealed)
  * before any money moves; the secret is non-HD and gates the BTC claim.
@@ -411,21 +474,6 @@ export function planRewardBatches(rewards_json: string, settings_json: string, a
  * error: the batch waits, and converts if one appears.
  */
 export function decideRewardConversion(batch_json: string, quote_json: string, settings_json: string): any;
-/**
- * Build the canonical Sequentia stake script for a 33-byte hex `staker_pubkey`
- * and a `csv` relative-timelock; returns the scriptPubKey as hex. Can be
- * cross-checked byte-for-byte against the node's `getstakescript`.
- */
-export function sequentiaStakeScript(staker_pubkey: string, csv: number): string;
-/**
- * Convert the given string to a QR code image uri
- *
- * The image format is monocromatic bitmap, returned as an encoded in base64 uri.
- *
- * Without `pixel_per_module` the default is no border, and 1 pixel per module, to be used
- * for example in html: `style="image-rendering: pixelated; border: 20px solid white;"`
- */
-export function stringToQr(str: string, pixel_per_module?: number | null): string;
 /**
  * Wallet chain
  */
@@ -2387,15 +2435,55 @@ export class Signer {
    */
   constructor(mnemonic: Mnemonic, network: Network);
   /**
+   * Creates a `Signer` from an Electrum seed phrase (Electrum 2.0 and later), with its
+   * optional passphrase ("seed extension").
+   *
+   * Accepts `standard` and `segwit` seeds; 2FA seeds are refused. The signer holds no
+   * BIP39 mnemonic, and its single-sig descriptor follows the Electrum account: see
+   * [`Self::wpkh_slip77_descriptor`].
+   */
+  static fromElectrumSeed(phrase: string, passphrase: string, network: Network): Signer;
+  /**
+   * The Electrum seed type `phrase` declares: "standard", "segwit", "2fa" or
+   * "2fa_segwit", or undefined when it is not an Electrum seed (Electrum 1.x seeds
+   * are not recognised). A phrase can be both a valid BIP39 mnemonic and an Electrum
+   * seed; telling them apart is the caller's choice.
+   */
+  static electrumSeedType(phrase: string): string | undefined;
+  /**
+   * The 64-byte BIP32 seed (hex) of an Electrum phrase and passphrase, for code
+   * outside this signer that derives keys from the same master key
+   */
+  static electrumSeedHex(phrase: string, passphrase: string): string;
+  /**
    * Sign and consume the given PSET, returning the signed one
    */
   sign(pset: Pset): Pset;
+  /**
+   * Sign a PSET someone else built, as `Wollet.signingScope` showed it: every key origin on
+   * it is taken off, the scope is read again and must give `shownDigest`, the wallet's own
+   * origins are added, and exactly the coins the scope names are signed, each with the hash
+   * type the scope allowed. Nothing is signed otherwise. Returns the PSET with no key origin
+   * left on it, neither finalized nor broadcast.
+   */
+  signScoped(wollet: Wollet, pset: Pset, allow_sighash: string[], shown_digest: string): Pset;
+  /**
+   * Sign a PSET this wallet built itself: only the inputs that spend the wallet's unspent
+   * coins, each one's witness utxo being the wallet's stored output (`lwk_wollet::Wollet::own_inputs`),
+   * with `all` (or `default`) and the types listed in `allowSighash`. Refuses, signing
+   * nothing, any other input it would sign with another type, and every `none`.
+   */
+  signOwn(wollet: Wollet, pset: Pset, allow_sighash: string[]): Pset;
   /**
    * Sign a message with the master key, return the signature as a base64 string
    */
   signMessage(message: string): string;
   /**
    * Return the witness public key hash, slip77 descriptor of this signer
+   *
+   * The account is BIP84 (`m/84'/coin'/0'`) for a mnemonic signer and `m/0'` for an
+   * Electrum `segwit` one. An Electrum `standard` seed has p2pkh addresses, which
+   * this descriptor cannot express, so it is refused.
    */
   wpkhSlip77Descriptor(): WolletDescriptor;
   /**
@@ -2423,6 +2511,11 @@ export class Signer {
    */
   signMessageWithStakerKey(message: string): string;
   /**
+   * Return keyorigin and xpub of an Electrum `segwit` signer's account, like
+   * "[73c5da0a/0h]tpub..."
+   */
+  electrumKeyoriginXpub(): string;
+  /**
    * Return keyorigin and xpub, like "[73c5da0a/84h/1h/0h]tpub..."
    */
   keyoriginXpub(bip: Bip): string;
@@ -2431,7 +2524,7 @@ export class Signer {
    */
   fingerprint(): string;
   /**
-   * Return the mnemonic of the signer
+   * Return the mnemonic of the signer; a signer from an Electrum seed has none
    */
   mnemonic(): Mnemonic;
   /**
@@ -2539,6 +2632,15 @@ export class Signer {
    */
   openampSignSighash(digest_hex: string): string;
   /**
+   * The secret of a swap the buyer pays BTC for (restricted assets traded
+   * for on-chain BTC), derived from the m/5/0 key and a per-swap `nonce` (hex,
+   * the wallet's swap id): `tagged_hash("openamp-swap-secret-v1", key || nonce)`,
+   * returned as 64-hex. Deriving it from the seed means a restored wallet can
+   * still claim a swap it had locked bitcoin for. The secret is published on
+   * the chain by the claim; a hash of the key does not reveal the key.
+   */
+  swapSecret(nonce_hex: string): string;
+  /**
    * Sign a TAGGED message with the m/5/0 key (spec 0.4(2)): computes
    * `tagged_hash(tag, message) = sha256(sha256(tag)||sha256(tag)||message)` then
    * plain BIP340 over that, returning 128-hex. `message_hex` is the message
@@ -2547,6 +2649,9 @@ export class Signer {
    *
    * This surface can NEVER authorize an enclave spend: it has no raw-digest
    * mode, and the tagged hash domain-separates it from any transfer sighash.
+   * It refuses every other `openamp-` tag (`check_site_tag`): openampd acts
+   * on those (a co-sign request, a trade's expiry), and a site must not be
+   * able to obtain one.
    */
   openampSignTagged(tag: string, message_hex: string): string;
   /**
@@ -2555,6 +2660,10 @@ export class Signer {
    * the raw UTF-8 bytes of `challenge` under the `openamp-challenge-v1` tag.
    */
   openampSignChallenge(challenge: string): string;
+  /**
+   * The Electrum seed type of this signer, or undefined if it was made from a mnemonic
+   */
+  readonly electrumType: string | undefined;
 }
 /**
  * The taker half of a SeqDEX same-chain swap, ready to POST to the daemon's
@@ -2705,6 +2814,14 @@ export class TxBuilder {
    * Burn satoshi units of the given asset
    */
   addBurn(satoshi: bigint, asset: AssetId): TxBuilder;
+  /**
+   * Add a data output: `OP_RETURN <data>`, value 0, explicit, in `asset`. `data` is at most
+   * 80 bytes, the caller's own; the builder gives them no meaning. The output asks for no
+   * coin of `asset`, so naming an asset the transaction already moves (the asset sent, or the
+   * fee asset) adds no input and no change. A node's default policy relays one data output
+   * per transaction.
+   */
+  addDataOutput(data: Uint8Array, asset: AssetId): TxBuilder;
   /**
    * Add explicit recipient
    */
@@ -3209,22 +3326,6 @@ export class Wollet {
   free(): void;
   [Symbol.dispose](): void;
   /**
-   * Get the transaction list
-   *
-   * **Experimental**: This API may change without notice.
-   */
-  txs(opt: TxsOpt): TxDetails[];
-  /**
-   * Number of transactions
-   */
-  numTxs(): number;
-  /**
-   * Get the details of a transaction
-   *
-   * **Experimental**: This API may change without notice.
-   */
-  txDetails(txid: Txid, opt: TxOpt): TxDetails | undefined;
-  /**
    * Build a SeqDEX same-chain SwapRequest (the taker / proposer half).
    *
    * - `asset_p` / `amount_p`: the asset and amount the taker sends (fee-exclusive).
@@ -3262,6 +3363,22 @@ export class Wollet {
    * asked explicit and blinded to this wallet's key where it asked blinded.
    */
   seqdexVerifyAccept(request: SwapRequest, accept: Pset): void;
+  /**
+   * Get the transaction list
+   *
+   * **Experimental**: This API may change without notice.
+   */
+  txs(opt: TxsOpt): TxDetails[];
+  /**
+   * Number of transactions
+   */
+  numTxs(): number;
+  /**
+   * Get the details of a transaction
+   *
+   * **Experimental**: This API may change without notice.
+   */
+  txDetails(txid: Txid, opt: TxOpt): TxDetails | undefined;
   /**
    * Create a `Wollet`
    */
@@ -3385,6 +3502,23 @@ export class Wollet {
    * Get the PSET details with respect to the wallet
    */
   psetDetails(pset: Pset): PsetDetails;
+  /**
+   * What this wallet's signatures over a PSET someone else built would commit it to, read only
+   * from the transaction the signer extracts and from this wallet's own records (its unspent
+   * coins by outpoint, its scripts and blinding keys), never from a field written beside the
+   * transaction. Throws, with a reason a site can show, when the wallet signs nothing: a coin
+   * it does not hold or whose witness utxo is not its stored output, an issuance or peg-in on
+   * its coin, a hash type outside the rule (`all`; `single`, `all|anyonecanpay`,
+   * `single|anyonecanpay` only when listed in `allowSighash`; never `none`).
+   *
+   * Returns JSON: `{ txid, lockTime, digest, signed: [{ index, outpoint, asset, value, sighash,
+   * sighashName, output, thisInputOnly }], outputs: [{ index, script, mine, mineUnopened, fee,
+   * asset, value }], covered, balance: { asset: atoms }, fee: { asset, value } | null,
+   * feeCovered, otherIssuances }`, amounts as decimal strings of atoms. `value` and `asset` of an
+   * output are null when the wallet cannot establish them. Sign what it shows with
+   * `Signer.signScoped(wollet, pset, allowSighash, digest)`.
+   */
+  signingScope(pset: Pset, allow_sighash: string[]): string;
   /**
    * Get a copy of the wallet descriptor of this wallet.
    */
@@ -3533,77 +3667,19 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
   readonly memory: WebAssembly.Memory;
-  readonly __wbg_balance_free: (a: number, b: number) => void;
-  readonly balance_toJSON: (a: number) => [number, number, number];
-  readonly balance_entries: (a: number) => [number, number, number];
-  readonly balance_toString: (a: number) => [number, number];
-  readonly __wbg_assetblindingfactor_free: (a: number, b: number) => void;
-  readonly assetblindingfactor_fromString: (a: number, b: number) => [number, number, number];
-  readonly assetblindingfactor_fromBytes: (a: number, b: number) => [number, number, number];
-  readonly assetblindingfactor_zero: () => number;
-  readonly assetblindingfactor_toBytes: (a: number) => [number, number];
-  readonly assetblindingfactor_toString: (a: number) => [number, number];
-  readonly __wbg_valueblindingfactor_free: (a: number, b: number) => void;
-  readonly valueblindingfactor_fromString: (a: number, b: number) => [number, number, number];
-  readonly valueblindingfactor_fromBytes: (a: number, b: number) => [number, number, number];
-  readonly valueblindingfactor_zero: () => number;
-  readonly valueblindingfactor_toBytes: (a: number) => [number, number];
-  readonly valueblindingfactor_toString: (a: number) => [number, number];
-  readonly __wbg_pricesfetcher_free: (a: number, b: number) => void;
-  readonly __wbg_pricesfetcherbuilder_free: (a: number, b: number) => void;
-  readonly pricesfetcher_new: () => [number, number, number];
-  readonly pricesfetcher_rates: (a: number, b: number) => any;
-  readonly __wbg_currencycode_free: (a: number, b: number) => void;
-  readonly currencycode_new: (a: number, b: number) => [number, number, number];
-  readonly currencycode_name: (a: number) => [number, number];
-  readonly currencycode_alpha3: (a: number) => [number, number];
-  readonly currencycode_exp: (a: number) => number;
-  readonly __wbg_exchangerates_free: (a: number, b: number) => void;
-  readonly exchangerates_median: (a: number) => number;
-  readonly exchangerates_results: (a: number) => [number, number, number];
-  readonly exchangerates_resultsCount: (a: number) => number;
-  readonly exchangerates_serialize: (a: number) => [number, number, number, number];
-  readonly __wbg_jsstorelink_free: (a: number, b: number) => void;
-  readonly jsstorelink_new: (a: any) => number;
-  readonly __wbg_jsteststore_free: (a: number, b: number) => void;
-  readonly jsteststore_new: (a: any) => number;
-  readonly jsteststore_write: (a: number, b: number, c: number, d: number, e: number) => [number, number];
-  readonly jsteststore_read: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly jsteststore_remove: (a: number, b: number, c: number) => [number, number];
-  readonly __wbg_assetid_free: (a: number, b: number) => void;
-  readonly __wbg_assetids_free: (a: number, b: number) => void;
-  readonly assetid_fromString: (a: number, b: number) => [number, number, number];
-  readonly assetid_fromBytes: (a: number, b: number) => [number, number, number];
-  readonly assetid_toBytes: (a: number) => [number, number];
-  readonly assetid_toString: (a: number) => [number, number];
-  readonly assetids_empty: () => [number, number, number];
-  readonly assetids_toString: (a: number) => [number, number];
-  readonly __wbg_outpoint_free: (a: number, b: number) => void;
-  readonly outpoint_new: (a: number, b: number) => [number, number, number];
-  readonly outpoint_fromParts: (a: number, b: number) => number;
-  readonly outpoint_txid: (a: number) => number;
-  readonly outpoint_vout: (a: number) => number;
-  readonly __wbg_script_free: (a: number, b: number) => void;
-  readonly script_new: (a: number, b: number) => [number, number, number];
-  readonly script_empty: () => number;
-  readonly script_bytes: (a: number) => [number, number];
-  readonly script_jet_sha256_hex: (a: number) => [number, number];
-  readonly script_asm: (a: number) => [number, number];
-  readonly script_newOpReturn: (a: number, b: number) => number;
-  readonly script_isProvablyUnspendable: (a: number) => number;
-  readonly script_isProvablySegwit: (a: number, b: number) => number;
-  readonly script_toString: (a: number) => [number, number];
-  readonly __wbg_transaction_free: (a: number, b: number) => void;
-  readonly transaction_new: (a: number, b: number) => [number, number, number];
-  readonly transaction_fromString: (a: number, b: number) => [number, number, number];
-  readonly transaction_fromBytes: (a: number, b: number) => [number, number, number];
-  readonly transaction_txid: (a: number) => number;
-  readonly transaction_bytes: (a: number) => [number, number];
-  readonly transaction_fee: (a: number, b: number) => bigint;
-  readonly transaction_toString: (a: number) => [number, number];
-  readonly __wbg_txid_free: (a: number, b: number) => void;
-  readonly txid_new: (a: number, b: number) => [number, number, number];
-  readonly txid_toString: (a: number) => [number, number];
+  readonly __wbg_address_free: (a: number, b: number) => void;
+  readonly address_new: (a: number, b: number) => [number, number, number];
+  readonly address_parse: (a: number, b: number, c: number) => [number, number, number];
+  readonly address_scriptPubkey: (a: number) => number;
+  readonly address_isBlinded: (a: number) => number;
+  readonly address_isMainnet: (a: number) => number;
+  readonly address_toUnconfidential: (a: number) => number;
+  readonly address_toString: (a: number) => [number, number];
+  readonly address_QRCodeUri: (a: number, b: number) => [number, number, number, number];
+  readonly address_QRCodeText: (a: number) => [number, number, number, number];
+  readonly __wbg_addressresult_free: (a: number, b: number) => void;
+  readonly addressresult_address: (a: number) => number;
+  readonly addressresult_index: (a: number) => number;
   readonly __wbg_wallettxout_free: (a: number, b: number) => void;
   readonly wallettxout_outpoint: (a: number) => number;
   readonly wallettxout_scriptPubkey: (a: number) => number;
@@ -3615,302 +3691,6 @@ export interface InitOutput {
   readonly wallettxout_address: (a: number) => number;
   readonly __wbg_optionwallettxout_free: (a: number, b: number) => void;
   readonly optionwallettxout_get: (a: number) => number;
-  readonly __wbg_unvalidatedliquidexproposal_free: (a: number, b: number) => void;
-  readonly __wbg_validatedliquidexproposal_free: (a: number, b: number) => void;
-  readonly __wbg_assetamount_free: (a: number, b: number) => void;
-  readonly unvalidatedliquidexproposal_new: (a: number, b: number) => [number, number, number];
-  readonly unvalidatedliquidexproposal_fromPset: (a: number) => [number, number, number];
-  readonly unvalidatedliquidexproposal_insecureValidate: (a: number) => [number, number, number];
-  readonly unvalidatedliquidexproposal_validate: (a: number, b: number) => [number, number, number];
-  readonly unvalidatedliquidexproposal_toString: (a: number) => [number, number];
-  readonly assetamount_amount: (a: number) => bigint;
-  readonly assetamount_asset: (a: number) => number;
-  readonly validatedliquidexproposal_input: (a: number) => number;
-  readonly validatedliquidexproposal_output: (a: number) => number;
-  readonly validatedliquidexproposal_toString: (a: number) => [number, number];
-  readonly __wbg_mnemonic_free: (a: number, b: number) => void;
-  readonly mnemonic_new: (a: number, b: number) => [number, number, number];
-  readonly mnemonic_toString: (a: number) => [number, number];
-  readonly mnemonic_fromEntropy: (a: number, b: number) => [number, number, number];
-  readonly mnemonic_fromRandom: (a: number) => [number, number, number];
-  readonly __wbg_txdetails_free: (a: number, b: number) => void;
-  readonly txdetails_tx: (a: number) => number;
-  readonly txdetails_txid: (a: number) => number;
-  readonly txdetails_height: (a: number) => number;
-  readonly txdetails_timestamp: (a: number) => number;
-  readonly txdetails_txType: (a: number) => [number, number];
-  readonly txdetails_balance: (a: number) => number;
-  readonly txdetails_fees: (a: number) => number;
-  readonly txdetails_feesAsset: (a: number, b: number) => bigint;
-  readonly txdetails_unblindedUrl: (a: number, b: number, c: number) => [number, number];
-  readonly txdetails_inputs: (a: number) => [number, number];
-  readonly txdetails_outputs: (a: number) => [number, number];
-  readonly __wbg_txoutdetails_free: (a: number, b: number) => void;
-  readonly txoutdetails_outpoint: (a: number) => number;
-  readonly txoutdetails_script_pubkey: (a: number) => number;
-  readonly txoutdetails_height: (a: number) => number;
-  readonly txoutdetails_address: (a: number) => number;
-  readonly txoutdetails_unblinded: (a: number) => number;
-  readonly txoutdetails_is_explicit: (a: number) => number;
-  readonly txoutdetails_is_spent: (a: number) => number;
-  readonly __wbg_txsopt_free: (a: number, b: number) => void;
-  readonly txsopt_default: () => number;
-  readonly txsopt_withPagination: (a: number, b: number) => number;
-  readonly __wbg_txopt_free: (a: number, b: number) => void;
-  readonly txopt_default: () => number;
-  readonly wollet_txs: (a: number, b: number) => [number, number, number, number];
-  readonly wollet_numTxs: (a: number) => [number, number, number];
-  readonly wollet_txDetails: (a: number, b: number, c: number) => [number, number, number];
-  readonly __wbg_update_free: (a: number, b: number) => void;
-  readonly update_new: (a: number, b: number) => [number, number, number];
-  readonly update_serialize: (a: number) => [number, number, number, number];
-  readonly update_serializeEncryptedBase64: (a: number, b: number) => [number, number, number, number];
-  readonly update_deserializeDecryptedBase64: (a: number, b: number, c: number) => [number, number, number];
-  readonly update_onlyTip: (a: number) => number;
-  readonly update_prune: (a: number, b: number) => void;
-  readonly assetid_new: (a: number, b: number) => [number, number, number];
-  readonly transaction_toBytes: (a: number) => [number, number];
-  readonly __wbg_contracttemplate_free: (a: number, b: number) => void;
-  readonly contracttemplate_new: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly contracttemplate_knownList: () => [number, number, number, number];
-  readonly contracttemplate_known: (a: number, b: number) => [number, number, number];
-  readonly contracttemplate_knownDescriptor: (a: number, b: number) => [number, number, number, number];
-  readonly contracttemplate_hash: (a: number) => [number, number];
-  readonly contracttemplate_selfName: (a: number) => [number, number];
-  readonly contracttemplate_version: (a: number) => bigint;
-  readonly contracttemplate_summary: (a: number) => [number, number];
-  readonly contracttemplate_describe: (a: number) => [number, number, number, number];
-  readonly __wbg_contractinstance_free: (a: number, b: number) => void;
-  readonly contractinstance_new: (a: number, b: number, c: number) => [number, number, number];
-  readonly contractinstance_scriptPubkey: (a: number) => [number, number];
-  readonly contractinstance_address: (a: number, b: number) => [number, number, number, number];
-  readonly contractinstance_addressWithPrefix: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly contractinstance_derived: (a: number) => [number, number, number, number];
-  readonly contractinstance_paths: (a: number) => [number, number, number, number];
-  readonly contractinstance_instance: (a: number) => [number, number, number, number];
-  readonly contractinstance_templateHash: (a: number) => [number, number];
-  readonly contractinstance_planDrip: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: bigint) => [number, number, number, number];
-  readonly contractinstance_dripTier: (a: number, b: bigint) => [bigint, number, number];
-  readonly __wbg_contractspend_free: (a: number, b: number) => void;
-  readonly contractspend_build: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
-  readonly contractspend_walletCoins: (a: number) => [number, number, number, number];
-  readonly contractspend_inputs: (a: number) => [number, number, number, number];
-  readonly contractspend_unsignedTx: (a: number) => [number, number];
-  readonly contractspend_outputs: (a: number) => [number, number, number, number];
-  readonly contractspend_path: (a: number) => [number, number, number, number];
-  readonly contractspend_checkLocks: (a: number) => [number, number, number, number];
-  readonly __wbg_contractapproval_free: (a: number, b: number) => void;
-  readonly contractapproval_prepare: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly contractapproval_summary: (a: number) => [number, number, number, number];
-  readonly contractapproval_digest: (a: number) => [number, number];
-  readonly adaptorSign: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
-  readonly adaptorComplete: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-  readonly adaptorExtract: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-  readonly adaptorVerify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
-  readonly arkNewOwnerNonce: () => [number, number];
-  readonly arkLeafKeyPath: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly signer_arkLeafKey: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly signer_arkRestoreKey: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly arkParseRecord: (a: number, b: number) => [number, number, number];
-  readonly __wbg_arkverifier_free: (a: number, b: number) => void;
-  readonly arkverifier_new: (a: number, b: any) => [number, number, number];
-  readonly arkverifier_verifyLeaf: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
-  readonly arkverifier_verifyRound: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-  readonly arkverifier_recheck: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
-  readonly __wbg_arkstore_free: (a: number, b: number) => void;
-  readonly arkstore_new: (a: any) => number;
-  readonly arkstore_putLeaf: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
-  readonly arkstore_putRestoredLeaf: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
-  readonly arkstore_setRound: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
-  readonly arkstore_leafIds: (a: number) => [number, number, number, number];
-  readonly arkstore_leaf: (a: number, b: number, c: number) => [number, number, number];
-  readonly arkstore_putPreimage: (a: number, b: number, c: number, d: number, e: number) => [number, number];
-  readonly arkstore_putUnrollAuthorisation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
-  readonly arkstore_removeLeaf: (a: number, b: number, c: number) => [number, number];
-  readonly arkstore_putPending: (a: number, b: number, c: number, d: number, e: number) => [number, number];
-  readonly arkstore_pending: (a: number) => [number, number, number];
-  readonly arkverifier_verifyCoin: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: any) => [number, number, number];
-  readonly arkverifier_coinLineage: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-  readonly arkverifier_forfeitRefresh: (a: number, b: any, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: any, n: number) => [number, number, number];
-  readonly arkverifier_forfeitOffboard: (a: number, b: any, c: any, d: number, e: number, f: number, g: number, h: any, i: number) => [number, number, number];
-  readonly arkverifier_releaseRefresh: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number];
-  readonly arkverifier_releaseOffboard: (a: number, b: number, c: number, d: number, e: number, f: any, g: number, h: number, i: number, j: number) => [number, number, number];
-  readonly generateSwapSecret: () => [number, number, number];
-  readonly signer_htlcKeypair: (a: number) => [number, number, number];
-  readonly buildSeqHtlcRedeemScript: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-  readonly buildSeqHtlcClaimTx: (a: any, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-  readonly buildSeqHtlcRefundTx: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
-  readonly buildCovenantFillTx: (a: any, b: number) => [number, number, number];
-  readonly buildCovenantRefundTx: (a: any, b: number) => [number, number, number];
-  readonly signer_covenantMakerAddress: (a: number, b: number, c: number) => [number, number, number];
-  readonly signer_covenantMakerDescriptor: (a: number) => [number, number, number];
-  readonly scriptToAddress: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly sequentiaUnbondScript: (a: number, b: number) => [number, number, number, number];
-  readonly unbondFeeCap: (a: number, b: number) => [number, number, number, number];
-  readonly buildUnbondTx: (a: any, b: number) => [number, number, number];
-  readonly buildUnbondClaimTx: (a: any, b: number) => [number, number, number];
-  readonly __wbg_swaprequest_free: (a: number, b: number) => void;
-  readonly swaprequest_id: (a: number) => [number, number];
-  readonly swaprequest_amountP: (a: number) => bigint;
-  readonly swaprequest_assetP: (a: number) => [number, number];
-  readonly swaprequest_amountR: (a: number) => bigint;
-  readonly swaprequest_assetR: (a: number) => [number, number];
-  readonly swaprequest_transaction: (a: number) => [number, number];
-  readonly swaprequest_unblindedInputs: (a: number) => [number, number, number];
-  readonly swaprequest_toJson: (a: number) => [number, number, number];
-  readonly wollet_seqdexSwapRequest: (a: number, b: number, c: bigint, d: number, e: bigint, f: number, g: number, h: bigint, i: bigint) => [number, number, number];
-  readonly wollet_seqdexVerifyAccept: (a: number, b: number, c: number) => [number, number];
-  readonly coinjoinUnblindOutputs: (a: number, b: number, c: number) => [number, number, number];
-  readonly coinjoinSignInputs: (a: any, b: number) => [number, number, number, number];
-  readonly __wbg_posconfig_free: (a: number, b: number) => void;
-  readonly posconfig_new: (a: number, b: number) => number;
-  readonly posconfig_withOptions: (a: number, b: number, c: number, d: number) => number;
-  readonly posconfig_decode: (a: number, b: number) => [number, number, number];
-  readonly posconfig_encode: (a: number) => [number, number, number, number];
-  readonly posconfig_descriptor: (a: number) => number;
-  readonly posconfig_currency: (a: number) => number;
-  readonly posconfig_show_gear: (a: number) => number;
-  readonly posconfig_show_description: (a: number) => number;
-  readonly posconfig_toString: (a: number) => [number, number];
-  readonly sequentiaDelegationScript: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-  readonly parseDelegationScript: (a: number, b: number) => [number, number, number];
-  readonly findDelegationRecords: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly buildDelegationSpendTx: (a: any, b: number) => [number, number, number];
-  readonly buildDelegationCreateTx: (a: any, b: number) => [number, number, number];
-  readonly stakeRecordSigning: (a: number, b: number, c: number) => [number, number];
-  readonly __wbg_wollet_free: (a: number, b: number) => void;
-  readonly wollet_new: (a: number, b: number) => [number, number, number];
-  readonly wollet_address: (a: number, b: number) => [number, number, number];
-  readonly wollet_dwid: (a: number) => [number, number, number, number];
-  readonly wollet_addressFullPath: (a: number, b: number) => [number, number, number, number];
-  readonly wollet_applyUpdate: (a: number, b: number) => [number, number];
-  readonly wollet_applyTransaction: (a: number, b: number) => [number, number, number];
-  readonly wollet_balance: (a: number) => [number, number, number];
-  readonly wollet_assetsOwned: (a: number) => [number, number, number];
-  readonly wollet_transactions: (a: number) => [number, number, number, number];
-  readonly wollet_transactionsPaginated: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly wollet_utxos: (a: number) => [number, number, number, number];
-  readonly wollet_txos: (a: number) => [number, number, number, number];
-  readonly wollet_bumpFeeOf: (a: number, b: number) => [number, number, number];
-  readonly wollet_replaceTxOf: (a: number, b: number) => [number, number, number];
-  readonly wollet_cpfpOf: (a: number, b: number) => [number, number, number];
-  readonly wollet_cpfpSuggestedFeerate: (a: number, b: number, c: number) => [number, number, number];
-  readonly wollet_finalize: (a: number, b: number) => [number, number, number];
-  readonly wollet_psetDetails: (a: number, b: number) => [number, number, number];
-  readonly wollet_descriptor: (a: number) => [number, number, number];
-  readonly wollet_status: (a: number) => bigint;
-  readonly wollet_tip: (a: number) => number;
-  readonly wollet_neverScanned: (a: number) => number;
-  readonly wollet_isAmp0: (a: number) => number;
-  readonly __wbg_tip_free: (a: number, b: number) => void;
-  readonly tip_height: (a: number) => number;
-  readonly tip_hash: (a: number) => [number, number];
-  readonly tip_timestamp: (a: number) => number;
-  readonly __wbg_wolletbuilder_free: (a: number, b: number) => void;
-  readonly wolletbuilder_new: (a: number, b: number) => number;
-  readonly wolletbuilder_withMergeThreshold: (a: number, b: number) => number;
-  readonly wolletbuilder_utxoOnly: (a: number, b: number) => number;
-  readonly wolletbuilder_withExperimentalStore: (a: number, b: any) => number;
-  readonly wolletbuilder_withTxsStore: (a: number, b: any) => number;
-  readonly wolletbuilder_setEncryptionTxsStore: (a: number, b: number) => number;
-  readonly wolletbuilder_build: (a: number) => [number, number, number];
-  readonly __wbg_amp2_free: (a: number, b: number) => void;
-  readonly __wbg_amp2descriptor_free: (a: number, b: number) => void;
-  readonly amp2descriptor_descriptor: (a: number) => number;
-  readonly amp2descriptor_toString: (a: number) => [number, number];
-  readonly amp2descriptor_newWithCustomDescriptor: (a: number) => number;
-  readonly amp2_new: (a: number, b: number, c: number, d: number) => [number, number, number];
-  readonly amp2_newTestnet: () => number;
-  readonly amp2_descriptorFromStr: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
-  readonly amp2_register: (a: number, b: number) => any;
-  readonly amp2_cosign: (a: number, b: number) => any;
-  readonly __wbg_txoutsecrets_free: (a: number, b: number) => void;
-  readonly txoutsecrets_fromExplicit: (a: number, b: bigint) => number;
-  readonly txoutsecrets_asset: (a: number) => number;
-  readonly txoutsecrets_assetBlindingFactor: (a: number) => number;
-  readonly txoutsecrets_value: (a: number) => bigint;
-  readonly txoutsecrets_valueBlindingFactor: (a: number) => number;
-  readonly txoutsecrets_isExplicit: (a: number) => number;
-  readonly txoutsecrets_assetCommitment: (a: number) => [number, number];
-  readonly txoutsecrets_valueCommitment: (a: number) => [number, number];
-  readonly __wbg_wallettx_free: (a: number, b: number) => void;
-  readonly wallettx_tx: (a: number) => number;
-  readonly wallettx_height: (a: number) => number;
-  readonly wallettx_balance: (a: number) => number;
-  readonly wallettx_txid: (a: number) => number;
-  readonly wallettx_fee: (a: number) => bigint;
-  readonly wallettx_isCoinbase: (a: number) => number;
-  readonly wallettx_txType: (a: number) => [number, number];
-  readonly wallettx_timestamp: (a: number) => number;
-  readonly wallettx_inputs: (a: number) => [number, number];
-  readonly wallettx_outputs: (a: number) => [number, number];
-  readonly wallettx_unblindedUrl: (a: number, b: number, c: number) => [number, number];
-  readonly __wbg_lastusedindexresponse_free: (a: number, b: number) => void;
-  readonly lastusedindexresponse_external: (a: number) => number;
-  readonly lastusedindexresponse_internal: (a: number) => number;
-  readonly lastusedindexresponse_tip: (a: number) => [number, number];
-  readonly __wbg_esploraclient_free: (a: number, b: number) => void;
-  readonly esploraclient_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-  readonly esploraclient_fullScan: (a: number, b: number) => any;
-  readonly esploraclient_fullScanToIndex: (a: number, b: number, c: number) => any;
-  readonly esploraclient_broadcastTx: (a: number, b: number) => any;
-  readonly esploraclient_broadcast: (a: number, b: number) => any;
-  readonly esploraclient_setWaterfallsServerRecipient: (a: number, b: number, c: number) => any;
-  readonly esploraclient_waterfallsDescriptor: (a: number, b: number) => any;
-  readonly esploraclient_lastUsedIndex: (a: number, b: number) => any;
-  readonly __wbg_precision_free: (a: number, b: number) => void;
-  readonly precision_new: (a: number) => [number, number, number];
-  readonly precision_satsToString: (a: number, b: bigint) => [number, number];
-  readonly precision_stringToSats: (a: number, b: number, c: number) => [bigint, number, number];
-  readonly __wbg_xpub_free: (a: number, b: number) => void;
-  readonly xpub_new: (a: number, b: number) => [number, number, number];
-  readonly xpub_toString: (a: number) => [number, number];
-  readonly xpub_identifier: (a: number) => [number, number];
-  readonly xpub_fingerprint: (a: number) => [number, number];
-  readonly xpub_isValidWithKeyOrigin: (a: number, b: number) => number;
-  readonly __wbg_bip_free: (a: number, b: number) => void;
-  readonly bip_bip49: () => number;
-  readonly bip_bip84: () => number;
-  readonly bip_bip87: () => number;
-  readonly bip_bip86: () => number;
-  readonly bip_toString: (a: number) => [number, number];
-  readonly __wbg_contract_free: (a: number, b: number) => void;
-  readonly contract_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
-  readonly contract_toString: (a: number) => [number, number];
-  readonly contract_domain: (a: number) => [number, number];
-  readonly contract_clone: (a: number) => number;
-  readonly csfsDigest: (a: any) => [number, number, number, number];
-  readonly csfsDescribe: (a: any) => [number, number, number];
-  readonly __wbg_wolletdescriptor_free: (a: number, b: number) => void;
-  readonly wolletdescriptor_new: (a: number, b: number) => [number, number, number];
-  readonly wolletdescriptor_toString: (a: number) => [number, number];
-  readonly wolletdescriptor_newMultiWshSlip77: (a: number, b: number, c: number) => [number, number, number];
-  readonly wolletdescriptor_isMainnet: (a: number) => number;
-  readonly wolletdescriptor_isAmp0: (a: number) => number;
-  readonly __wbg_fees_free: (a: number, b: number) => void;
-  readonly fees_entries: (a: number) => [number, number, number];
-  readonly fees_toJSON: (a: number) => [number, number, number];
-  readonly fees_toString: (a: number) => [number, number];
-  readonly openampComputeAid: (a: any) => [number, number, number, number];
-  readonly openampTaggedHash: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-  readonly enclaveSighash: (a: number, b: number, c: number, d: any, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
-  readonly decodeEnclaveSpend: (a: number, b: number, c: any, d: any) => [number, number, number];
-  readonly __wbg_openamp_free: (a: number, b: number) => void;
-  readonly openamp_new: (a: number, b: number) => number;
-  readonly openamp_computeLocalAid: (a: number, b: any) => [number, number, number, number];
-  readonly openamp_registerUser: (a: number, b: any) => any;
-  readonly openamp_getUser: (a: number, b: number, c: number) => any;
-  readonly openamp_enclaveAddress: (a: number, b: number, c: number, d: number, e: number) => any;
-  readonly openamp_balance: (a: number, b: number, c: number, d: number, e: number) => any;
-  readonly openamp_assetInfo: (a: number, b: number, c: number) => any;
-  readonly openamp_assets: (a: number) => any;
-  readonly openamp_createTransfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint, i: number, j: number) => any;
-  readonly openamp_completeTransfer: (a: number, b: number, c: number, d: any) => any;
-  readonly openamp_log: (a: number) => any;
-  readonly tapscriptSighash: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
-  readonly tapscriptDescribe: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
-  readonly __wbg_externalutxo_free: (a: number, b: number) => void;
-  readonly externalutxo_new: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
   readonly __wbg_boltzsessionbuilder_free: (a: number, b: number) => void;
   readonly __wbg_boltzsession_free: (a: number, b: number) => void;
   readonly boltzsessionbuilder_new: (a: number, b: number) => [number, number, number];
@@ -3955,6 +3735,48 @@ export interface InitOutput {
   readonly lightningpayment_new: (a: number, b: number) => [number, number, number];
   readonly lightningpayment_toString: (a: number) => [number, number];
   readonly lightningpayment_toUriQr: (a: number, b: number) => [number, number, number, number];
+  readonly arkNewOwnerNonce: () => [number, number];
+  readonly arkLeafKeyPath: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly signer_arkLeafKey: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly signer_arkRestoreKey: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly arkParseRecord: (a: number, b: number) => [number, number, number];
+  readonly __wbg_arkverifier_free: (a: number, b: number) => void;
+  readonly arkverifier_new: (a: number, b: any) => [number, number, number];
+  readonly arkverifier_verifyLeaf: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+  readonly arkverifier_verifyRound: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+  readonly arkverifier_recheck: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number];
+  readonly __wbg_arkstore_free: (a: number, b: number) => void;
+  readonly arkstore_new: (a: any) => number;
+  readonly arkstore_putLeaf: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+  readonly arkstore_putRestoredLeaf: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+  readonly arkstore_setRound: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
+  readonly arkstore_leafIds: (a: number) => [number, number, number, number];
+  readonly arkstore_leaf: (a: number, b: number, c: number) => [number, number, number];
+  readonly arkstore_putPreimage: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+  readonly arkstore_putUnrollAuthorisation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+  readonly arkstore_removeLeaf: (a: number, b: number, c: number) => [number, number];
+  readonly arkstore_putPending: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+  readonly arkstore_pending: (a: number) => [number, number, number];
+  readonly arkverifier_verifyCoin: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: any) => [number, number, number];
+  readonly arkverifier_coinLineage: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+  readonly arkverifier_forfeitRefresh: (a: number, b: any, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: any, n: number) => [number, number, number];
+  readonly arkverifier_forfeitOffboard: (a: number, b: any, c: any, d: number, e: number, f: number, g: number, h: any, i: number) => [number, number, number];
+  readonly arkverifier_releaseRefresh: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number];
+  readonly arkverifier_releaseOffboard: (a: number, b: number, c: number, d: number, e: number, f: any, g: number, h: number, i: number, j: number) => [number, number, number];
+  readonly __wbg_pricesfetcher_free: (a: number, b: number) => void;
+  readonly __wbg_pricesfetcherbuilder_free: (a: number, b: number) => void;
+  readonly pricesfetcher_new: () => [number, number, number];
+  readonly pricesfetcher_rates: (a: number, b: number) => any;
+  readonly __wbg_currencycode_free: (a: number, b: number) => void;
+  readonly currencycode_new: (a: number, b: number) => [number, number, number];
+  readonly currencycode_name: (a: number) => [number, number];
+  readonly currencycode_alpha3: (a: number) => [number, number];
+  readonly currencycode_exp: (a: number) => number;
+  readonly __wbg_exchangerates_free: (a: number, b: number) => void;
+  readonly exchangerates_median: (a: number) => number;
+  readonly exchangerates_results: (a: number) => [number, number, number];
+  readonly exchangerates_resultsCount: (a: number) => number;
+  readonly exchangerates_serialize: (a: number) => [number, number, number, number];
   readonly __wbg_pset_free: (a: number, b: number) => void;
   readonly pset_new: (a: number, b: number) => [number, number, number];
   readonly pset_toString: (a: number) => [number, number];
@@ -3979,17 +3801,355 @@ export interface InitOutput {
   readonly psetoutput_amount: (a: number) => [number, bigint];
   readonly psetoutput_asset: (a: number) => number;
   readonly psetoutput_blinderIndex: (a: number) => number;
+  readonly __wbg_psetdetails_free: (a: number, b: number) => void;
+  readonly __wbg_psetbalance_free: (a: number, b: number) => void;
+  readonly __wbg_psetsignatures_free: (a: number, b: number) => void;
+  readonly __wbg_issuance_free: (a: number, b: number) => void;
+  readonly __wbg_recipient_free: (a: number, b: number) => void;
+  readonly psetdetails_balance: (a: number) => number;
+  readonly psetdetails_signatures: (a: number) => [number, number];
+  readonly psetdetails_fingerprintsMissing: (a: number) => [number, number];
+  readonly psetdetails_fingerprintsHas: (a: number) => [number, number];
+  readonly psetdetails_inputsIssuances: (a: number) => [number, number];
+  readonly psetbalance_fee: (a: number) => bigint;
+  readonly psetbalance_fees: (a: number) => number;
+  readonly psetbalance_feesIn: (a: number, b: number) => bigint;
+  readonly psetbalance_balances: (a: number) => number;
+  readonly psetbalance_recipients: (a: number) => [number, number];
+  readonly psetsignatures_hasSignature: (a: number) => any;
+  readonly psetsignatures_missingSignature: (a: number) => any;
+  readonly issuance_asset: (a: number) => number;
+  readonly issuance_token: (a: number) => number;
+  readonly issuance_prevVout: (a: number) => number;
+  readonly issuance_prevTxid: (a: number) => number;
+  readonly issuance_isIssuance: (a: number) => number;
+  readonly issuance_isReissuance: (a: number) => number;
+  readonly recipient_asset: (a: number) => number;
+  readonly recipient_value: (a: number) => [number, bigint];
+  readonly recipient_address: (a: number) => number;
+  readonly recipient_vout: (a: number) => number;
+  readonly __wbg_xpub_free: (a: number, b: number) => void;
+  readonly xpub_new: (a: number, b: number) => [number, number, number];
+  readonly xpub_toString: (a: number) => [number, number];
+  readonly xpub_identifier: (a: number) => [number, number];
+  readonly xpub_fingerprint: (a: number) => [number, number];
+  readonly xpub_isValidWithKeyOrigin: (a: number, b: number) => number;
+  readonly __wbg_wallettx_free: (a: number, b: number) => void;
+  readonly wallettx_tx: (a: number) => number;
+  readonly wallettx_height: (a: number) => number;
+  readonly wallettx_balance: (a: number) => number;
+  readonly wallettx_txid: (a: number) => number;
+  readonly wallettx_fee: (a: number) => bigint;
+  readonly wallettx_isCoinbase: (a: number) => number;
+  readonly wallettx_txType: (a: number) => [number, number];
+  readonly wallettx_timestamp: (a: number) => number;
+  readonly wallettx_inputs: (a: number) => [number, number];
+  readonly wallettx_outputs: (a: number) => [number, number];
+  readonly wallettx_unblindedUrl: (a: number, b: number, c: number) => [number, number];
+  readonly __wbg_magicroutinghint_free: (a: number, b: number) => void;
+  readonly magicroutinghint_address: (a: number) => [number, number];
+  readonly magicroutinghint_amount: (a: number) => bigint;
+  readonly magicroutinghint_uri: (a: number) => [number, number];
+  readonly __wbg_precision_free: (a: number, b: number) => void;
+  readonly precision_new: (a: number) => [number, number, number];
+  readonly precision_satsToString: (a: number, b: bigint) => [number, number];
+  readonly precision_stringToSats: (a: number, b: number, c: number) => [bigint, number, number];
+  readonly __wbg_assetid_free: (a: number, b: number) => void;
+  readonly __wbg_assetids_free: (a: number, b: number) => void;
+  readonly assetid_fromString: (a: number, b: number) => [number, number, number];
+  readonly assetid_fromBytes: (a: number, b: number) => [number, number, number];
+  readonly assetid_toBytes: (a: number) => [number, number];
+  readonly assetid_toString: (a: number) => [number, number];
+  readonly assetids_empty: () => [number, number, number];
+  readonly assetids_toString: (a: number) => [number, number];
+  readonly __wbg_outpoint_free: (a: number, b: number) => void;
+  readonly outpoint_new: (a: number, b: number) => [number, number, number];
+  readonly outpoint_fromParts: (a: number, b: number) => number;
+  readonly outpoint_txid: (a: number) => number;
+  readonly outpoint_vout: (a: number) => number;
+  readonly __wbg_contract_free: (a: number, b: number) => void;
+  readonly contract_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+  readonly contract_toString: (a: number) => [number, number];
+  readonly contract_domain: (a: number) => [number, number];
+  readonly contract_clone: (a: number) => number;
+  readonly __wbg_registry_free: (a: number, b: number) => void;
+  readonly __wbg_registrydata_free: (a: number, b: number) => void;
+  readonly __wbg_assetmeta_free: (a: number, b: number) => void;
+  readonly __wbg_registrypost_free: (a: number, b: number) => void;
+  readonly assetmeta_contract: (a: number) => number;
+  readonly assetmeta_tx: (a: number) => number;
+  readonly registrypost_new: (a: number, b: number) => number;
+  readonly registrypost_toString: (a: number) => [number, number];
+  readonly registry_new: (a: number, b: number, c: number) => any;
+  readonly registry_defaultForNetwork: (a: number, b: number) => any;
+  readonly registry_defaultHardcodedForNetwork: (a: number) => [number, number, number];
+  readonly registry_fetchWithTx: (a: number, b: number, c: number) => any;
+  readonly registry_post: (a: number, b: number) => any;
+  readonly registry_get: (a: number, b: number) => number;
+  readonly registry_getAssetOfToken: (a: number, b: number) => number;
+  readonly registry_addContracts: (a: number, b: number) => [number, number, number];
+  readonly registrydata_precision: (a: number) => number;
+  readonly registrydata_ticker: (a: number) => [number, number];
+  readonly registrydata_name: (a: number) => [number, number];
+  readonly registrydata_domain: (a: number) => [number, number];
+  readonly __wbg_swaprequest_free: (a: number, b: number) => void;
+  readonly swaprequest_id: (a: number) => [number, number];
+  readonly swaprequest_amountP: (a: number) => bigint;
+  readonly swaprequest_assetP: (a: number) => [number, number];
+  readonly swaprequest_amountR: (a: number) => bigint;
+  readonly swaprequest_assetR: (a: number) => [number, number];
+  readonly swaprequest_transaction: (a: number) => [number, number];
+  readonly swaprequest_unblindedInputs: (a: number) => [number, number, number];
+  readonly swaprequest_toJson: (a: number) => [number, number, number];
+  readonly wollet_seqdexSwapRequest: (a: number, b: number, c: bigint, d: number, e: bigint, f: number, g: number, h: bigint, i: bigint) => [number, number, number];
+  readonly wollet_seqdexVerifyAccept: (a: number, b: number, c: number) => [number, number];
+  readonly sequentiaStakeScript: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly __wbg_txbuilder_free: (a: number, b: number) => void;
+  readonly txbuilder_new: (a: number) => number;
+  readonly txbuilder_finish: (a: number, b: number) => [number, number, number];
+  readonly txbuilder_feeRate: (a: number, b: number) => number;
+  readonly txbuilder_feeAsset: (a: number, b: number, c: bigint) => number;
+  readonly txbuilder_drainLbtcWallet: (a: number) => number;
+  readonly txbuilder_drainLbtcTo: (a: number, b: number) => number;
+  readonly txbuilder_addLbtcRecipient: (a: number, b: number, c: bigint) => [number, number, number];
+  readonly txbuilder_addRecipient: (a: number, b: number, c: bigint, d: number) => [number, number, number];
+  readonly txbuilder_addBurn: (a: number, b: bigint, c: number) => number;
+  readonly txbuilder_addDataOutput: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly txbuilder_addExplicitRecipient: (a: number, b: number, c: bigint, d: number) => [number, number, number];
+  readonly txbuilder_addStakeOutput: (a: number, b: number, c: number, d: number, e: bigint) => [number, number, number];
+  readonly txbuilder_addDelegationOutput: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
+  readonly txbuilder_addRecordAuthorization: (a: number, b: number, c: number, d: bigint) => [number, number, number];
+  readonly txbuilder_issueAsset: (a: number, b: bigint, c: number, d: bigint, e: number, f: number) => [number, number, number];
+  readonly txbuilder_reissueAsset: (a: number, b: number, c: bigint, d: number, e: number) => [number, number, number];
+  readonly txbuilder_setWalletUtxos: (a: number, b: number, c: number) => number;
+  readonly txbuilder_toString: (a: number) => [number, number];
+  readonly txbuilder_liquidexMake: (a: number, b: number, c: number, d: bigint, e: number) => [number, number, number];
+  readonly txbuilder_liquidexTake: (a: number, b: number, c: number) => [number, number, number];
+  readonly txbuilder_addInputRangeproofs: (a: number, b: number) => number;
+  readonly __wbg_update_free: (a: number, b: number) => void;
+  readonly update_new: (a: number, b: number) => [number, number, number];
+  readonly update_serialize: (a: number) => [number, number, number, number];
+  readonly update_serializeEncryptedBase64: (a: number, b: number) => [number, number, number, number];
+  readonly update_deserializeDecryptedBase64: (a: number, b: number, c: number) => [number, number, number];
+  readonly update_onlyTip: (a: number) => number;
+  readonly update_prune: (a: number, b: number) => void;
+  readonly stringToQr: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly assetid_new: (a: number, b: number) => [number, number, number];
+  readonly __wbg_script_free: (a: number, b: number) => void;
+  readonly script_new: (a: number, b: number) => [number, number, number];
+  readonly script_empty: () => number;
+  readonly script_bytes: (a: number) => [number, number];
+  readonly script_jet_sha256_hex: (a: number) => [number, number];
+  readonly script_asm: (a: number) => [number, number];
+  readonly script_newOpReturn: (a: number, b: number) => number;
+  readonly script_isProvablyUnspendable: (a: number) => number;
+  readonly script_isProvablySegwit: (a: number, b: number) => number;
+  readonly script_toString: (a: number) => [number, number];
+  readonly __wbg_lastusedindexresponse_free: (a: number, b: number) => void;
+  readonly lastusedindexresponse_external: (a: number) => number;
+  readonly lastusedindexresponse_internal: (a: number) => number;
+  readonly lastusedindexresponse_tip: (a: number) => [number, number];
+  readonly __wbg_esploraclient_free: (a: number, b: number) => void;
+  readonly esploraclient_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+  readonly esploraclient_fullScan: (a: number, b: number) => any;
+  readonly esploraclient_fullScanToIndex: (a: number, b: number, c: number) => any;
+  readonly esploraclient_broadcastTx: (a: number, b: number) => any;
+  readonly esploraclient_broadcast: (a: number, b: number) => any;
+  readonly esploraclient_setWaterfallsServerRecipient: (a: number, b: number, c: number) => any;
+  readonly esploraclient_waterfallsDescriptor: (a: number, b: number) => any;
+  readonly esploraclient_lastUsedIndex: (a: number, b: number) => any;
+  readonly __wbg_unvalidatedliquidexproposal_free: (a: number, b: number) => void;
+  readonly __wbg_validatedliquidexproposal_free: (a: number, b: number) => void;
+  readonly __wbg_assetamount_free: (a: number, b: number) => void;
+  readonly unvalidatedliquidexproposal_new: (a: number, b: number) => [number, number, number];
+  readonly unvalidatedliquidexproposal_fromPset: (a: number) => [number, number, number];
+  readonly unvalidatedliquidexproposal_insecureValidate: (a: number) => [number, number, number];
+  readonly unvalidatedliquidexproposal_validate: (a: number, b: number) => [number, number, number];
+  readonly unvalidatedliquidexproposal_toString: (a: number) => [number, number];
+  readonly assetamount_amount: (a: number) => bigint;
+  readonly assetamount_asset: (a: number) => number;
+  readonly validatedliquidexproposal_input: (a: number) => number;
+  readonly validatedliquidexproposal_output: (a: number) => number;
+  readonly validatedliquidexproposal_toString: (a: number) => [number, number];
+  readonly __wbg_jsstorelink_free: (a: number, b: number) => void;
+  readonly jsstorelink_new: (a: any) => number;
+  readonly __wbg_jsteststore_free: (a: number, b: number) => void;
+  readonly jsteststore_new: (a: any) => number;
+  readonly jsteststore_write: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+  readonly jsteststore_read: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly jsteststore_remove: (a: number, b: number, c: number) => [number, number];
+  readonly __wbg_amp2_free: (a: number, b: number) => void;
+  readonly __wbg_amp2descriptor_free: (a: number, b: number) => void;
+  readonly amp2descriptor_descriptor: (a: number) => number;
+  readonly amp2descriptor_toString: (a: number) => [number, number];
+  readonly amp2descriptor_newWithCustomDescriptor: (a: number) => number;
+  readonly amp2_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly amp2_newTestnet: () => number;
+  readonly amp2_descriptorFromStr: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+  readonly amp2_register: (a: number, b: number) => any;
+  readonly amp2_cosign: (a: number, b: number) => any;
+  readonly __wbg_balance_free: (a: number, b: number) => void;
+  readonly balance_toJSON: (a: number) => [number, number, number];
+  readonly balance_entries: (a: number) => [number, number, number];
+  readonly balance_toString: (a: number) => [number, number];
+  readonly __wbg_wolletdescriptor_free: (a: number, b: number) => void;
+  readonly wolletdescriptor_new: (a: number, b: number) => [number, number, number];
+  readonly wolletdescriptor_toString: (a: number) => [number, number];
+  readonly wolletdescriptor_newMultiWshSlip77: (a: number, b: number, c: number) => [number, number, number];
+  readonly wolletdescriptor_isMainnet: (a: number) => number;
+  readonly wolletdescriptor_isAmp0: (a: number) => number;
+  readonly __wbg_posconfig_free: (a: number, b: number) => void;
+  readonly posconfig_new: (a: number, b: number) => number;
+  readonly posconfig_withOptions: (a: number, b: number, c: number, d: number) => number;
+  readonly posconfig_decode: (a: number, b: number) => [number, number, number];
+  readonly posconfig_encode: (a: number) => [number, number, number, number];
+  readonly posconfig_descriptor: (a: number) => number;
+  readonly posconfig_currency: (a: number) => number;
+  readonly posconfig_show_gear: (a: number) => number;
+  readonly posconfig_show_description: (a: number) => number;
+  readonly posconfig_toString: (a: number) => [number, number];
+  readonly __wbg_txdetails_free: (a: number, b: number) => void;
+  readonly txdetails_tx: (a: number) => number;
+  readonly txdetails_txid: (a: number) => number;
+  readonly txdetails_height: (a: number) => number;
+  readonly txdetails_timestamp: (a: number) => number;
+  readonly txdetails_txType: (a: number) => [number, number];
+  readonly txdetails_balance: (a: number) => number;
+  readonly txdetails_fees: (a: number) => number;
+  readonly txdetails_feesAsset: (a: number, b: number) => bigint;
+  readonly txdetails_unblindedUrl: (a: number, b: number, c: number) => [number, number];
+  readonly txdetails_inputs: (a: number) => [number, number];
+  readonly txdetails_outputs: (a: number) => [number, number];
+  readonly __wbg_txoutdetails_free: (a: number, b: number) => void;
+  readonly txoutdetails_outpoint: (a: number) => number;
+  readonly txoutdetails_script_pubkey: (a: number) => number;
+  readonly txoutdetails_height: (a: number) => number;
+  readonly txoutdetails_address: (a: number) => number;
+  readonly txoutdetails_unblinded: (a: number) => number;
+  readonly txoutdetails_is_explicit: (a: number) => number;
+  readonly txoutdetails_is_spent: (a: number) => number;
+  readonly __wbg_txsopt_free: (a: number, b: number) => void;
+  readonly txsopt_default: () => number;
+  readonly txsopt_withPagination: (a: number, b: number) => number;
+  readonly __wbg_txopt_free: (a: number, b: number) => void;
+  readonly txopt_default: () => number;
+  readonly wollet_txs: (a: number, b: number) => [number, number, number, number];
+  readonly wollet_numTxs: (a: number) => [number, number, number];
+  readonly wollet_txDetails: (a: number, b: number, c: number) => [number, number, number];
+  readonly __wbg_wollet_free: (a: number, b: number) => void;
+  readonly wollet_new: (a: number, b: number) => [number, number, number];
+  readonly wollet_address: (a: number, b: number) => [number, number, number];
+  readonly wollet_dwid: (a: number) => [number, number, number, number];
+  readonly wollet_addressFullPath: (a: number, b: number) => [number, number, number, number];
+  readonly wollet_applyUpdate: (a: number, b: number) => [number, number];
+  readonly wollet_applyTransaction: (a: number, b: number) => [number, number, number];
+  readonly wollet_balance: (a: number) => [number, number, number];
+  readonly wollet_assetsOwned: (a: number) => [number, number, number];
+  readonly wollet_transactions: (a: number) => [number, number, number, number];
+  readonly wollet_transactionsPaginated: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly wollet_utxos: (a: number) => [number, number, number, number];
+  readonly wollet_txos: (a: number) => [number, number, number, number];
+  readonly wollet_bumpFeeOf: (a: number, b: number) => [number, number, number];
+  readonly wollet_replaceTxOf: (a: number, b: number) => [number, number, number];
+  readonly wollet_cpfpOf: (a: number, b: number) => [number, number, number];
+  readonly wollet_cpfpSuggestedFeerate: (a: number, b: number, c: number) => [number, number, number];
+  readonly wollet_finalize: (a: number, b: number) => [number, number, number];
+  readonly wollet_psetDetails: (a: number, b: number) => [number, number, number];
+  readonly wollet_signingScope: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly wollet_descriptor: (a: number) => [number, number, number];
+  readonly wollet_status: (a: number) => bigint;
+  readonly wollet_tip: (a: number) => number;
+  readonly wollet_neverScanned: (a: number) => number;
+  readonly wollet_isAmp0: (a: number) => number;
+  readonly __wbg_tip_free: (a: number, b: number) => void;
+  readonly tip_height: (a: number) => number;
+  readonly tip_hash: (a: number) => [number, number];
+  readonly tip_timestamp: (a: number) => number;
+  readonly __wbg_externalutxo_free: (a: number, b: number) => void;
+  readonly externalutxo_new: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+  readonly __wbg_contracttemplate_free: (a: number, b: number) => void;
+  readonly contracttemplate_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly contracttemplate_knownList: () => [number, number, number, number];
+  readonly contracttemplate_known: (a: number, b: number) => [number, number, number];
+  readonly contracttemplate_knownDescriptor: (a: number, b: number) => [number, number, number, number];
+  readonly contracttemplate_hash: (a: number) => [number, number];
+  readonly contracttemplate_selfName: (a: number) => [number, number];
+  readonly contracttemplate_version: (a: number) => bigint;
+  readonly contracttemplate_summary: (a: number) => [number, number];
+  readonly contracttemplate_describe: (a: number) => [number, number, number, number];
+  readonly __wbg_contractinstance_free: (a: number, b: number) => void;
+  readonly contractinstance_new: (a: number, b: number, c: number) => [number, number, number];
+  readonly contractinstance_scriptPubkey: (a: number) => [number, number];
+  readonly contractinstance_address: (a: number, b: number) => [number, number, number, number];
+  readonly contractinstance_addressWithPrefix: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly contractinstance_derived: (a: number) => [number, number, number, number];
+  readonly contractinstance_paths: (a: number) => [number, number, number, number];
+  readonly contractinstance_instance: (a: number) => [number, number, number, number];
+  readonly contractinstance_templateHash: (a: number) => [number, number];
+  readonly contractinstance_planDrip: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: bigint) => [number, number, number, number];
+  readonly contractinstance_dripTier: (a: number, b: bigint) => [bigint, number, number];
+  readonly __wbg_contractspend_free: (a: number, b: number) => void;
+  readonly contractspend_build: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+  readonly contractspend_walletCoins: (a: number) => [number, number, number, number];
+  readonly contractspend_inputs: (a: number) => [number, number, number, number];
+  readonly contractspend_unsignedTx: (a: number) => [number, number];
+  readonly contractspend_outputs: (a: number) => [number, number, number, number];
+  readonly contractspend_path: (a: number) => [number, number, number, number];
+  readonly contractspend_checkLocks: (a: number) => [number, number, number, number];
+  readonly __wbg_contractapproval_free: (a: number, b: number) => void;
+  readonly contractapproval_prepare: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly contractapproval_summary: (a: number) => [number, number, number, number];
+  readonly contractapproval_digest: (a: number) => [number, number];
+  readonly csfsDigest: (a: any) => [number, number, number, number];
+  readonly csfsDescribe: (a: any) => [number, number, number];
+  readonly __wbg_fees_free: (a: number, b: number) => void;
+  readonly fees_entries: (a: number) => [number, number, number];
+  readonly fees_toJSON: (a: number) => [number, number, number];
+  readonly fees_toString: (a: number) => [number, number];
+  readonly openampComputeAid: (a: any) => [number, number, number, number];
+  readonly openampTaggedHash: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly enclaveSighash: (a: number, b: number, c: number, d: any, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+  readonly decodeEnclaveSpend: (a: number, b: number, c: any, d: any) => [number, number, number];
+  readonly __wbg_openamp_free: (a: number, b: number) => void;
+  readonly openamp_new: (a: number, b: number) => number;
+  readonly openamp_computeLocalAid: (a: number, b: any) => [number, number, number, number];
+  readonly openamp_registerUser: (a: number, b: any) => any;
+  readonly openamp_getUser: (a: number, b: number, c: number) => any;
+  readonly openamp_enclaveAddress: (a: number, b: number, c: number, d: number, e: number) => any;
+  readonly openamp_balance: (a: number, b: number, c: number, d: number, e: number) => any;
+  readonly openamp_assetInfo: (a: number, b: number, c: number) => any;
+  readonly openamp_assets: (a: number) => any;
+  readonly openamp_createTransfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint, i: number, j: number) => any;
+  readonly openamp_completeTransfer: (a: number, b: number, c: number, d: any) => any;
+  readonly openamp_log: (a: number) => any;
+  readonly generateSwapSecret: () => [number, number, number];
+  readonly signer_htlcKeypair: (a: number) => [number, number, number];
+  readonly buildSeqHtlcRedeemScript: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+  readonly buildSeqHtlcClaimTx: (a: any, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+  readonly buildSeqHtlcRefundTx: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+  readonly buildCovenantFillTx: (a: any, b: number) => [number, number, number];
+  readonly buildCovenantRefundTx: (a: any, b: number) => [number, number, number];
+  readonly signer_covenantMakerAddress: (a: number, b: number, c: number) => [number, number, number];
+  readonly signer_covenantMakerDescriptor: (a: number) => [number, number, number];
+  readonly scriptToAddress: (a: number, b: number, c: number) => [number, number, number, number];
   readonly __wbg_signer_free: (a: number, b: number) => void;
   readonly signer_new: (a: number, b: number) => [number, number, number];
+  readonly signer_fromElectrumSeed: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+  readonly signer_electrumSeedType: (a: number, b: number) => [number, number];
+  readonly signer_electrumSeedHex: (a: number, b: number, c: number, d: number) => [number, number];
+  readonly signer_electrum_type: (a: number) => [number, number];
   readonly signer_sign: (a: number, b: number) => [number, number, number];
+  readonly signer_signScoped: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+  readonly signer_signOwn: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
   readonly signer_signMessage: (a: number, b: number, c: number) => [number, number, number, number];
   readonly signer_wpkhSlip77Descriptor: (a: number) => [number, number, number];
   readonly signer_getMasterXpub: (a: number) => [number, number, number];
   readonly signer_stakerPublicKey: (a: number) => [number, number, number, number];
   readonly signer_signMessageWithStakerKey: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly signer_electrumKeyoriginXpub: (a: number) => [number, number, number, number];
   readonly signer_keyoriginXpub: (a: number, b: number) => [number, number, number, number];
   readonly signer_fingerprint: (a: number) => [number, number, number, number];
-  readonly signer_mnemonic: (a: number) => number;
+  readonly signer_mnemonic: (a: number) => [number, number, number];
   readonly signer_derive_bip85_mnemonic: (a: number, b: number, c: number) => [number, number, number];
   readonly signer_xonlyPublicKeyAt: (a: number, b: number, c: number) => [number, number, number, number];
   readonly signer_signTapscript: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number, number, number];
@@ -3999,21 +4159,66 @@ export interface InitOutput {
   readonly signer_signCsfs: (a: number, b: number, c: number, d: any, e: number, f: number, g: any) => [number, number, number, number];
   readonly signer_openampXonlyPubkey: (a: number) => [number, number, number, number];
   readonly signer_openampSignSighash: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly signer_swapSecret: (a: number, b: number, c: number) => [number, number, number, number];
   readonly signer_openampSignTagged: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
   readonly signer_openampSignChallenge: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly __wbg_address_free: (a: number, b: number) => void;
-  readonly address_new: (a: number, b: number) => [number, number, number];
-  readonly address_parse: (a: number, b: number, c: number) => [number, number, number];
-  readonly address_scriptPubkey: (a: number) => number;
-  readonly address_isBlinded: (a: number) => number;
-  readonly address_isMainnet: (a: number) => number;
-  readonly address_toUnconfidential: (a: number) => number;
-  readonly address_toString: (a: number) => [number, number];
-  readonly address_QRCodeUri: (a: number, b: number) => [number, number, number, number];
-  readonly address_QRCodeText: (a: number) => [number, number, number, number];
-  readonly __wbg_addressresult_free: (a: number, b: number) => void;
-  readonly addressresult_address: (a: number) => number;
-  readonly addressresult_index: (a: number) => number;
+  readonly tapscriptSighash: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+  readonly tapscriptDescribe: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+  readonly adaptorSign: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+  readonly adaptorComplete: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly adaptorExtract: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly adaptorVerify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+  readonly __wbg_bip_free: (a: number, b: number) => void;
+  readonly bip_bip49: () => number;
+  readonly bip_bip84: () => number;
+  readonly bip_bip87: () => number;
+  readonly bip_bip86: () => number;
+  readonly bip_toString: (a: number) => [number, number];
+  readonly coinjoinUnblindOutputs: (a: number, b: number, c: number) => [number, number, number];
+  readonly coinjoinSignInputs: (a: any, b: number) => [number, number, number, number];
+  readonly __wbg_mnemonic_free: (a: number, b: number) => void;
+  readonly mnemonic_new: (a: number, b: number) => [number, number, number];
+  readonly mnemonic_toString: (a: number) => [number, number];
+  readonly mnemonic_fromEntropy: (a: number, b: number) => [number, number, number];
+  readonly mnemonic_fromRandom: (a: number) => [number, number, number];
+  readonly swapHtlcTree: (a: any) => [number, number, number];
+  readonly swapFeePotTree: (a: any) => [number, number, number];
+  readonly swapSecretHash: (a: number, b: number) => [number, number, number, number];
+  readonly swapClaimCutoffSeconds: () => number;
+  readonly swapBuildClaim: (a: any) => [number, number, number, number];
+  readonly swapFinishClaim: (a: any) => [number, number, number, number];
+  readonly swapExtractSecret: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly gatedOrderTree: (a: any) => [number, number, number];
+  readonly sequentiaDelegationScript: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+  readonly parseDelegationScript: (a: number, b: number) => [number, number, number];
+  readonly findDelegationRecords: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly buildDelegationSpendTx: (a: any, b: number) => [number, number, number];
+  readonly buildDelegationCreateTx: (a: any, b: number) => [number, number, number];
+  readonly stakeRecordSigning: (a: number, b: number, c: number) => [number, number];
+  readonly sequentiaUnbondScript: (a: number, b: number) => [number, number, number, number];
+  readonly unbondFeeCap: (a: number, b: number) => [number, number, number, number];
+  readonly buildUnbondTx: (a: any, b: number) => [number, number, number];
+  readonly buildUnbondClaimTx: (a: any, b: number) => [number, number, number];
+  readonly __wbg_wolletbuilder_free: (a: number, b: number) => void;
+  readonly wolletbuilder_new: (a: number, b: number) => number;
+  readonly wolletbuilder_withMergeThreshold: (a: number, b: number) => number;
+  readonly wolletbuilder_utxoOnly: (a: number, b: number) => number;
+  readonly wolletbuilder_withExperimentalStore: (a: number, b: any) => number;
+  readonly wolletbuilder_withTxsStore: (a: number, b: any) => number;
+  readonly wolletbuilder_setEncryptionTxsStore: (a: number, b: number) => number;
+  readonly wolletbuilder_build: (a: number) => [number, number, number];
+  readonly __wbg_assetblindingfactor_free: (a: number, b: number) => void;
+  readonly assetblindingfactor_fromString: (a: number, b: number) => [number, number, number];
+  readonly assetblindingfactor_fromBytes: (a: number, b: number) => [number, number, number];
+  readonly assetblindingfactor_zero: () => number;
+  readonly assetblindingfactor_toBytes: (a: number) => [number, number];
+  readonly assetblindingfactor_toString: (a: number) => [number, number];
+  readonly __wbg_valueblindingfactor_free: (a: number, b: number) => void;
+  readonly valueblindingfactor_fromString: (a: number, b: number) => [number, number, number];
+  readonly valueblindingfactor_fromBytes: (a: number, b: number) => [number, number, number];
+  readonly valueblindingfactor_zero: () => number;
+  readonly valueblindingfactor_toBytes: (a: number) => [number, number];
+  readonly valueblindingfactor_toString: (a: number) => [number, number];
   readonly __wbg_btcscan_free: (a: number, b: number) => void;
   readonly btcscan_balanceSats: (a: number) => bigint;
   readonly btcscan_externalNext: (a: number) => number;
@@ -4044,10 +4249,26 @@ export interface InitOutput {
   readonly xchainClaimDeadlineOk: (a: number, b: number, c: number, d: bigint) => any;
   readonly xchainSeqBroadcast: (a: number, b: number, c: number, d: number) => any;
   readonly xchainFindBtcFunding: (a: number, b: number, c: number, d: number, e: number, f: number) => any;
-  readonly __wbg_magicroutinghint_free: (a: number, b: number) => void;
-  readonly magicroutinghint_address: (a: number) => [number, number];
-  readonly magicroutinghint_amount: (a: number) => bigint;
-  readonly magicroutinghint_uri: (a: number) => [number, number];
+  readonly __wbg_transaction_free: (a: number, b: number) => void;
+  readonly transaction_new: (a: number, b: number) => [number, number, number];
+  readonly transaction_fromString: (a: number, b: number) => [number, number, number];
+  readonly transaction_fromBytes: (a: number, b: number) => [number, number, number];
+  readonly transaction_txid: (a: number) => number;
+  readonly transaction_bytes: (a: number) => [number, number];
+  readonly transaction_fee: (a: number, b: number) => bigint;
+  readonly transaction_toString: (a: number) => [number, number];
+  readonly __wbg_txid_free: (a: number, b: number) => void;
+  readonly txid_new: (a: number, b: number) => [number, number, number];
+  readonly txid_toString: (a: number) => [number, number];
+  readonly __wbg_txoutsecrets_free: (a: number, b: number) => void;
+  readonly txoutsecrets_fromExplicit: (a: number, b: bigint) => number;
+  readonly txoutsecrets_asset: (a: number) => number;
+  readonly txoutsecrets_assetBlindingFactor: (a: number) => number;
+  readonly txoutsecrets_value: (a: number) => bigint;
+  readonly txoutsecrets_valueBlindingFactor: (a: number) => number;
+  readonly txoutsecrets_isExplicit: (a: number) => number;
+  readonly txoutsecrets_assetCommitment: (a: number) => [number, number];
+  readonly txoutsecrets_valueCommitment: (a: number) => [number, number];
   readonly __wbg_network_free: (a: number, b: number) => void;
   readonly network_mainnet: () => number;
   readonly network_testnet: () => number;
@@ -4065,80 +4286,11 @@ export interface InitOutput {
   readonly network_genesisBlockHash: (a: number) => [number, number];
   readonly network_txBuilder: (a: number) => number;
   readonly network_defaultExplorerUrl: (a: number) => [number, number];
-  readonly __wbg_registry_free: (a: number, b: number) => void;
-  readonly __wbg_registrydata_free: (a: number, b: number) => void;
-  readonly __wbg_assetmeta_free: (a: number, b: number) => void;
-  readonly __wbg_registrypost_free: (a: number, b: number) => void;
-  readonly assetmeta_contract: (a: number) => number;
-  readonly assetmeta_tx: (a: number) => number;
-  readonly registrypost_new: (a: number, b: number) => number;
-  readonly registrypost_toString: (a: number) => [number, number];
-  readonly registry_new: (a: number, b: number, c: number) => any;
-  readonly registry_defaultForNetwork: (a: number, b: number) => any;
-  readonly registry_defaultHardcodedForNetwork: (a: number) => [number, number, number];
-  readonly registry_fetchWithTx: (a: number, b: number, c: number) => any;
-  readonly registry_post: (a: number, b: number) => any;
-  readonly registry_get: (a: number, b: number) => number;
-  readonly registry_getAssetOfToken: (a: number, b: number) => number;
-  readonly registry_addContracts: (a: number, b: number) => [number, number, number];
-  readonly registrydata_precision: (a: number) => number;
-  readonly registrydata_ticker: (a: number) => [number, number];
-  readonly registrydata_name: (a: number) => [number, number];
-  readonly registrydata_domain: (a: number) => [number, number];
   readonly sequentiaCoinbaseMaturity: () => number;
   readonly attributeStakingRewards: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
   readonly planRewardBatches: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
   readonly decideRewardConversion: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-  readonly sequentiaStakeScript: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly __wbg_txbuilder_free: (a: number, b: number) => void;
-  readonly txbuilder_finish: (a: number, b: number) => [number, number, number];
-  readonly txbuilder_feeRate: (a: number, b: number) => number;
-  readonly txbuilder_feeAsset: (a: number, b: number, c: bigint) => number;
-  readonly txbuilder_drainLbtcWallet: (a: number) => number;
-  readonly txbuilder_drainLbtcTo: (a: number, b: number) => number;
-  readonly txbuilder_addLbtcRecipient: (a: number, b: number, c: bigint) => [number, number, number];
-  readonly txbuilder_addRecipient: (a: number, b: number, c: bigint, d: number) => [number, number, number];
-  readonly txbuilder_addBurn: (a: number, b: bigint, c: number) => number;
-  readonly txbuilder_addExplicitRecipient: (a: number, b: number, c: bigint, d: number) => [number, number, number];
-  readonly txbuilder_addStakeOutput: (a: number, b: number, c: number, d: number, e: bigint) => [number, number, number];
-  readonly txbuilder_addDelegationOutput: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
-  readonly txbuilder_addRecordAuthorization: (a: number, b: number, c: number, d: bigint) => [number, number, number];
-  readonly txbuilder_issueAsset: (a: number, b: bigint, c: number, d: bigint, e: number, f: number) => [number, number, number];
-  readonly txbuilder_reissueAsset: (a: number, b: number, c: bigint, d: number, e: number) => [number, number, number];
-  readonly txbuilder_setWalletUtxos: (a: number, b: number, c: number) => number;
-  readonly txbuilder_toString: (a: number) => [number, number];
-  readonly txbuilder_liquidexMake: (a: number, b: number, c: number, d: bigint, e: number) => [number, number, number];
-  readonly txbuilder_liquidexTake: (a: number, b: number, c: number) => [number, number, number];
-  readonly txbuilder_addInputRangeproofs: (a: number, b: number) => number;
-  readonly stringToQr: (a: number, b: number, c: number) => [number, number, number, number];
-  readonly txbuilder_new: (a: number) => number;
-  readonly __wbg_psetdetails_free: (a: number, b: number) => void;
-  readonly __wbg_psetbalance_free: (a: number, b: number) => void;
-  readonly __wbg_psetsignatures_free: (a: number, b: number) => void;
-  readonly __wbg_issuance_free: (a: number, b: number) => void;
-  readonly __wbg_recipient_free: (a: number, b: number) => void;
-  readonly psetdetails_balance: (a: number) => number;
-  readonly psetdetails_signatures: (a: number) => [number, number];
-  readonly psetdetails_fingerprintsMissing: (a: number) => [number, number];
-  readonly psetdetails_fingerprintsHas: (a: number) => [number, number];
-  readonly psetdetails_inputsIssuances: (a: number) => [number, number];
-  readonly psetbalance_fee: (a: number) => bigint;
-  readonly psetbalance_fees: (a: number) => number;
-  readonly psetbalance_feesIn: (a: number, b: number) => bigint;
-  readonly psetbalance_balances: (a: number) => number;
-  readonly psetbalance_recipients: (a: number) => [number, number];
-  readonly psetsignatures_hasSignature: (a: number) => any;
-  readonly psetsignatures_missingSignature: (a: number) => any;
-  readonly issuance_asset: (a: number) => number;
-  readonly issuance_token: (a: number) => number;
-  readonly issuance_prevVout: (a: number) => number;
-  readonly issuance_prevTxid: (a: number) => number;
-  readonly issuance_isIssuance: (a: number) => number;
-  readonly issuance_isReissuance: (a: number) => number;
-  readonly recipient_asset: (a: number) => number;
-  readonly recipient_value: (a: number) => [number, bigint];
-  readonly recipient_address: (a: number) => number;
-  readonly recipient_vout: (a: number) => number;
+  readonly transaction_toBytes: (a: number) => [number, number];
   readonly rust_0_7_free: (a: number) => void;
   readonly rust_0_7_malloc: (a: number) => number;
   readonly rust_0_7_calloc: (a: number, b: number) => number;
@@ -4161,11 +4313,11 @@ export interface InitOutput {
   readonly __externref_table_dealloc: (a: number) => void;
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
   readonly __externref_drop_slice: (a: number, b: number) => void;
-  readonly closure2113_externref_shim: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen__convert__closures_____invoke__he4358746220713bc: (a: number, b: number) => void;
+  readonly closure2134_externref_shim: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen__convert__closures_____invoke__h3c25c7484968f562: (a: number, b: number) => void;
-  readonly closure2915_externref_shim: (a: number, b: number, c: any) => void;
-  readonly closure3762_externref_shim: (a: number, b: number, c: any, d: any) => void;
+  readonly closure2948_externref_shim: (a: number, b: number, c: any) => void;
+  readonly closure3795_externref_shim: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_start: () => void;
 }
 

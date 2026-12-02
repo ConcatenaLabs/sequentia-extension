@@ -24,7 +24,7 @@ import * as leafResting from './leaf-resting.js';
 import * as siteTrade from './site-trade.js';
 import { ORDER_FEATURES } from './market-plan.js';
 import { requestApproval } from './approvals.js';
-import { planKey, scopeWords, SCOPE_WORDS } from './psetscope.js';
+import { approvalLines } from './psetscope.js';
 
 // ---- pending approvals (src/approvals.js) ----
 export { pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed, originGone } from './approvals.js';
@@ -454,9 +454,10 @@ export async function handleDappRequest(origin, method, params = {}) {
 
     case 'signPset': {
       // What the approval shows is what every one of the wallet's signatures commits
-      // to (src/psetscope.js): a hash type other than "all" is signed only when the
-      // request declares it (`allowSighash`), "none" never, and a transaction the
-      // wallet cannot read is refused, all before any prompt.
+      // to, read by the kit from the transaction it will sign and the wallet's own
+      // records (`Wollet.signingScope`): a hash type other than "all" only when the
+      // request declares it (`allowSighash`), "none" never, and anything the wallet
+      // does not sign refused, all before any prompt.
       await requireConnected(origin);
       const psetB64 = String(params.pset ?? '');
       if (!psetB64) throw new Error('pset is required');
@@ -466,29 +467,17 @@ export async function handleDappRequest(origin, method, params = {}) {
         await requestApproval(origin, 'unlock', { text: 'Unlock your wallet to see the transaction ' + origin + ' asks you to sign.' }, async () => { await ensureOpenOrThrow(); return true; });
       }
       await ensureOpenOrThrow();
-      const plan = engine.describeSitePset(psetB64, allowSighash);
-      const meta = (h) => A.assetMeta(h);
+      const scope = engine.describeSitePset(psetB64, allowSighash);
       const amount = (atoms, h) => {
-        const m = meta(h);
+        const m = A.assetMeta(h);
         const t = m.ticker && m.ticker !== '?' ? m.ticker : String(h).slice(0, 12) + '\u2026';
         return fmtAtoms(BigInt(atoms), m.precision || 0) + ' ' + t;
       };
-      const display = { text: origin + ' asks you to sign a Sequentia transaction (PSET).', pset: psetB64.slice(0, 120) + '\u2026', rows: [] };
-      const W = SCOPE_WORDS;
-      for (const sc of plan.scope) {
-        display.rows.push([W.signature, scopeWords(sc)]);
-        display.rows.push([W.coin, amount(sc.input.atoms, sc.input.asset)]);
-        if (sc.output) {
-          const o = sc.output;
-          display.rows.push([W.payment, amount(o.atoms, o.asset) + ' ' + (o.fee ? W.feePayment : o.mine ? W.toYou : W.to(engine.scriptAddress(o.script)))]);
-        }
-      }
-      if (plan.scope.length) display.rows.push([W.signature, W.counts]);
-      display.deltas = Object.entries(plan.deltas).map(([h, v]) => ({ ticker: meta(h).ticker, atoms: String(v), precision: meta(h).precision || 0 }));
-      display.fee = plan.fee ? amount(plan.fee.atoms, plan.fee.asset) : !plan.feeCovered ? W.feeFree : W.feeUnknown;
-      // The approval page hands this back as what it showed; the signer signs only if the
-      // transaction still reads as this plan.
-      display.digest = planKey(plan);
+      const display = { text: origin + ' asks you to sign a transaction it built.', rows: approvalLines(scope, { amount, address: engine.scriptAddress }) };
+      if ((await leaves.mode()) === 'developer') display.pset = psetB64.slice(0, 120) + '\u2026';
+      // The approval page hands this back as what it showed; the kit signs only if the
+      // transaction still reads as this scope.
+      display.digest = scope.digest;
       return requestApproval(origin, 'signPset', display, async (shown) => {
         await ensureOpenOrThrow();
         return { pset: await engine.signSitePset(psetB64, allowSighash, shown) };

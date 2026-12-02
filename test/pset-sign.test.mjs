@@ -1,14 +1,14 @@
 // A website builds a PSET; this wallet has to be able to sign its own inputs
 // in it. The signer looks for THIS wallet's key origin on an input, and a site
-// cannot write one, so the wallet fills them in itself. These checks are the
-// evidence that it does, and that the approval window can still say what the
-// transaction does when the whole thing is transparent, which is what a
-// covenant settlement looks like.
+// cannot write one, so the kit's scoped signer fills them in itself, for the
+// coins the wallet holds and nothing else (Wollet.signingScope). These checks
+// are the evidence that the kit reads a transparent PSET, which is what a
+// covenant settlement looks like, and that origins come off the PSET returned.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { describeTransparent, stripBip32 } from '../src/psetbytes.js';
+import { stripBip32 } from '../src/psetbytes.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 
@@ -21,26 +21,13 @@ const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abando
 const BUYER_SPK = '0014d0c4a3ef09e997b6e99e397e518fe3e41a118ca1';
 const PSET = await readFile(new URL('./fixtures/levo-buy.pset', import.meta.url), 'utf8').then((s) => s.trim());
 
-test('a transparent PSET is readable from its bytes', () => {
-  const t = describeTransparent(PSET);
-  assert.equal(t.inputs.length, 2);
-  assert.equal(t.outputs.length, 5);
-  assert.equal(t.inputs[1].script, BUYER_SPK);
-  assert.equal(t.inputs[1].atoms, 500000000000n);
-  assert.equal(t.blindedInputs, false);
-  assert.equal(t.fee, 1000000n);
-  // Nothing is marked as ours until the wallet adds its key origins.
-  assert.deepEqual(t.deltas, {});
-  assert.equal(t.outputs[4].fee, true);
-  assert.equal(t.outputs[0].asset, '2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de');
-});
-
-test('stripping key origins leaves a PSET that still parses', () => {
-  const stripped = stripBip32(PSET);
-  const t = describeTransparent(stripped);
-  assert.equal(t.inputs.length, 2);
-  assert.equal(t.outputs.length, 5);
-  assert.equal(t.fee, 1000000n);
+test('stripping key origins leaves a PSET that still parses', async () => {
+  const mod = await import(ROOT + 'pkg/lwk_wasm.js');
+  await mod.default({ module_or_path: await readFile(ROOT + 'pkg/lwk_wasm_bg.wasm') });
+  const p = new mod.Pset(stripBip32(PSET));
+  assert.equal(p.inputs().length, 2);
+  assert.equal(p.outputs().length, 5);
+  assert.equal(stripBip32(stripBip32(PSET)), stripBip32(PSET), 'stripping is idempotent');
 });
 
 // The rest needs the wasm and a scan: the wallet only recognises its own
@@ -67,24 +54,15 @@ test('the wallet signs its own input in a site-built PSET', async (t) => {
   assert.throws(() => new Signer(new Mnemonic(MNEMONIC), net).sign(new Pset(PSET)),
     /No signature added/, 'without key origins the signer signs nothing');
 
-  // What it does now. `sign` consumes the PSET it is given, so the copy read
-  // for the approval numbers is a second one.
-  const detailed = new Pset(PSET);
-  detailed.addDetails(wollet);
-  const withDetails = describeTransparent(detailed.toString());
-  const toSign = new Pset(PSET);
-  toSign.addDetails(wollet);
-  const signed = signer.sign(toSign);
-  const out = stripBip32(signed.toString());
-  assert.ok(out.length > PSET.length, 'the signature is in the returned PSET');
-  const before = describeTransparent(PSET);
-  assert.equal(withDetails.inputs[1].mine, true, 'the buyer input is recognised as ours');
-  assert.equal(withDetails.inputs[0].mine, false, 'the covenant input is not');
-  assert.equal(before.inputs[1].mine, false);
-  // The approval window's numbers: the buyer spends payment asset and receives
-  // tokens plus change.
-  const deltas = withDetails.deltas;
-  assert.equal(deltas['aa'.repeat(32)], 10000000000n, 'tokens received');
-  assert.equal(deltas['2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de'], -25001000000n,
-    'payment asset spent, change kept');
+  // What it does now: the kit reads the transaction against the wallet's records. The fixture's
+  // buyer coin is a coin of this wallet; once spent, the kit refuses to sign it rather than read it
+  // from the PSET, and while unspent it reads it, with its amount from the wallet's records.
+  let scope = null, refusal = null;
+  try { scope = JSON.parse(wollet.signingScope(new Pset(PSET), [])); } catch (e) { refusal = String(e && e.message); }
+  if (refusal) {
+    assert.match(refusal, /input 1 spends a coin of this wallet that it does not hold unspent/);
+  } else {
+    assert.deepEqual(scope.signed.map((s) => s.index), [1], 'only the buyer input is the wallet\'s');
+    assert.equal(scope.signed[0].value, '500000000000');
+  }
 });
