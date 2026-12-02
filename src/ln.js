@@ -15,6 +15,7 @@ import {
   initSeqln, seqlnState, seqlnGetStatus, seqlnChannelInbound, seqlnNodeReceive,
   seqlnNodePay, provisionAndConnect, waitNodeReady, deviceTransportPubkey,
   registerOwnStatusKeys, closeChannelLsp, fundChannel, resumeFundChannel, approveCloseDestination,
+  setOwnCloseScripts,
 } from '../vendor/seqln.js';
 import { btc as btcLib } from '../vendor/btc.js';
 // Statically imported and injected into seqln.js: the HTML spec disallows
@@ -26,6 +27,10 @@ import { LSP } from './config.js';
 import * as A from './assets.js';
 import * as engine from './engine.js';
 import { stGet, stSet, stDel, lnInvoiceKind } from './util.js';
+
+// Every device signer built here is told the scripts of this wallet's own receive addresses, so
+// it signs a close of the wallet's channel that another device of the same wallet started.
+setOwnCloseScripts(() => engine.ownCloseScripts());
 
 let inited = false;
 let lastStatus = null;
