@@ -23,7 +23,8 @@ import { sessionMnemonic } from './vault.js';
 import { pignusSecret, xOnlyPubkey, signSchnorr } from './btcsign.js';
 import { ESPLORA, T4_API, DEFAULT_FEERATE, BTC_FEERATE } from './config.js';
 import { parseAtoms, fmtAtoms, stGet, stSet } from './util.js';
-import { describeTransparent, stripBip32 } from './psetbytes.js';
+import { describeTransparent, stripBip32, withoutKeyOrigins } from './psetbytes.js';
+import { scopePlan, planKey, readAllow, UNREADABLE } from './psetscope.js';
 import { reapplyUnseen } from '../vendor/own-txs.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
@@ -831,16 +832,13 @@ export function utxosSerialized() {
   return out;
 }
 
-// ---- signing surfaces for the website provider ----
-// Sign a PSET a website built (a DEX order, a covenant fill) and return it
-// WITHOUT finalizing or broadcasting — the site composes the rest.
-//
-// A site knows the outputs it is spending but not which of them are ours: it
-// has no xpub and no derivation paths. The signer, meanwhile, signs an input
-// only when that input carries THIS wallet's key origin. So the origins are
-// filled in here, from the wallet's own descriptor, before signing, and taken
-// back out afterwards — they say which keys this wallet derives, which is
-// nobody else's business, and neither the signature nor finalizing needs them.
+// ---- signing surfaces ----
+// Sign a PSET the wallet itself built (a staking record's funding) and return it
+// WITHOUT finalizing or broadcasting. The builder writes the wallet's key
+// origins; they are filled in again from the wallet's own descriptor and taken
+// back out afterwards, since neither the signature nor finalizing needs them.
+// A PSET a site built never comes here: it goes through `signSitePset`, which
+// signs only what its approval showed.
 export async function signPset(psetB64) {
   if (!signer) throw new Error('wallet is locked');
   return withWollet(async () => {
@@ -858,36 +856,85 @@ export async function signPset(psetB64) {
     return stripBip32(signed.toString());
   });
 }
-// What a PSET does to THIS wallet, for the approval window.
+// What a site's PSET does to THIS wallet, and what each of the wallet's
+// signatures on it would cover (src/psetscope.js): one reading, made for the
+// approval and made again on the object the signer signs.
 //
-// The wallet's own decoder handles a blinded transaction. A fully transparent
-// one it refuses ("Input #N is not blinded"), and those are exactly the
-// transactions a covenant settles, so they are read from the bytes instead —
-// with the wallet's key origins filled in first, so that what is ours can be
-// told from what is not.
-export function describePset(psetB64) {
+// Every key origin the site wrote is taken off first and the wallet's own are
+// added, so the inputs the signer signs and the inputs and outputs counted as
+// the wallet's are exactly the scripts the wallet's descriptor derives. The
+// hash type of each input is the kit's (`PsetInput.sighash()`) on that same
+// parsed PSET. Amounts are read from its bytes in the clear; a blinded
+// transaction is read with the kit's decoder, and only when every signature
+// covers everything.
+function readSite(psetB64, allow) {
+  let pset;
   try {
-    const pset = new Pset(psetB64);
-    const det = wollet.psetDetails(pset);
-    const bal = det.balance();
-    const net = bal.balances().toJSON();
+    pset = new Pset(withoutKeyOrigins(String(psetB64)));
+    pset.addDetails(wollet);
+  } catch { throw new Error(UNREADABLE); }
+  const sighash = pset.inputs().map((i) => i.sighash());
+  let t;
+  try { t = describeTransparent(pset.toString()); } catch { throw new Error(UNREADABLE); }
+  if (t.inputs.length !== sighash.length || t.outputs.length !== pset.outputs().length) throw new Error(UNREADABLE);
+  const plan = scopePlan({ inputs: t.inputs, outputs: t.outputs, sighash, allow });
+  if (!plan.readable) {
+    if (plan.narrow) throw new Error(UNREADABLE);
+    let det;
+    try { det = wollet.psetDetails(pset).balance(); } catch { throw new Error(UNREADABLE); }
     const deltas = {};
-    for (const [h, v] of Object.entries(net)) deltas[h] = String(v);
-    let fee = null;
-    try { const f = bal.fee(); if (f != null) fee = String(f); } catch {}
-    return { deltas, fee };
-  } catch {
-    try {
-      const pset = new Pset(psetB64);
-      pset.addDetails(wollet);
-      const t = describeTransparent(pset.toString());
-      const deltas = {};
-      for (const [h, v] of Object.entries(t.deltas)) if (v !== 0n) deltas[h] = String(v);
-      return { deltas, fee: t.fee == null ? null : String(t.fee), transparent: true };
-    } catch {
-      return null;
-    }
+    for (const [h, v] of Object.entries(det.balances().toJSON())) if (BigInt(v) !== 0n) deltas[h] = BigInt(v);
+    let fees = [];
+    try { fees = Object.entries(det.fees().toJSON() || {}); } catch {}
+    plan.deltas = deltas;
+    plan.feeAssetKnown = fees.length === 1;
+    plan.fee = fees.length === 1 ? { asset: fees[0][0], atoms: BigInt(fees[0][1]) } : null;
+    plan.feeCovered = true;
+    plan.blinded = true;
   }
+  return { pset, plan };
+}
+
+// The address an output's script pays, on this chain (the wallet's own address
+// gives the human-readable part), or the script itself when it is no address.
+export function scriptAddress(scriptHex) {
+  try {
+    const hrp = String(currentAddress(false).address).split('1')[0];
+    const net = { bech32: hrp, pubKeyHash: 0x6f, scriptHash: 0xc4, wif: 0xef };
+    const bytes = Uint8Array.from(String(scriptHex).match(/../g) || [], (h) => parseInt(h, 16));
+    return btc.Address(net).encode(btc.OutScript.decode(bytes));
+  } catch { return 'the script ' + scriptHex; }
+}
+
+/** The plan the approval shows for a site's PSET, or a refusal before any prompt. */
+export function describeSitePset(psetB64, allowSighash) {
+  if (!wollet) throw new Error('wallet is locked');
+  return readSite(psetB64, readAllow(allowSighash)).plan;
+}
+
+/**
+ * Sign a site's PSET as its approval showed it: the PSET is read again, on the
+ * object the signer then signs, and nothing is signed unless that reading is
+ * the plan shown (`shownKey`, `planKey` of it). Returns the PSET signed, with
+ * no key origin left on it, not finalized.
+ */
+export async function signSitePset(psetB64, allowSighash, shownKey) {
+  if (!signer) throw new Error('wallet is locked');
+  const allow = readAllow(allowSighash);
+  return withWollet(async () => {
+    const { pset, plan } = readSite(psetB64, allow);
+    if (planKey(plan) !== shownKey) throw new Error('the transaction is not the one shown; nothing was signed');
+    let signed;
+    try {
+      signed = signer.sign(pset);
+    } catch (e) {
+      if (/No signature added/i.test(String(e && e.message))) {
+        throw new Error('this wallet holds none of the inputs in that transaction');
+      }
+      throw e;
+    }
+    return stripBip32(signed.toString());
+  });
 }
 export function signMessage(message) {
   if (!signer) throw new Error('wallet is locked');

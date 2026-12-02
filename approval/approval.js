@@ -91,7 +91,8 @@ function render(a) {
       add(v < 0n ? 'You send' : 'You receive', fmtAtoms(x.atoms, x.precision) + ' ' + x.ticker);
     }
   }
-  if (d.fee != null) add('Network fee (est.)', String(d.fee) + ' atoms');
+  // The fee as an amount of its asset, or the words that say why there is no figure.
+  if (d.fee != null) add('Network fee', String(d.fee));
   // A contract spend: the engine's summary, section by section (vendor/contracts.js).
   if (Array.isArray(d.sections)) {
     for (const sec of d.sections) {

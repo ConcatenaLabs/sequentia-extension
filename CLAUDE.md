@@ -17,7 +17,8 @@ wasm. Read this before changing anything.
    the design, not a bug.
 4. **Transparent by default.** Confidential (`tsqb1…`) is opt-in per call.
 5. **Never blind-sign.** OpenAMP transfers recompute sighashes locally and
-   abort on mismatch; dapp PSETs show their decoded effect before signing.
+   abort on mismatch; dapp PSETs show their decoded effect before signing, counting
+   only what every one of the wallet's signatures covers (`src/psetscope.js`).
 
 ## Architecture invariants
 
@@ -364,6 +365,11 @@ token (already public in sequentia-web-wallet) — not a secret.
   the kit's contract engine (`src/contracts.js` hands it the request); never
   decide anything about a contract in JavaScript, and sign only the digest the
   approval page showed.
+- A site's `signPset` for each hash type on a private chain (signed as shown or refused
+  before any approval; a resting order completed by a second party):
+  `SEQUENTIAD=… PORT_BASE=… [CHROME=…] node test/regtest/signpset-scope.mjs [evidence-dir]`.
+  What a signature covers and what the approval counts is `src/psetscope.js`'s, read from
+  the PSET the signer signs (`engine.signSitePset`); never from a second reading.
 - A site's contract spend with the wallet's own coins: `SEQUENTIAD=… PIGNUS_WEB=…
   CHROME=… node test/regtest/pignus-v2.mjs` (the Pignus page, bridged to the
   router, on an anchored regtest chain); a 2-of-3 loan's take and liquidation:

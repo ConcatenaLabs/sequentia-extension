@@ -116,28 +116,60 @@ it is `leaves`. A site shows the sum as one figure and names neither part.
 `{ address, index }`. Default is the standard `tb1…` form (identical on both
 chains); `confidential: true` returns the opt-in blinded `tsqb1…` form.
 
-### `signPset({ pset })` — approval per request
+### `signPset({ pset, allowSighash? })` — approval per request
 `pset` is a base64 PSET (Elements partially signed transaction). The wallet
-shows the transaction's effect on the user's balances, signs the inputs it
-owns, and returns `{ pset }` — signed but **not** finalized or broadcast, so a
-DEX can compose partial signatures (resting orders, swaps). Per-input sighash
-flags embedded in the PSET are honored, which is what makes signed resting
-orders (SINGLE|ANYONECANPAY-style intents) possible.
+shows what signing does to the user's balances, signs the inputs it owns, and
+returns `{ pset }`, signed but **not** finalized or broadcast, so a site can
+compose partial signatures (resting orders, swaps).
 
 A site builds a PSET knowing which outputs it spends but not which of them
-belong to this wallet: it has no xpub and no derivation paths. The wallet fills
-its own key origins in before signing and takes them back out afterwards, so
-the PSET a site sends needs nothing beyond `PSBT_IN_WITNESS_UTXO` per input.
-An input the site pre-witnessed (a covenant spend, which needs no signature) is
-left exactly as it arrived. `getCapabilities().features` carries
-`pset-site-built` on builds that do this; a site that must know can check for
-it. When none of the inputs belong to this wallet the call fails with "this
-wallet holds none of the inputs in that transaction".
+belong to this wallet: it has no xpub and no derivation paths. The wallet takes
+off every key origin the PSET carries and adds its own, so the inputs it signs,
+and the inputs and outputs it counts as the user's, are exactly the scripts its
+own descriptor derives; it returns the PSET with no key origin on it. The PSET a
+site sends needs nothing beyond `PSBT_IN_WITNESS_UTXO` per input. An input the
+site pre-witnessed (a covenant spend, which needs no signature) is left exactly
+as it arrived. `getCapabilities().features` carries `pset-site-built` on builds
+that do this.
 
-A fully transparent PSET — what a covenant settlement looks like — is described
-from its bytes, since the wallet's own decoder handles blinded transactions
-only. The approval window shows the same "You send / You receive" lines either
-way.
+**What each signature covers.** Each input is signed with the hash type its
+`PSBT_IN_SIGHASH_TYPE` names, and the approval counts only what every one of the
+wallet's signatures in the request commits to:
+
+| hash type | the signature covers | the wallet |
+|---|---|---|
+| absent, `all` (0x01) | every input and output | signs |
+| `single` (0x03) | every input, the output at the input's index | signs only when declared |
+| `all\|anyonecanpay` (0x81) | every output, that input only | signs only when declared |
+| `single\|anyonecanpay` (0x83) | that input and the output at its index | signs only when declared |
+| `none` (0x02, 0x82), declared or not | no output | refuses |
+| `single` on an input with no output at its index | no output | refuses |
+| the rangeproof flag (0x40), `default` (0x00) on the wallet's segwit v0 keys, any other value | | refuses |
+
+A site declares the types it needs in `allowSighash`: one name or a list, spelt
+as the kit spells them (`"single"`, `"all|anyonecanpay"`,
+`"single|anyonecanpay"`). A resting order is signed with
+`allowSighash: "single|anyonecanpay"`. For a declared type, the approval shows
+the input given and the one output the signature covers, and says in words what
+can still change after signing; "You send" and "You receive" count only outputs
+every signature covers. The network fee is shown as an amount of its asset when
+the signatures cover the fee output; otherwise the approval says that whoever
+completes the transaction sets it. `getCapabilities().features` carries
+`pset-sighash` on builds that take `allowSighash`.
+
+**Refused with no prompt, with a reason the site can show:** a type above that
+the wallet refuses, or one the request did not declare (the reason names the
+`allowSighash` it needs); "this wallet cannot read that transaction, so it signs
+nothing" when the wallet cannot establish the amount and asset of every input it
+signs and every output those signatures cover; "this wallet holds none of the
+inputs in that transaction". A locked wallet asks to be unlocked first, then
+reads the transaction.
+
+The wallet reads the hash type from the same parsed PSET its signer signs, and
+reads the PSET again when the user approves: if it no longer reads as the plan
+shown, nothing is signed. A fully transparent PSET, what a covenant settlement
+looks like, is read from its bytes; a blinded one is read with the wallet's own
+decoder and signed only when every signature covers everything.
 
 ### `signContractSpend({ templateHash | descriptor+sources, instance, drip | request, fund?, broadcast? })` — approval per request
 A spend of a contract written with
