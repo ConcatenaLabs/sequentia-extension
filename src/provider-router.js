@@ -14,7 +14,7 @@ import * as market from './market.js';
 import * as A from './assets.js';
 import { sessionMnemonic } from './vault.js';
 import { checkSigningRequest } from './tagpolicy.js';
-import { stGet, fmtAtoms } from './util.js';
+import { stGet } from './util.js';
 import * as contracts from './contracts.js';
 import * as leaves from './leaves.js';
 import { readRequest, planSend, leafBalancesAnswer } from './leaf-request.js';
@@ -468,12 +468,7 @@ export async function handleDappRequest(origin, method, params = {}) {
       }
       await ensureOpenOrThrow();
       const scope = engine.describeSitePset(psetB64, allowSighash);
-      const amount = (atoms, h) => {
-        const m = A.assetMeta(h);
-        const t = m.ticker && m.ticker !== '?' ? m.ticker : String(h).slice(0, 12) + '\u2026';
-        return fmtAtoms(BigInt(atoms), m.precision || 0) + ' ' + t;
-      };
-      const display = { text: origin + ' asks you to sign a transaction it built.', rows: approvalLines(scope, { amount, address: engine.scriptAddress, ticker: (h) => { const m = A.assetMeta(h); return m.unnamed ? null : m.ticker; } }) };
+      const display = { text: origin + ' asks you to sign a transaction it built.', rows: approvalLines(scope, { amount: A.assetAmount, address: engine.scriptAddress, ticker: A.assetName }) };
       if ((await leaves.mode()) === 'developer') display.pset = psetB64.slice(0, 120) + '\u2026';
       // The approval page hands this back as what it showed; the kit signs only if the
       // transaction still reads as this scope.
