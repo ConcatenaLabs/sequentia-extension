@@ -371,7 +371,9 @@ token (already public in sequentia-web-wallet) — not a secret.
   `SEQUENTIAD=… PORT_BASE=… [CHROME=…] node test/regtest/signpset-scope.mjs [evidence-dir]`.
   What a signature covers and what the approval counts is the kit's (`Wollet.signingScope`),
   read from the transaction the signer signs and the wallet's records, never from a field a
-  site wrote beside it; `src/psetscope.js` only words it.
+  site wrote beside it; `src/psetscope.js` only words it. The same from a real page in
+  headless Chromium, the approval read from its own window:
+  `CHROME=… SEQUENTIAD=… SEQOBD=… node test/regtest/signpset-browser.mjs <evidence-dir> <work-dir>`.
 - A site's contract spend with the wallet's own coins: `SEQUENTIAD=… PIGNUS_WEB=…
   CHROME=… node test/regtest/pignus-v2.mjs` (the Pignus page, bridged to the
   router, on an anchored regtest chain); a 2-of-3 loan's take and liquidation:

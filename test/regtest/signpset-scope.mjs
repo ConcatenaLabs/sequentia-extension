@@ -11,8 +11,14 @@
 //  r7/r8   the wallet's coin described with another value (a commitment)
 //  r9      the wallet's coin described with another asset, under all and under a declared order
 //  r13     explicit amounts beside commitments: the approval reads the commitments, as signed
-//  r11     an issuance on the wallet's coin; r5 another coin issuing
+//  r11     an issuance on the wallet's coin; r5 another coin issuing, with its amount
+//  r12     the wallet's coin marked as a peg-in
 //  r2      a lock time
+//  K1      two fee outputs in one asset (0.001 and 0.002: a fee of 0.003), and in two assets
+//  K2      another coin's reissuance under all|anyonecanpay: not stated, the signature leaves that
+//          coin free; completed by the token's holder and mined
+//  K3      a relative lock on the signed coin, in blocks (a block refuses it until then; mined
+//          after) and in time
 //  blinded the wallet's coin blinded to its own key, payments blinded
 //  R1/R2   a change, and a resting order's payment, blinded to the wallet's own key: not counted,
 //          the note says so; mined as signed and, with SWAP, after the payment's range proof was
@@ -21,7 +27,7 @@
 //          mined; all|anyonecanpay with a coin added after; a resting order completed by a
 //          second party
 //          a key origin the site wrote is not the wallet's; a transaction other than the one shown
-//          is not signed
+//          is not signed; a plain send through the engine's own signer, mined
 //
 //   SEQUENTIAD=/path/to/sequentiad PORT_BASE=<first of 8 free ports> [CHROME=<headless shell>] \
 //     [WEB=<web wallet checkout>] [SWAP=<rangeproof-swap>] node test/regtest/signpset-scope.mjs [evidence-dir]
@@ -371,6 +377,13 @@ try {
     await refused('r7/r8 the wallet\'s coin with a value commitment for its value', { pset: serialize(d) }, /input 0 describes this wallet's coin differently from the coin the wallet holds/);
   }
   {
+    // r12: the wallet's coin marked as a peg-in (the peg-in flag of its output index).
+    const c = await coin(); next--;
+    const d = await sitePset([c], [{ address: other, amount: 9.999 }, { address: 'fee', amount: 0.001 }]);
+    set(d.inputs[0], Buffer.from([0x0f]), u32(c.vout | 0x40000000));
+    await refused('r12 the wallet\'s coin marked as a peg-in', { pset: serialize(d) }, /input 0 claims this wallet's coin is a peg-in; it signs nothing/);
+  }
+  {
     // Review A: the wallet's 10 GOLD written as 10 USDX; the site pays the wallet 10 USDX.
     const c = await coin(); next--;
     const u = await bankCoin(Y, 50);
@@ -399,7 +412,7 @@ try {
     }
     const { result, shown } = await approve('r13_explicit_beside_commitments', { pset: serialize(d) });
     say(`r13 the site's PSET says 6.999 GOLD to the wallet and 3 GOLD to the site in the clear, beside commitments to 0.001 GOLD (the wallet's script, the site's key) and 9.998 GOLD; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is included and is not counted, because the wallet cannot be sure it will be able to read it.']]);
+    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is not counted: whoever built this transaction can make it one this wallet can never read or spend.']]);
     const s = parse(result.pset);
     for (const n of [0, 1]) s.outputs[n] = s.outputs[n].filter(([k]) => !(k.length === 1 && k[0] === 0x03) && !k.equals(PROP_ASSET));
     const fin = await call('finalizepsbt', [serialize(s)]);
@@ -433,7 +446,9 @@ try {
     feeIn(d, X);
     const { result, shown } = await approve('r5_another_coin_issues', { pset: serialize(d) });
     say(`r5 the site's own token reissues 50 units in the transaction; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '3.001 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'Another coin in this transaction creates new units of an asset; none of yours are used for it.']]);
+    assert.deepEqual(shown.rows.slice(0, 2), [['You send', '3.001 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send']]);
+    assert.equal(shown.rows.length, 3);
+    assert.match(shown.rows[2][1], /^Another coin in this transaction creates \S+ \S+; none of yours are used for it\.$/, 'the issuance, with its amount and asset');
     const bank = await wcall('walletprocesspsbt', [result.pset]);
     const fin = await call('finalizepsbt', [bank.psbt]);
     assert.ok(fin.complete);
@@ -469,7 +484,7 @@ try {
     }
     const { result, shown } = await approve('blinded_site_transaction', { pset: serialize(d) });
     say(`blinded: the wallet's 10 GOLD coin blinded to its own key; 3 GOLD to the site blinded to the site's key, 6.999 GOLD change blinded to the wallet's key, 0.001 GOLD fee; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is included and is not counted, because the wallet cannot be sure it will be able to read it.']]);
+    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is not counted: whoever built this transaction can make it one this wallet can never read or spend.']]);
     const sp = parse(result.pset);
     for (const n of [0, 1]) sp.outputs[n] = sp.outputs[n].filter(([k]) => !(k.length === 1 && k[0] === 0x03) && !k.equals(PROP_ASSET));
     const fin = await call('finalizepsbt', [serialize(sp)]);
@@ -478,7 +493,7 @@ try {
   }
 
   // ---- R1 R2: payments blinded to the wallet's own key are not counted ----
-  const HIDDEN = 'A hidden payment to this wallet is included and is not counted, because the wallet cannot be sure it will be able to read it.';
+  const HIDDEN = 'A hidden payment to this wallet is not counted: whoever built this transaction can make it one this wallet can never read or spend.';
   const FEE = (a) => a + ' for the whole transaction; what your coins pay of it is in You send';
   const meU = (await call('validateaddress', [meConf])).unconfidential;
   // Another valid range proof for output n of a blinded transaction, the wallet unable to open it.
@@ -554,6 +569,90 @@ try {
     await mineHex('R2 the order, completed by another wallet', fin.hex);
   }
 
+  // ---- K1: every fee output, totalled per asset ----
+  const le64 = (n) => { const b = Buffer.alloc(8); b.writeBigInt64LE(BigInt(n)); return b; };
+  // A further fee output: the last output's map (the fee) with another amount and asset.
+  const addFee = (d, asset, atoms) => {
+    const f = d.outputs.at(-1).map(([k, v]) => [Buffer.from(k), Buffer.from(v)]);
+    set(f, Buffer.from([0x03]), le64(atoms)); set(f, PROP_ASSET, assetBytes(asset));
+    d.outputs.push(f);
+    set(d.global, Buffer.from([0x05]), Buffer.from([d.outputs.length]));
+    return d;
+  };
+  const feesIn = (tx) => tx.vout.filter((o) => o.scriptPubKey.type === 'fee').map((o) => `${o.value} ${o.asset === X ? 'GOLD' : o.asset === Y ? 'USDX' : o.asset}`);
+  {
+    const c = await coin();
+    const d = addFee(await sitePset([c], [{ address: other, amount: 3 }, { address: me, amount: 6.997 }, { address: 'fee', amount: 0.001 }]), X, 200000);
+    const { result, shown } = await approve('K1_two_fees_one_asset', { pset: serialize(d) });
+    say(`K1 two fee outputs, 0.001 and 0.002 GOLD; approval:\n    ${page(shown)}`);
+    assert.deepEqual(shown.rows, [['You send', '3.003 GOLD'], ['Network fee', FEE('0.003 GOLD')]]);
+    const tx = await mineHex('K1 two fees', (await call('finalizepsbt', [result.pset])).hex);
+    say(`  K1: the block's fee outputs: ${feesIn(tx).join(', ')}`);
+  }
+  {
+    const c = await coin();
+    const u = await bankCoin(Y, 1);
+    const d = addFee(await sitePset([c, { txid: u.txid, vout: u.vout }], [{ address: other, amount: 3 }, { address: me, amount: 6.999 }, { address: other2, amount: Number((u.amount - 0.002).toFixed(8)), asset: Y }, { address: 'fee', amount: 0.001 }]), Y, 200000);
+    const { result, shown } = await approve('K1_fees_in_two_assets', { pset: serialize(d) });
+    say(`K1 fees in two assets, 0.001 GOLD from the wallet's coin and 0.002 USDX from another wallet's; approval:\n    ${page(shown)}`);
+    // One fee row per asset, in the kit's order (by asset id).
+    assert.deepEqual(shown.rows[0], ['You send', '3.001 GOLD']);
+    assert.deepEqual(shown.rows.slice(1).sort(), [['Network fee', FEE('0.001 GOLD')], ['Network fee', FEE('0.002 USDX')]]);
+    assert.equal(shown.rows.length, 3);
+    const fin = await call('finalizepsbt', [(await wcall('walletprocesspsbt', [result.pset])).psbt]);
+    assert.ok(fin.complete);
+    const tx = await mineHex('K1 fees in two assets', fin.hex);
+    say(`  K1: the block's fee outputs: ${feesIn(tx).join(', ')}`);
+  }
+
+  // ---- K2: another input's reissuance, outside a signature that covers only its own coin ----
+  {
+    const iss = await issue(100, 1);
+    const tokU = (await wcall('listunspent')).find((x) => x.asset === iss.token);
+    const c = await coin();
+    const raw = await call('createrawtransaction', [[c, { txid: tokU.txid, vout: tokU.vout }], [{ [other]: 3, asset: X }, { [me]: 6.999, asset: X }, { [other2]: 1, asset: iss.token }, { fee: 0.001, asset: X }]]);
+    const re = await call('rawreissueasset', [raw, [{ asset_amount: 50, asset_address: other2, input_index: 1, asset_blinder: '00'.repeat(32), entropy: iss.entropy }]]);
+    const d = parse(await call('utxoupdatepsbt', [await call('converttopsbt', [re.hex])]));
+    for (const [n, o] of (await call('decoderawtransaction', [re.hex])).vout.entries()) if (o.asset && !d.outputs[n].some(([k]) => k.equals(PROP_ASSET))) set(d.outputs[n], PROP_ASSET, assetBytes(o.asset));
+    feeIn(d, X);
+    withType(d, 0, 0x81);
+    const { result, shown } = await approve('K2_reissuance_outside_the_signature', { pset: serialize(d), allowSighash: 'all|anyonecanpay' });
+    say(`K2 under all|anyonecanpay, another input reissues 50 units; approval:\n    ${page(shown)}`);
+    assert.ok(!shown.rows.some(([, v]) => /creates/.test(v)), 'no note on an input the signature leaves free');
+    assert.ok(shown.rows.some(([, v]) => /covers every payment but only this coin/.test(v)));
+    const sp = parse(result.pset);
+    sp.inputs[0] = sp.inputs[0].filter(([k]) => !(k.length === 1 && k[0] === 0x03));
+    const fin = await call('finalizepsbt', [(await wcall('walletprocesspsbt', [serialize(sp)])).psbt]);
+    assert.ok(fin.complete);
+    await mineHex('K2 completed by the token\'s holder', fin.hex);
+  }
+
+  // ---- K3: a relative lock on the signed coin ----
+  {
+    const fresh = await wcall('sendtoaddress', { address: me, amount: 10, assetlabel: X, fee_asset_label: 'bitcoin' });
+    await mine(1); await engine.sync();
+    const c = { txid: fresh, vout: await vout(fresh, me) };
+    const d = await sitePset([c], [{ address: other, amount: 3 }, { address: me, amount: 6.999 }, { address: 'fee', amount: 0.001 }]);
+    set(d.inputs[0], Buffer.from([0x10]), u32(3));
+    const { result, shown } = await approve('K3_relative_lock_blocks', { pset: serialize(d) });
+    say(`K3 the signed coin's sequence is a relative lock of 3 blocks (the coin has 1 confirmation); approval:\n    ${page(shown)}`);
+    assert.ok(shown.rows.some(([k, v]) => k === 'Note' && v === 'This transaction cannot confirm until 3 blocks after your coin of 10 GOLD confirmed.'));
+    const hex = (await call('finalizepsbt', [result.pset])).hex;
+    await assert.rejects(call('generateblock', [other, [hex]]), /bad-txns-nonfinal/);
+    say('  K3: a block now refuses it (bad-txns-nonfinal), as the note said');
+    await mine(2);
+    await mineHex('K3 two blocks later', hex);
+  }
+  {
+    const c = await coin(); next--;
+    const d = await sitePset([c], [{ address: other, amount: 3 }, { address: me, amount: 6.999 }, { address: 'fee', amount: 0.001 }]);
+    set(d.inputs[0], Buffer.from([0x10]), u32(0x0040000a));
+    const { result, shown } = await approve('K3_relative_lock_time', { pset: serialize(d) }, false);
+    say(`K3 a time-based relative lock (sequence 0x0040000a); approval (rejected):\n    ${page(shown)}`);
+    assert.ok(shown.rows.some(([k, v]) => k === 'Note' && v === 'This transaction cannot confirm until about 85 minutes after your coin of 10 GOLD confirmed.'));
+    void result;
+  }
+
   // ---- r14: declared types, signed, then changed where the approval said they could be ----
   for (const [label, t, name] of [['r14 single (0x03) declared', 0x03, 'single'], ['r14 single|anyonecanpay (0x83) declared', 0x83, 'single|anyonecanpay']]) {
     const c = await coin();
@@ -590,7 +689,7 @@ try {
     const { result, shown } = await approve('r14_resting_order', { pset: serialize(d), allowSighash: 'single|anyonecanpay' });
     say(`r14 resting order: sell 10 GOLD for 5 USDX; approval:\n    ${page(shown)}`);
     assert.deepEqual(shown.rows.filter(([k]) => ['You send', 'You receive'].includes(k)), [['You send', '10 GOLD'], ['You receive', '5 USDX']]);
-    assert.ok(shown.rows.some(([k, v]) => k === 'Note' && v === 'It stays valid until this coin is spent: to cancel the order, send this coin to yourself.'));
+    assert.ok(shown.rows.some(([k, v]) => k === 'Note' && v === 'It stays valid until this coin is spent: to cancel the order, send all your GOLD to yourself, which spends this coin too.'));
     const u = await bankCoin(Y, 6);
     const fill = await sitePset([c, { txid: u.txid, vout: u.vout }], [{ address: me, amount: 5, asset: Y }, { address: other, amount: 10 }, { address: other2, amount: Number((u.amount - 5.001).toFixed(8)), asset: Y }, { address: 'fee', amount: 0.001, asset: Y }]);
     sigOnto(result.pset, fill);
@@ -615,6 +714,16 @@ try {
     const d2 = await sitePset([c], [{ address: other, amount: 4 }, { address: me, amount: 5.999 }, { address: 'fee', amount: 0.001 }]);
     await assert.rejects(engine.signSitePset(serialize(d2), null, shownDigest), /the transaction is not the one shown; nothing was signed/);
     say('a transaction other than the one shown, handed to the kit with the shown digest: refused (the transaction is not the one shown; nothing was signed)');
+  }
+  {
+    // A standalone send through the engine's plain signer (Signer.sign, which refuses only types
+    // that cover no output): 1 GOLD to another wallet, the fee in GOLD.
+    await mine(1); await engine.sync();
+    const { txid } = await engine.sendToAddress({ chain: 'seq', asset: X, amount: String(COIN), address: other });
+    const blk = await call('generateblock', [other, [await call('getrawtransaction', [txid])]]).catch(async () => ({ hash: (await mine(1))[0] }));
+    const tx = await call('getrawtransaction', [txid, true]);
+    assert.ok(tx.confirmations > 0, 'the send is in a block');
+    say(`a standalone send through the plain signer: ${txid} in block ${blk.hash}`);
   }
   say('every case passed');
 } catch (e) {
