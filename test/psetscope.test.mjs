@@ -15,7 +15,7 @@ const address = (s) => 'addr:' + s.slice(0, 6);
 const ticker = (h) => T[h] || null;
 const out = (index, o) => ({ index, script: '0014' + String(index).repeat(4), mine: false, hiddenToWallet: false, fee: false, asset: G, value: '0', ...o });
 const coin = (o) => ({ index: 0, outpoint: 'x:0', asset: G, value: '1000000000', sighash: 1, sighashName: 'all', output: null, thisInputOnly: false, sequence: 0xffffffff, relativeLock: null, ...o });
-const scope = (o) => ({ signedTxid: 't', lockTime: 0, digest: 'd', signed: [], outputs: [], covered: [], balance: {}, coversAllOutputs: true, fees: [], coversAllInputs: true, issuances: [], ...o });
+const scope = (o) => ({ signedTxid: 't', lockTime: 0, lockTimeBinds: false, digest: 'd', signed: [], outputs: [], covered: [], balance: {}, coversAllOutputs: true, fees: [], coversAllInputs: true, issuances: [], ...o });
 const rows = (s) => approvalLines(s, { amount, address, ticker });
 const FEE = (a) => SCOPE_WORDS.feeOf(a);
 
@@ -73,18 +73,33 @@ test('a hidden payment is noted only when the signatures cover it', () => {
 });
 
 test('an issuance the kit reports (only under a signature that covers it) shows its asset and amount', () => {
-  const s = scope({ signed: [coin()], balance: { [G]: '-1' }, issuances: [{ index: 1, asset: Z, amount: '5000000000', token: U, tokenAmount: '0', reissuance: true }] });
-  assert.deepEqual(rows(s).at(-1), ['Note', 'Another coin in this transaction creates 50 cccccc…; none of yours are used for it.']);
+  const s = scope({ signed: [coin()], balance: { [G]: '-1' }, issuances: [{ index: 1, asset: G, amount: '5000000000', token: U, tokenAmount: '0', reissuance: true }] });
+  assert.deepEqual(rows(s).at(-1), ['Note', 'Another coin in this transaction creates 50 GOLD; none of yours are used for it.']);
+  // An asset this wallet has no name for: its smallest units, said so.
+  const z = scope({ signed: [coin()], balance: { [G]: '-1' }, issuances: [{ index: 1, asset: Z, amount: '5000000000', token: U, tokenAmount: '0', reissuance: false }] });
+  assert.deepEqual(rows(z).at(-1), ['Note', 'Another coin in this transaction creates 5000000000 of the smallest units of an asset this wallet has no name for (cccccccc…); none of yours are used for it.']);
   assert.ok(!rows(scope({ signed: [coin()], balance: { [G]: '-1' } })).some(([, v]) => /creates/.test(v)));
 });
 
 test('a relative lock on the signed coin, and a lock time, in plain words', () => {
   const blocks = scope({ signed: [coin({ relativeLock: { blocks: 10 } })], balance: { [G]: '-1' } });
   assert.ok(rows(blocks).some(([k, v]) => k === 'Note' && v === 'This transaction cannot confirm until 10 blocks after your coin of 10 GOLD confirmed.'));
-  const time = scope({ signed: [coin({ relativeLock: { seconds: 5120 } })], balance: { [G]: '-1' }, lockTime: 800000 });
+  const time = scope({ signed: [coin({ relativeLock: { seconds: 5120 } })], balance: { [G]: '-1' }, lockTime: 800000, lockTimeBinds: true });
   const r = rows(time);
   assert.ok(r.some(([k, v]) => k === 'Note' && v === 'This transaction cannot confirm until about 85 minutes after your coin of 10 GOLD confirmed.'));
-  assert.deepEqual(r.at(-1), ['Note', 'It cannot be confirmed before block 800000.']);
+  assert.deepEqual(r.at(-1), ['Note', 'It cannot be confirmed until after block 800000.']);
+});
+
+test('a lock time no node enforces (every sequence final) is not said', () => {
+  const s = scope({ signed: [coin()], balance: { [G]: '-1' }, lockTime: 216, lockTimeBinds: false });
+  assert.ok(!rows(s).some(([, v]) => /cannot be confirmed until/.test(v)));
+});
+
+test('no fee output under signatures that cover every output: no fee, not a fee someone else sets', () => {
+  const all = scope({ signed: [coin()], balance: { [G]: '-1' } });
+  assert.deepEqual(rows(all).filter(([k]) => k === 'Network fee'), [['Network fee', SCOPE_WORDS.feeNone]]);
+  const one = scope({ signed: [coin({ sighash: 0x03, output: 0 })], outputs: [out(0, {})], covered: [0], coversAllOutputs: false, balance: { [G]: '-1' } });
+  assert.deepEqual(rows(one).filter(([k]) => k === 'Network fee'), [['Network fee', SCOPE_WORDS.feeFree]]);
 });
 
 test('allowSighash as the kit takes it', () => {

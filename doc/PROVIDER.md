@@ -182,10 +182,13 @@ absolute amounts that count only payments every signature covers. The **Network
 fee** rows state the fee the signatures cover, one row per asset, never who pays
 it: "for the whole transaction" only when the signatures cover every output, "in
 the one payment your signature covers" when one signature covers only the fee
-output, and "not covered by your signature: whoever completes the transaction
-sets it" when they cover none. A lock time is named, and so is a relative lock
-on a coin the wallet signs (the transaction cannot confirm until so many blocks,
-or about so long, after that coin confirmed). `getCapabilities().features` carries
+output, "not covered by your signature: whoever completes the transaction sets
+it" when they cover no fee output, and "none: this transaction pays no network
+fee" when they cover every output and none is a fee. A lock time is named only
+when a node enforces it, that is when every signature commits to a sequence that
+is not final; a relative lock on a coin the wallet signs is named too (the
+transaction cannot confirm until so many blocks, or about so long, after that
+coin confirmed). `getCapabilities().features` carries
 `pset-sighash` on builds that take `allowSighash`. The approval's words are
 `src/psetscope.js`, which the web wallet's page channel uses too, so both say
 the same thing for the same transaction.

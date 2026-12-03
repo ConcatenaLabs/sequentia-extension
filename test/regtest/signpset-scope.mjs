@@ -13,7 +13,8 @@
 //  r13     explicit amounts beside commitments: the approval reads the commitments, as signed
 //  r11     an issuance on the wallet's coin; r5 another coin issuing, with its amount
 //  r12     the wallet's coin marked as a peg-in
-//  r2      a lock time
+//  r2      a lock time: named only when a signed coin's sequence makes a node enforce it (refused
+//          by blocks until then, mined after); with every sequence final, not named, mined at once
 //  K1      two fee outputs in one asset (0.001 and 0.002: a fee of 0.003), and in two assets
 //  K2      another coin's reissuance under all|anyonecanpay: not stated, the signature leaves that
 //          coin free; completed by the token's holder and mined
@@ -264,7 +265,10 @@ try {
   const meConf = engine.currentAddress(true).address;
   const other = await wcall('getnewaddress', ['', 'bech32']), other2 = await wcall('getnewaddress', ['', 'bech32']);
   const coins = [];
-  for (let k = 0; k < 24; k++) coins.push(await wcall('sendtoaddress', { address: me, amount: 10, assetlabel: X, fee_asset_label: 'bitcoin' }));
+  for (let k = 0; k < 27; k++) {
+    if (k === 20) await mine(1);   // the node's wallet spends no change behind 25 unconfirmed transactions
+    coins.push(await wcall('sendtoaddress', { address: me, amount: 10, assetlabel: X, fee_asset_label: 'bitcoin' }));
+  }
   const confCoin = await wcall('sendtoaddress', { address: meConf, amount: 10, assetlabel: X, fee_asset_label: 'bitcoin' });
   await mine(1);   // the node's wallet spends no change behind 25 unconfirmed transactions
   // The other wallet's USDX in several coins, so a case that blinds its change away leaves it others.
@@ -285,7 +289,7 @@ try {
     if (!u) throw new Error('no coin in the clear of ' + asset + ': ' + JSON.stringify(all.filter((x) => x.asset === asset).map((x) => [x.amount, x.amountblinder, x.confirmations])));
     return { txid: u.txid, vout: u.vout, amount: u.amount };
   };
-  say(`the wallet ${me} holds 24 coins of 10 GOLD in the clear and one of 10 GOLD blinded to its own key; another wallet's addresses ${other}, ${other2}`);
+  say(`the wallet ${me} holds ${coins.length} coins of 10 GOLD in the clear and one of 10 GOLD blinded to its own key; another wallet's addresses ${other}, ${other2}`);
 
   // A site's PSET over these coins: outputs [{ address | 'fee', amount, asset? }], X unless named.
   async function sitePset(ins, outs, locktime = 0) {
@@ -384,7 +388,7 @@ try {
     await refused('r12 the wallet\'s coin marked as a peg-in', { pset: serialize(d) }, /input 0 claims this wallet's coin is a peg-in; it signs nothing/);
   }
   {
-    // Review A: the wallet's 10 GOLD written as 10 USDX; the site pays the wallet 10 USDX.
+    // A: the wallet's 10 GOLD written as 10 USDX; the site pays the wallet 10 USDX.
     const c = await coin(); next--;
     const u = await bankCoin(Y, 50);
     const d = await sitePset([c, { txid: u.txid, vout: u.vout }], [{ address: me, amount: 10, asset: Y }, { address: other, amount: 10 }, { address: other2, amount: Number((u.amount - 10.001).toFixed(8)), asset: Y }, { address: 'fee', amount: 0.001, asset: Y }]);
@@ -455,15 +459,39 @@ try {
     await mineHex('r5 the transaction, completed by the token\'s holder', fin.hex);
   }
 
-  // ---- r2: a lock time ----
+  // ---- r2: a lock time, named only when a node enforces it ----
   {
-    const h = (await call('getblockcount')) + 500;
+    // Every sequence final: no node enforces the lock time, so the approval says nothing of it, and
+    // the transaction is mined at once.
+    const h = (await call('getblockcount')) + 100;
     const c = await coin();
     const d = await sitePset([c], [{ address: other, amount: 3 }, { address: me, amount: 6.999 }, { address: 'fee', amount: 0.001 }], h);
-    const { shown } = await approve('r2_lock_time', { pset: serialize(d) }, false);
-    say(`r2 a lock time of block ${h}; approval (rejected):\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows.at(-1), ['Note', `It cannot be confirmed before block ${h}.`]);
-    next--;
+    set(d.inputs[0], Buffer.from([0x10]), u32(0xffffffff));
+    const { result, shown } = await approve('r2_lock_time_not_enforced', { pset: serialize(d) });
+    say(`r2 a lock time of block ${h}, every sequence final; approval:\n    ${page(shown)}`);
+    assert.ok(!shown.rows.some(([, v]) => /cannot be confirmed/.test(v)), 'no lock-time note');
+    await mineHex('r2 every sequence final', (await call('finalizepsbt', [result.pset])).hex);
+    say(`  r2: mined at height ${await call('getblockcount')}, ${h - (await call('getblockcount'))} blocks before the lock time`);
+  }
+  {
+    // The signed coin's sequence not final: the lock time binds and the approval says so.
+    const tip = await call('getblockcount');
+    const h = tip + 3;
+    const c = await coin();
+    const d = await sitePset([c], [{ address: other, amount: 3 }, { address: me, amount: 6.999 }, { address: 'fee', amount: 0.001 }], h);
+    set(d.inputs[0], Buffer.from([0x10]), u32(0xfffffffe));
+    const { result, shown } = await approve('r2_lock_time', { pset: serialize(d) });
+    say(`r2 a lock time of block ${h}, the signed coin's sequence not final; approval:\n    ${page(shown)}`);
+    assert.deepEqual(shown.rows.at(-1), ['Note', `It cannot be confirmed until after block ${h}.`]);
+    const hex = (await call('finalizepsbt', [result.pset])).hex;
+    for (;;) {
+      const height = (await call('getblockcount')) + 1;
+      if (height > h) break;
+      await assert.rejects(call('generateblock', [other, [hex]]), /bad-txns-nonfinal/);
+      say(`  r2: block ${height} refuses it (bad-txns-nonfinal)`);
+      await mine(1);
+    }
+    await mineHex(`r2 in block ${(await call('getblockcount')) + 1}`, hex);
   }
 
   // ---- blinded: the wallet's coin blinded to its own key, payments blinded ----
@@ -508,7 +536,7 @@ try {
   } };
   const clearExplicit = (d, ns) => { for (const n of ns) d.outputs[n] = d.outputs[n].filter(([k]) => !(k.length === 1 && k[0] === 0x03) && !k.equals(PROP_ASSET)); };
   {
-    // R1 (the review's): 3 GOLD to the site and 6.999 GOLD change, both blinded, the change to the
+    // R1: 3 GOLD to the site and 6.999 GOLD change, both blinded, the change to the
     // wallet's own key (a site gets it from getAddress({ confidential: true })).
     const c = await coin();
     const otherC = await call('createblindedaddress', [other, G]);
