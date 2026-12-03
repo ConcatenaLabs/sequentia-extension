@@ -9,11 +9,14 @@ import { approvalLines, scopeWords, allowList, refusalWords, kitRefusal, SCOPE_W
 import { forbiddenIn } from '../vendor/user-trade.js';
 
 const G = 'a'.repeat(64), U = 'b'.repeat(64), Z = 'c'.repeat(64);
-const T = { [G]: 'GOLD', [U]: 'USDX' };
-// As the wallets name assets (src/assets.js assetMeta, the web wallet's alike): an asset with no
-// name gets a ticker made from the start of its id, and precision 0.
-const ticker = (h) => T[h] || h.slice(0, 8) + '…';
-const amount = (atoms, h) => (T[h] ? (Number(atoms) / 1e8).toString() : String(atoms)) + ' ' + ticker(h);
+// Q's real name, given by its owner or the registry, is the start of its id and an ellipsis.
+const Q = 'abcdef12'.padEnd(64, '0');
+const T = { [G]: 'GOLD', [U]: 'USDX', [Q]: 'abcdef12…' };
+// As the wallets answer (src/assets.js assetMeta and the router, the web wallet's alike): the
+// asset's name from the wallet's record, or no name when it has none; an asset with no record is
+// formatted by the start of its id, in its smallest units.
+const ticker = (h) => T[h] || null;
+const amount = (atoms, h) => (T[h] ? (Number(atoms) / 1e8).toString() : String(atoms)) + ' ' + (T[h] || h.slice(0, 8) + '…');
 const address = (s) => 'addr:' + s.slice(0, 6);
 const out = (index, o) => ({ index, script: '0014' + String(index).repeat(4), mine: false, hiddenToWallet: false, fee: false, asset: G, value: '0', ...o });
 const coin = (o) => ({ index: 0, outpoint: 'x:0', asset: G, value: '1000000000', sighash: 1, sighashName: 'all', output: null, thisInputOnly: false, sequence: 0xffffffff, relativeLock: null, ...o });
@@ -101,6 +104,11 @@ test('an asset with no name, which the wallets show by the start of its id, read
   assert.ok(a.some(([k, v]) => k === 'Network fee' && v === SCOPE_WORDS.feeOf(NONAME)));
   assert.ok(a.some(([k, v]) => k === 'Note' && v === 'Another coin in this transaction creates a hidden amount of an asset this wallet has no name for (cccccccc…); none of yours are used for it.'));
   assert.ok(!a.some(([, v]) => /cccccccc… /.test(v)), 'never the id as if it were a name');
+});
+
+test('a name the wallet has is the name, whatever it looks like', () => {
+  const s = scope({ signed: [coin({ asset: Q, value: '100000000' })], balance: { [Q]: '-100000000' }, fees: [{ asset: Q, value: '100000' }] });
+  assert.deepEqual(rows(s), [['You send', '1 abcdef12…'], ['Network fee', SCOPE_WORDS.feeOf('0.001 abcdef12…')]]);
 });
 
 test('a relative lock on the signed coin, and a lock time, in plain words', () => {

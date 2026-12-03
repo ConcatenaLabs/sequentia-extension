@@ -473,7 +473,7 @@ export async function handleDappRequest(origin, method, params = {}) {
         const t = m.ticker && m.ticker !== '?' ? m.ticker : String(h).slice(0, 12) + '\u2026';
         return fmtAtoms(BigInt(atoms), m.precision || 0) + ' ' + t;
       };
-      const display = { text: origin + ' asks you to sign a transaction it built.', rows: approvalLines(scope, { amount, address: engine.scriptAddress, ticker: (h) => { const t = A.assetMeta(h).ticker; return t && t !== '?' ? t : null; } }) };
+      const display = { text: origin + ' asks you to sign a transaction it built.', rows: approvalLines(scope, { amount, address: engine.scriptAddress, ticker: (h) => { const m = A.assetMeta(h); return m.unnamed ? null : m.ticker; } }) };
       if ((await leaves.mode()) === 'developer') display.pset = psetB64.slice(0, 120) + '\u2026';
       // The approval page hands this back as what it showed; the kit signs only if the
       // transaction still reads as this scope.

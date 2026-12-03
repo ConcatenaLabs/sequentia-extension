@@ -69,7 +69,8 @@ export function assetMeta(hex) {
              : { ticker: '?', name: 'Restricted asset', precision: 0 };
   }
   if (hex === POLICY_HEX) return { ticker: 'tSEQ', name: 'Sequence', precision: 8 };
-  return LABELS[hex] || REGISTRY_ASSETS[hex] || DEFAULT_ASSETS[hex] || { ticker: hex.slice(0, 8) + '…', name: 'Asset', precision: 0 };
+  // No record of the asset: shown by the start of its id, and marked as having no name.
+  return LABELS[hex] || REGISTRY_ASSETS[hex] || DEFAULT_ASSETS[hex] || { ticker: hex.slice(0, 8) + '…', name: 'Asset', precision: 0, unnamed: true };
 }
 
 // Trust signals: verified (registry-vouched), registered (known at all), or
