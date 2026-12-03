@@ -361,12 +361,10 @@ export function stakingAddressSupported(lwk){
 // A pool step's own transactions in a list, by kind: 'record' (creates a record
 // of this key: a join's or a move's), 'leave' (spends a record and makes none),
 // and 'payment' (one an unconfirmed record spends: a join's payment). History
-// never replaces any of them, nor builds a child on a record or a payment: a
-// child of a payment could spend the very coin its record spends, and either
-// takes the record out of the network and makes none. A waiting leave may be
-// hurried by a child of the coin it returns, which takes nothing out. A join's
-// payment spends only confirmed coins (paymentCoins), so nothing unconfirmed
-// stands behind it. `txs`: [{ txid, hex, height }]; `records`: records known
+// never replaces any of them, nor builds a child on a record or a payment: only
+// a pool step changes a pool step. A waiting leave may be hurried by a child of
+// the coin it returns. A join's payment spends only confirmed coins
+// (paymentCoins). `txs`: [{ txid, hex, height }]; `records`: records known
 // from elsewhere ({ txid, vout }), such as the one in force; `cache`: a Map kept
 // between calls, by txid.
 export function recordTxids(lwk, mine, txs, records = [], cache = null){
@@ -710,10 +708,9 @@ export async function stakingAddressCoins(ctx){
 
 // The coin a join spends at the staking address, when one is there: the
 // smallest confirmed coin that holds at least a full join (what a join puts in
-// plus the record's fee) and at most twice that. An unconfirmed coin is never
-// used: anyone can pay the staking address (it is public: every bond and record
-// names its key), and a payment that can still be replaced would take the
-// record out of the network with it. A coin below a full join is never used
+// plus the record's fee) and at most twice that. A record is funded only by a
+// confirmed coin, or by the coin its own join's payment makes. A coin below a
+// full join is never used
 // either, so what is kept with the pool is a full join or more. A larger coin,
 // such as a pool's payout, is not locked into a record: the join then pays an
 // exact coin from the balance, which may itself spend that larger coin. Null:
@@ -728,10 +725,8 @@ export async function keyCoinFor(ctx){
 // The coins a join's payment may spend: confirmed, explicit coins of the stake's
 // asset, largest first; the payment takes the fewest of them that cover it and
 // its fee. A join moves nothing but the stake's asset, so no other asset is
-// spent and no change comes back blinded; and nothing unconfirmed stands behind
-// it, so no payment that someone (a stranger paying the staking address, or
-// another device of the phrase) can still replace takes the record out of the
-// network with it. `coins`: [{ asset, explicit, height, atoms }], `height` null
+// spent and no change comes back blinded, and it spends no unconfirmed coin.
+// `coins`: [{ asset, explicit, height, atoms }], `height` null
 // while unconfirmed.
 export function paymentCoins(coins, policyHex){
   return coins.filter((c) => c.height != null && c.explicit && c.asset === policyHex)
@@ -843,14 +838,16 @@ export async function prepareJoin(ctx, target, opts = {}){
 // ---------------------------------------------------------------- sending, and what is kept
 
 // The one note a wallet keeps about its pool steps: the last record it sent
-// ({ txid, expiry, at, kind, signer, sent }), stored under its staking key and
+// ({ txid, expiry, at, kind, signer, sent, spends }), stored under its staking key and
 // read for that key alone. `at` is the tip it was sent at; `sent` is set once
-// the network took the record from this page. Until the last block that record
-// can be mined in is on the chain (a node drops it on connecting that block),
-// or the record is seen mined, any answer but
-// "mined" reads as a step waiting, so a partial or stale reading cannot invite
-// a second payment; afterwards the page says once that the step did not go
-// through. It holds nothing that can be signed or sent; losing it changes no
+// the network took the record from this page; `spends` is the coin the record
+// spends. Any answer but "mined" reads as a step waiting, so a partial or stale
+// reading cannot invite a second payment, until the record is known gone: where
+// the statements rule binds, once the last block it can be mined in is on the
+// chain (a node drops it on connecting that block); before it binds, a record
+// does not expire, and only a complete reading (the coin it spends unspent, or
+// spent by another transaction) or the kit's ceiling ends the note. Afterwards
+// the page says once that the step did not go through. It holds nothing that can be signed or sent; losing it changes no
 // coin.
 export const LAST_RECORD_KEY = 'swk.sequentia.lastRecord';
 // What the page says once, a list under the staking key: { kind: 'dropped' }
@@ -876,7 +873,8 @@ function readNote(ctx){
   const n = readStore(ctx, noteKey(ctx), null);
   if (n == null) return null;
   const ok = typeof n === 'object' && /^[0-9a-f]{64}$/.test(String(n.txid)) && Number.isInteger(n.at) && n.at >= 0
-    && (n.expiry == null || (Number.isInteger(n.expiry) && n.expiry > 0));
+    && (n.expiry == null || (Number.isInteger(n.expiry) && n.expiry > 0))
+    && (n.spends == null || (/^[0-9a-f]{64}$/.test(String(n.spends.txid)) && Number.isInteger(n.spends.vout) && n.spends.vout >= 0));
   if (!ok){ writeStore(ctx, noteKey(ctx), null); return null; }
   return n;
 }
@@ -936,6 +934,18 @@ export const JOIN_HALF = 'The network did not take the membership, and this step
 export const STEP_WAITS = 'A step with a pool is already waiting for the network, or this wallet is in a pool now. '
   + 'Nothing was sent.';
 function refuseNotNow(){ const e = new Error(STEP_WAITS); e.code = 'not-now'; throw e; }
+// The coin a record transaction spends (a join's coin, or the record a move
+// spends): what tells, before the statements rule binds, whether it can still
+// be mined. Null when it cannot be read.
+function firstInput(hex){
+  try { const i = parseTx(hex).inputs[0]; return i ? { txid: i.txid, vout: i.vout } : null; } catch { return null; }
+}
+// Whether nodes drop a record whose statement has expired at `height`: only
+// where this network's rule height is known and reached (`ctx.statementRuleHeight`).
+function ruleBindsAt(ctx, height){
+  const rule = ctx.statementRuleHeight;
+  return rule != null && Number(rule) <= Number(height);
+}
 function markSent(ctx, txid){
   const n = readStore(ctx, noteKey(ctx), null);
   if (n && n.txid === txid) writeStore(ctx, noteKey(ctx), { ...n, sent: true });
@@ -948,7 +958,8 @@ function markSent(ctx, txid){
 export async function sendJoin(ctx, p){
   const s = await stakingState(ctx);
   if (s.state !== 'none') refuseNotNow();
-  writeStore(ctx, noteKey(ctx), { txid: p.createTxid, expiry: p.expiry ?? null, at: Number(s.tip), kind: 'join', signer: p.signer, sent: false });
+  writeStore(ctx, noteKey(ctx), { txid: p.createTxid, expiry: p.expiry ?? null, at: Number(s.tip), kind: 'join', signer: p.signer, sent: false,
+    spends: firstInput(p.createHex) });
   let authTxid = p.authTxid;
   if (!p.keyCoin){
     try { authTxid = await ctx.broadcast(p.authHex); }
@@ -970,7 +981,8 @@ export async function sendJoin(ctx, p){
 export async function sendMove(ctx, built, plan){
   const s = await stakingState(ctx);
   if (s.state !== 'in-pool' || s.waiting || !s.record || s.record.txid !== plan.record.txid) refuseNotNow();
-  writeStore(ctx, noteKey(ctx), { txid: built.txid, expiry: built.expiryHeight ?? null, at: Number(s.tip), kind: 'move', signer: plan.target, sent: false });
+  writeStore(ctx, noteKey(ctx), { txid: built.txid, expiry: built.expiryHeight ?? null, at: Number(s.tip), kind: 'move', signer: plan.target, sent: false,
+    spends: firstInput(built.rawHex) });
   let txid;
   try { txid = await ctx.broadcast(built.rawHex); }
   catch (e) { if (nodeRefused(e)) writeStore(ctx, noteKey(ctx), null); throw e; }
@@ -1023,8 +1035,25 @@ export async function stakingState(ctx){
     // Asked of the chain directly: mined (even if moved or left since), waiting, or unknown to it.
     let st;
     try { st = await json(ctx, `/tx/${note.txid}/status`); } catch { return { state: 'unknown' }; }
+    // Gone, and so no longer guarded: past the last block it could be mined in,
+    // unknown to the chain, and either nodes drop it there (the statements rule
+    // binds by then), or the note has reached the kit's ceiling, or a complete
+    // reading shows it is not waiting: the coin it spends is unspent, or spent
+    // by another transaction. Before the rule binds a record does not expire, so
+    // its expiry alone ends nothing.
+    let gone = false;
+    const last = noteLastHeight(note, tip);
+    if (!st && tip >= last){
+      if (ruleBindsAt(ctx, last + 1) || tip >= Number(note.at) + RECORD_MAX_EXPIRY_BLOCKS) gone = true;
+      else if (note.spends){
+        let os;
+        try { os = await json(ctx, `/tx/${note.spends.txid}/outspend/${note.spends.vout}`); } catch { return { state: 'unknown' }; }
+        if (!os) return { state: 'unknown' };
+        gone = !os.spent || os.txid !== note.txid;
+      }
+    }
     if (st && st.confirmed) clearNote(ctx, note);
-    else if (st || tip < noteLastHeight(note, tip)){
+    else if (!gone){
       if (out.state === 'none' || (out.state === 'in-pool' && !out.waiting)){
         const w = { txid: note.txid, signer: note.signer, expiry: note.expiry != null ? noteLastHeight(note, tip) : null,
                     kind: note.kind, unseen: true };

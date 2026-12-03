@@ -662,6 +662,27 @@ if (MODE === 'block-one') {
     await leave('leave 4');
   }
 
+  // ---- a note an earlier build wrote (no `spends`) ------------------------------------------
+  // Where nodes drop records at expiry it ends there; where they do not yet, it holds the wallet in
+  // "waiting" (no second payment is invited) until a reading or the kit's ceiling ends it.
+  {
+    const tip = await seq.call('getblockcount');
+    const fake = 'ab'.repeat(32);
+    const key = `${SR.LAST_RECORD_KEY}.${controller}`;
+    globalThis.localStorage.setItem(key, JSON.stringify({ txid: fake, expiry: tip + 2, at: tip, kind: 'join', signer: P, sent: true }));
+    while ((await seq.call('getblockcount')) <= tip + 3) await produce();
+    const st = await stateNow();
+    if (await ruleBinds()) {
+      assert.equal(st.state, 'none', 'past its expiry where the rule binds: ended');
+      assert.deepEqual(st.notices.map((n) => n.kind), ['dropped']);
+    } else {
+      assert.equal(st.state, 'waiting', 'before the rule binds: still guarded, no new join offered');
+      assert.ok(st.waiting && st.waiting.unseen && st.waiting.txid === fake);
+      globalThis.localStorage.removeItem(key);
+    }
+    results.runs.oldNote = st.state;
+  }
+
   // ---- two wallets of one phrase join at once ----------------------------------------
   // Each with its own store, each from its own coin at the staking address, both passing their
   // reading before either record is sent. One record is mined; the other waits, and both read

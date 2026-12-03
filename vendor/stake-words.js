@@ -151,12 +151,12 @@ export const STAKE_WORDS = Object.freeze({
   rowStakeStep: 'A step with a pool, waiting for the network. Nothing here can change it: the Stake tab shows where it stands.',
   // A join's payment spends confirmed, explicit tSEQ only: when the wallet holds the rest on the
   // chain but not yet in such coins, where it is, and what to do.
-  joinCoinsArriving: 'Some of the tSEQ this join needs is not in a block yet: you can join once it is, in about a minute.',
+  joinCoinsArriving: 'Some of the tSEQ this join needs is not in a block yet: try again once it is, in about a minute.',
   // All of it, once all of it is in a block: a payment spends every tSEQ coin, those not in a block
   // yet included, and returns its change confidential.
   joinCoinsConfidential: 'Some of the tSEQ this join needs is held in confidential coins, which a join cannot spend: once all of '
-    + 'your tSEQ is in a block, send all of it to your usual address, the one on the Receive tab, and you can join once that payment '
-    + 'is in a block, in about a minute.',
+    + 'your tSEQ is in a block, send all of it to your usual address, the one on the Receive tab, and try again once that payment '
+    + 'is in a block.',
   // The wallet does not hold what the join and its fee need, on the chain or anywhere it can move it
   // from. The figure is the kit's, which leaves out the payment's own fee while the coins do not
   // cover what it pays: a floor, so "at least".

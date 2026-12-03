@@ -676,9 +676,8 @@ function priced(h) { try { return Number(A.feeRateFor(h)) > 0; } catch { return 
 
 // A pool step's own transactions, by kind (stake-records.js recordTxids): 'record' (a join's or a
 // move's), 'payment' (the payment a waiting record spends) and 'leave'. A record and a payment are
-// never sped up here, by hand or by default mode, and their History rows say so: each goes through,
-// or the network drops it at its expiry and its coin is the wallet's again. A waiting leave may be
-// sped up like any payment (a child of the coin it returns takes nothing out of the network).
+// never sped up here, by hand or by default mode, and their History rows say so: only a pool step
+// changes a pool step. A waiting leave may be sped up like any payment.
 let knownRecords = () => [];
 export function setKnownRecords(fn) { knownRecords = fn; }   // the membership in force (src/staking.js)
 const _recordTxCache = new Map();

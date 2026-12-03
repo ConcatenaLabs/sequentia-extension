@@ -663,6 +663,44 @@ async function main() {
     check('F: left', (await delegationOf(w.key)) == null);
     await close();
   }
+
+  // ---- G: a join whose tSEQ is held in confidential coins, then not in a block yet -------------
+  {
+    note('== G: a join\'s coins: confidential, then not in a block yet');
+    const g = { phrase: await engine.randomMnemonic(12) };
+    await engine.openFromPhrase(g.phrase);
+    const gConf = engine.currentAddress(true).address, gClear = engine.currentAddress(false).address;
+    // E pays G 5 tSEQ at G's confidential address, in a block.
+    await engine.openFromPhrase(wallets.E.phrase); await engine.syncFresh();
+    const p1 = await engine.withWollet(async () => engine.getNetwork().txBuilder()
+      .addLbtcRecipient(new lwk.Address(gConf), 5n * BigInt(COIN)).feeRate(2000).finish(engine.getWollet()).toString());
+    await mined([(await engine.broadcastRaw({ psetB64: await engine.signPset(p1) })).txid], 'G: 5 tSEQ, confidential');
+    const page = await launch('G');
+    await importWallet(page, g);
+    await page.click('[data-tab=stake]');
+    await page.waitFor("!!document.querySelector('#stakeSigner') && !document.querySelector('#btnDelegate').disabled", 120000);
+    const ask = async () => {
+      await page.eval("document.querySelector('#stakeMsg').textContent = ''");
+      await page.set('stakeSigner', P);
+      await page.click('#btnDelegate');
+      return page.waitFor("(document.querySelector('#stakeMsg')||{}).textContent", 120000);
+    };
+    const said1 = await ask();
+    check('G: tSEQ held in confidential coins: said, with the way forward', said1 === SW.joinCoinsConfidential, said1);
+    check('G: nothing sent', (await mempool()).length === 0);
+    await shot(page, 'G1-join-confidential-coins');
+    // E pays G 3 tSEQ at its usual address, not in a block yet.
+    await engine.openFromPhrase(wallets.E.phrase); await engine.syncFresh();
+    const p2 = await engine.withWollet(async () => engine.getNetwork().txBuilder()
+      .addExplicitRecipient(new lwk.Address(gClear), 3n * BigInt(COIN), new lwk.AssetId(policyAsset)).feeRate(2000).finish(engine.getWollet()).toString());
+    const pending = (await engine.broadcastRaw({ psetB64: await engine.signPset(p2) })).txid;
+    const said2 = await ask();
+    check('G: tSEQ not in a block yet: said, try again once it is', said2 === SW.joinCoinsArriving, said2);
+    check('G: nothing more sent', JSON.stringify(await mempool()) === JSON.stringify([pending]));
+    await shot(page, 'G2-join-coins-not-in-a-block');
+    await mined([pending], 'G: the 3 tSEQ, in a block');
+    await close();
+  }
 }
 
 try { await main(); }

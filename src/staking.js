@@ -619,8 +619,7 @@ export function stakeCtx() {
     esplora: (p) => fetch(ESPLORA + p, { cache: 'no-store' }),
     // Every staking transaction is applied to the wallet's view as it is sent (and kept for the
     // replay of the wallet's own sends until a scan returns it), as any payment of the wallet's is:
-    // a record spends a coin at the staking address, and until a scan has seen it that coin would
-    // read as spendable, so a Speed up or a send could take it and the record with it. A record
+    // the coin a record spends is spent in the wallet's view from the moment it is sent. A record
     // the network drops is forgotten there (forgetOwnTx) and the wallet is scanned again.
     broadcast: async (hex) => (await broadcastOwnHex(hex)).txid,
     // A record the network dropped is never brought back by the wallet's replay of its own sends.
