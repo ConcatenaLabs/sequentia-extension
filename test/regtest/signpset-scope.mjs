@@ -452,7 +452,9 @@ try {
     say(`r5 the site's own token reissues 50 units in the transaction; approval:\n    ${page(shown)}`);
     assert.deepEqual(shown.rows.slice(0, 2), [['You send', '3.001 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send']]);
     assert.equal(shown.rows.length, 3);
-    assert.match(shown.rows[2][1], /^Another coin in this transaction creates \S+ \S+; none of yours are used for it\.$/, 'the issuance, with its amount and asset');
+    // The reissued asset has no name in either wallet, which show it by the start of its id: the
+    // note counts it in its smallest units and says so.
+    assert.deepEqual(shown.rows[2], ['Note', `Another coin in this transaction creates 5000000000 of the smallest units of an asset this wallet has no name for (${iss.asset.slice(0, 8)}…); none of yours are used for it.`]);
     const bank = await wcall('walletprocesspsbt', [result.pset]);
     const fin = await call('finalizepsbt', [bank.psbt]);
     assert.ok(fin.complete);

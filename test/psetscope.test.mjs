@@ -10,9 +10,11 @@ import { forbiddenIn } from '../vendor/user-trade.js';
 
 const G = 'a'.repeat(64), U = 'b'.repeat(64), Z = 'c'.repeat(64);
 const T = { [G]: 'GOLD', [U]: 'USDX' };
-const amount = (atoms, h) => (Number(atoms) / 1e8).toString() + ' ' + (T[h] || h.slice(0, 6) + '…');
+// As the wallets name assets (src/assets.js assetMeta, the web wallet's alike): an asset with no
+// name gets a ticker made from the start of its id, and precision 0.
+const ticker = (h) => T[h] || h.slice(0, 8) + '…';
+const amount = (atoms, h) => (T[h] ? (Number(atoms) / 1e8).toString() : String(atoms)) + ' ' + ticker(h);
 const address = (s) => 'addr:' + s.slice(0, 6);
-const ticker = (h) => T[h] || null;
 const out = (index, o) => ({ index, script: '0014' + String(index).repeat(4), mine: false, hiddenToWallet: false, fee: false, asset: G, value: '0', ...o });
 const coin = (o) => ({ index: 0, outpoint: 'x:0', asset: G, value: '1000000000', sighash: 1, sighashName: 'all', output: null, thisInputOnly: false, sequence: 0xffffffff, relativeLock: null, ...o });
 const scope = (o) => ({ signedTxid: 't', lockTime: 0, lockTimeBinds: false, digest: 'd', signed: [], outputs: [], covered: [], balance: {}, coversAllOutputs: true, fees: [], coversAllInputs: true, issuances: [], ...o });
@@ -79,6 +81,26 @@ test('an issuance the kit reports (only under a signature that covers it) shows 
   const z = scope({ signed: [coin()], balance: { [G]: '-1' }, issuances: [{ index: 1, asset: Z, amount: '5000000000', token: U, tokenAmount: '0', reissuance: false }] });
   assert.deepEqual(rows(z).at(-1), ['Note', 'Another coin in this transaction creates 5000000000 of the smallest units of an asset this wallet has no name for (cccccccc…); none of yours are used for it.']);
   assert.ok(!rows(scope({ signed: [coin()], balance: { [G]: '-1' } })).some(([, v]) => /creates/.test(v)));
+});
+
+test('an asset with no name, which the wallets show by the start of its id, reads as such in every row', () => {
+  const NONAME = '5000000000 of the smallest units of an asset this wallet has no name for (cccccccc…)';
+  const s = scope({
+    signed: [coin({ asset: Z, value: '5000000000', sighash: 0x83, sighashName: 'single|anyonecanpay', output: 0, thisInputOnly: true })],
+    outputs: [out(0, { mine: true, asset: Z, value: '5000000000' })],
+    covered: [0], balance: { [Z]: '0' }, coversAllOutputs: false, coversAllInputs: false,
+  });
+  const r = rows(s);
+  assert.deepEqual(r[1], ['Your coin it spends', NONAME]);
+  assert.deepEqual(r[2], ['The one payment it covers', NONAME + ' to this wallet']);
+  assert.deepEqual(r[3], ['Note', 'It stays valid until this coin is spent: to cancel the order, send all of that asset to yourself, which spends this coin too.']);
+  const all = scope({ signed: [coin()], balance: { [G]: '-1', [Z]: '5000000000' }, fees: [{ asset: Z, value: '5000000000' }],
+    issuances: [{ index: 1, asset: Z, amount: null, token: U, tokenAmount: '0', reissuance: true }] });
+  const a = rows(all);
+  assert.ok(a.some(([k, v]) => k === 'You receive' && v === NONAME));
+  assert.ok(a.some(([k, v]) => k === 'Network fee' && v === SCOPE_WORDS.feeOf(NONAME)));
+  assert.ok(a.some(([k, v]) => k === 'Note' && v === 'Another coin in this transaction creates a hidden amount of an asset this wallet has no name for (cccccccc…); none of yours are used for it.'));
+  assert.ok(!a.some(([, v]) => /cccccccc… /.test(v)), 'never the id as if it were a name');
 });
 
 test('a relative lock on the signed coin, and a lock time, in plain words', () => {
