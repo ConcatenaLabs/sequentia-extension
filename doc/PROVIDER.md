@@ -116,28 +116,94 @@ it is `leaves`. A site shows the sum as one figure and names neither part.
 `{ address, index }`. Default is the standard `tb1…` form (identical on both
 chains); `confidential: true` returns the opt-in blinded `tsqb1…` form.
 
-### `signPset({ pset })` — approval per request
+### `signPset({ pset, allowSighash? })` — approval per request
 `pset` is a base64 PSET (Elements partially signed transaction). The wallet
-shows the transaction's effect on the user's balances, signs the inputs it
-owns, and returns `{ pset }` — signed but **not** finalized or broadcast, so a
-DEX can compose partial signatures (resting orders, swaps). Per-input sighash
-flags embedded in the PSET are honored, which is what makes signed resting
-orders (SINGLE|ANYONECANPAY-style intents) possible.
+shows what its signatures would commit the user to, signs the inputs that spend
+its own coins, and returns `{ pset }`, signed but **not** finalized or
+broadcast, so a site can compose partial signatures (resting orders, swaps).
 
-A site builds a PSET knowing which outputs it spends but not which of them
-belong to this wallet: it has no xpub and no derivation paths. The wallet fills
-its own key origins in before signing and takes them back out afterwards, so
-the PSET a site sends needs nothing beyond `PSBT_IN_WITNESS_UTXO` per input.
-An input the site pre-witnessed (a covenant spend, which needs no signature) is
-left exactly as it arrived. `getCapabilities().features` carries
-`pset-site-built` on builds that do this; a site that must know can check for
-it. When none of the inputs belong to this wallet the call fails with "this
-wallet holds none of the inputs in that transaction".
+**What the approval shows is what is signed.** The wallet kit reads the PSET
+(`Wollet.signingScope`) from two things only: the transaction its signer will
+sign, as the signer extracts it, and the wallet's own records. Nothing a site
+writes beside the transaction is shown as a fact:
 
-A fully transparent PSET — what a covenant settlement looks like — is described
-from its bytes, since the wallet's own decoder handles blinded transactions
-only. The approval window shows the same "You send / You receive" lines either
-way.
+- The wallet signs exactly the inputs that spend coins it holds unspent, found
+  by outpoint; each coin's asset and amount are the wallet's records. An input
+  whose `PSBT_IN_WITNESS_UTXO` is not the wallet's stored output, or that names a
+  coin of the wallet's it does not hold unspent, is refused.
+- Each output is read from the transaction as signed, witnesses aside: a
+  commitment whenever the PSET carries one, whatever explicit amount sits beside
+  it. A payment counts as received only when its script is the wallet's and its
+  amount is in the clear. A blinded payment to the wallet is not counted: opening
+  it takes its range proof, which no signature covers, so whoever completes the
+  transaction could replace it with one the wallet cannot open. The approval
+  says so in a note.
+- Every fee output (an output with no script) the signatures cover is read; each
+  must be in the clear, or nothing is signed; they are totalled per asset.
+- A fact about another input or an output is stated only when every one of the
+  wallet's signatures commits to it: another coin's issuance is named, with its
+  asset and amount, only when the signatures cover every input; a hidden payment
+  only when they cover that payment.
+- A coin of the wallet's that would issue an asset, or that claims to be a
+  peg-in, is refused.
+
+A site builds a PSET knowing which coins it spends but not which keys the wallet
+derives. The kit takes every key origin off the PSET, adds the wallet's own for
+the coins it signs, and takes them off again before the PSET goes back, so the PSET
+a site sends needs nothing beyond `PSBT_IN_WITNESS_UTXO` per input. An input the
+site pre-witnessed (a covenant spend, which needs no signature) is left exactly
+as it arrived. `getCapabilities().features` carries `pset-site-built` on builds
+that do this.
+
+**What each signature covers.** Each of the wallet's coins is signed with the
+hash type its `PSBT_IN_SIGHASH_TYPE` names, and the approval counts only what
+every one of the wallet's signatures in the request commits to:
+
+| hash type | the signature covers | the wallet |
+|---|---|---|
+| absent, `all` (0x01) | every input and output | signs |
+| `single` (0x03) | every input, the output at the input's index | signs only when declared |
+| `all\|anyonecanpay` (0x81) | every output, that input only | signs only when declared |
+| `single\|anyonecanpay` (0x83) | that input and the output at its index | signs only when declared |
+| `none` (0x02, 0x82), declared or not | no output | refuses |
+| `single` on an input with no output at its index | no output | refuses |
+| the rangeproof flag (0x40), `default` (0x00) on the wallet's segwit v0 keys, any other value | | refuses |
+
+A site declares the types it needs in `allowSighash`: one name or a list, spelt
+as the kit spells them (`"single"`, `"all|anyonecanpay"`,
+`"single|anyonecanpay"`). A resting order is signed with
+`allowSighash: "single|anyonecanpay"`; its approval says that the signature stays
+valid until that coin is spent, so sending all of that asset to yourself, which
+spends that coin too, cancels the order. For a declared type the approval shows the
+coin the signature spends and the one payment it covers, and says in words what
+can still change after signing. **You send** is everything that leaves the
+wallet, its part of the fee included, and **You receive** what reaches it:
+absolute amounts that count only payments every signature covers. The **Network
+fee** rows state the fee the signatures cover, one row per asset, never who pays
+it: "for the whole transaction" only when the signatures cover every output, "in
+the one payment your signature covers" when one signature covers only the fee
+output, "not covered by your signature: whoever completes the transaction sets
+it" when they cover no fee output, and "none: this transaction pays no network
+fee" when they cover every output and none is a fee. A lock time is named only
+when a node enforces it, that is when every signature commits to a sequence that
+is not final; a relative lock on a coin the wallet signs is named too (the
+transaction cannot confirm until so many blocks, or about so long, after that
+coin confirmed). `getCapabilities().features` carries
+`pset-sighash` on builds that take `allowSighash`. The approval's words are
+`src/psetscope.js`, which the web wallet's page channel uses too, so both say
+the same thing for the same transaction.
+
+**Refused with no prompt, with a reason the site can show:** a hash type the
+wallet refuses or the request did not declare (the reason names the
+`allowSighash` it needs); "this wallet cannot read that transaction, so it signs
+nothing" when the PSET gives no transaction; "this wallet holds none of the
+inputs in that transaction"; a coin described differently from the coin the
+wallet holds; a coin it does not hold unspent; an issuance or a peg-in on its
+coin; a fee output whose amount is not in the clear. The kit refuses with a code; the wallet's sentences for them are
+`src/psetscope.js` `refusalWords`. A locked wallet asks to be unlocked first, then reads the transaction.
+
+When the user approves, the kit reads the PSET again (`Signer.signScoped`) and
+signs nothing unless it gives the same reading the approval showed.
 
 ### `signContractSpend({ templateHash | descriptor+sources, instance, drip | request, fund?, broadcast? })` — approval per request
 A spend of a contract written with

@@ -23,7 +23,8 @@ import { sessionMnemonic } from './vault.js';
 import { pignusSecret, xOnlyPubkey, signSchnorr } from './btcsign.js';
 import { ESPLORA, T4_API, DEFAULT_FEERATE, BTC_FEERATE } from './config.js';
 import { parseAtoms, fmtAtoms, stGet, stSet } from './util.js';
-import { describeTransparent, stripBip32 } from './psetbytes.js';
+import { stripBip32 } from './psetbytes.js';
+import { allowList, refusalWords, kitRefusal, UNREADABLE } from './psetscope.js';
 import { reapplyUnseen } from '../vendor/own-txs.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
@@ -831,24 +832,22 @@ export function utxosSerialized() {
   return out;
 }
 
-// ---- signing surfaces for the website provider ----
-// Sign a PSET a website built (a DEX order, a covenant fill) and return it
-// WITHOUT finalizing or broadcasting — the site composes the rest.
-//
-// A site knows the outputs it is spending but not which of them are ours: it
-// has no xpub and no derivation paths. The signer, meanwhile, signs an input
-// only when that input carries THIS wallet's key origin. So the origins are
-// filled in here, from the wallet's own descriptor, before signing, and taken
-// back out afterwards — they say which keys this wallet derives, which is
-// nobody else's business, and neither the signature nor finalizing needs them.
+// ---- signing surfaces ----
+// Sign a PSET the wallet itself built (a staking record's funding) and return it
+// WITHOUT finalizing or broadcasting: the kit signs only the inputs that spend
+// the wallet's own unspent coins, each as the wallet holds it, and the key
+// origins it adds are taken back out afterwards.
+// A PSET a site built never comes here: it goes through `signSitePset`, which
+// signs only what its approval showed.
 export async function signPset(psetB64) {
   if (!signer) throw new Error('wallet is locked');
   return withWollet(async () => {
     const pset = new Pset(psetB64);
-    pset.addDetails(wollet);
     let signed;
     try {
-      signed = signer.sign(pset);
+      // Only the wallet's own unspent coins, each as the wallet holds it, with "all" (the kit's
+      // Signer.signOwn).
+      signed = kitWords(() => signer.signOwn(wollet, pset, []));
     } catch (e) {
       if (/No signature added/i.test(String(e && e.message))) {
         throw new Error('this wallet holds none of the inputs in that transaction');
@@ -858,37 +857,53 @@ export async function signPset(psetB64) {
     return stripBip32(signed.toString());
   });
 }
-// What a PSET does to THIS wallet, for the approval window.
-//
-// The wallet's own decoder handles a blinded transaction. A fully transparent
-// one it refuses ("Input #N is not blinded"), and those are exactly the
-// transactions a covenant settles, so they are read from the bytes instead —
-// with the wallet's key origins filled in first, so that what is ours can be
-// told from what is not.
-export function describePset(psetB64) {
-  try {
-    const pset = new Pset(psetB64);
-    const det = wollet.psetDetails(pset);
-    const bal = det.balance();
-    const net = bal.balances().toJSON();
-    const deltas = {};
-    for (const [h, v] of Object.entries(net)) deltas[h] = String(v);
-    let fee = null;
-    try { const f = bal.fee(); if (f != null) fee = String(f); } catch {}
-    return { deltas, fee };
-  } catch {
-    try {
-      const pset = new Pset(psetB64);
-      pset.addDetails(wollet);
-      const t = describeTransparent(pset.toString());
-      const deltas = {};
-      for (const [h, v] of Object.entries(t.deltas)) if (v !== 0n) deltas[h] = String(v);
-      return { deltas, fee: t.fee == null ? null : String(t.fee), transparent: true };
-    } catch {
-      return null;
-    }
+// What a site's PSET commits this wallet to, and its signature, are the kit's
+// (`Wollet.signingScope`, `Signer.signScoped`): read from the transaction the
+// signer will sign and from the wallet's own records, never from a field the
+// site wrote beside it (src/psetscope.js turns the answer into words).
+/** The kit's signing scope for a site's PSET (parsed JSON), or a refusal before any prompt. */
+export function describeSitePset(psetB64, allowSighash) {
+  if (!wollet) throw new Error('wallet is locked');
+  let pset;
+  try { pset = new Pset(String(psetB64)); } catch { throw new Error(UNREADABLE); }
+  const scope = JSON.parse(wollet.signingScope(pset, allowList(allowSighash)));
+  if (scope.refusal) throw new Error(refusalWords(scope.refusal));
+  return scope;
+}
+
+/**
+ * Sign a site's PSET as its approval showed it: the kit reads it again and signs
+ * nothing unless it gives the digest shown. Returns the PSET signed, with no key
+ * origin on it, not finalized.
+ */
+export async function signSitePset(psetB64, allowSighash, shownDigest) {
+  if (!signer) throw new Error('wallet is locked');
+  return withWollet(async () => {
+    let pset;
+    try { pset = new Pset(String(psetB64)); } catch { throw new Error(UNREADABLE); }
+    return kitWords(() => signer.signScoped(wollet, pset, allowList(allowSighash), String(shownDigest || ''))).toString();
+  });
+}
+
+// A kit refusal in the wallets' words (src/psetscope.js); any other error as it came.
+function kitWords(f) {
+  try { return f(); } catch (e) {
+    const r = kitRefusal(e);
+    throw new Error(r ? refusalWords(r) : String((e && e.message) || e));
   }
 }
+
+// The address an output's script pays, on this chain (the wallet's own address
+// gives the human-readable part), or the script itself when it is no address.
+export function scriptAddress(scriptHex) {
+  try {
+    const hrp = String(currentAddress(false).address).split('1')[0];
+    const net = { bech32: hrp, pubKeyHash: 0x6f, scriptHash: 0xc4, wif: 0xef };
+    const bytes = Uint8Array.from(String(scriptHex).match(/../g) || [], (h) => parseInt(h, 16));
+    return btc.Address(net).encode(btc.OutScript.decode(bytes));
+  } catch { return 'the script ' + scriptHex; }
+}
+
 export function signMessage(message) {
   if (!signer) throw new Error('wallet is locked');
   return signer.signMessage(message);
