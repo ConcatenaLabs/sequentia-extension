@@ -343,8 +343,16 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   refuses a membership after its payment went, the review says so at once. The
   one note the wallet keeps is the last membership it sent and its expiry, so a
   step its explorer does not show yet still reads as waiting through the last
-  block it could be mined in; after that, the card says once that the step did
-  not go through. Removing a wallet removes its note.
+  block it could be mined in; after that, where nodes drop it there, the card
+  says once that the step did not go through. Where they do not yet, a step
+  whose sending was tried and that was never seen stays waiting, and the card
+  says the wallet could not confirm it was sent, with the date pool steps wait
+  until at the latest; under a join's, **Send all tSEQ to my address** opens the
+  Send review of a payment of all the wallet's tSEQ to its own address in the
+  clear, which spends the join's coin: once that payment is in a block the join
+  can no longer go through, and the card says so once. The same button is
+  offered under the sentence that says a join's tSEQ is held in confidential
+  coins. Removing a wallet removes its note.
 - **Coins at the staking address are the wallet's.** The wallet is built with
   its staking key, so a coin at its staking address (a join that did not
   finish, a pool's payout, anyone's payment) is in the balance and spent like

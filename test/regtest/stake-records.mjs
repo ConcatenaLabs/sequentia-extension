@@ -655,17 +655,36 @@ if (MODE === 'block-one') {
       assert.deepEqual((await stateNow()).notices.map((n) => n.kind), ['failed'], 'the card says it, whatever read first');
       assert.deepEqual((await stateNow()).notices, [], 'once');
     } else {
-      // Before the rule binds a record does not expire, and its broadcast was attempted: its coin
-      // reading unspent ends nothing. The note keeps the wallet waiting (no second payment) until a
-      // fact of the chain or the kit's ceiling ends it; the suite clears it to go on.
-      const past = await w2.stakingStateNow();
-      assert.equal(past.state, 'waiting', 'before the rule binds, an attempted record keeps waiting past its expiry');
-      globalThis.localStorage.removeItem(`${SR.LAST_RECORD_KEY}.${controller}`);
+      // Before the rule binds a record does not expire, and its broadcast was attempted: whether it
+      // was sent is not known. The card says so, with the date pool steps wait until, and the way
+      // out: all of the wallet's tSEQ to its own address spends the join's coin, and once that is in
+      // a block the join can no longer go through, said once.
+      const past = await stateNow();
+      assert.ok(past.state === 'waiting' && past.waiting.unsure && past.waiting.txid === note.txid,
+        'past its expiry, tried and never seen: waiting, unsure: ' + JSON.stringify(past.waiting));
+      assert.equal(past.waiting.until, note.at + SR.RECORD_MAX_EXPIRY_BLOCKS, 'until the kit\'s ceiling');
+      const coin = mp[0];
+      // The way out: all of the wallet's tSEQ to its own address, through the mode's Send review.
+      const home = await ui('sendAllHome', {});
+      let out;
+      if (home.mode === 'user') { await ui('default.confirmSend', { id: home.plan.id }); out = (await mempoolNow())[0]; }
+      else out = (await ui('confirmSend', { id: home.prep.id, kind: home.prep.kind })).txid;
+      const t = await seq.call('getrawtransaction', [out, 1]);
+      assert.ok(t.vin.some((v) => v.txid === coin), 'the drain spends the join\'s coin');
+      assert.equal(t.vout.filter((o) => o.scriptPubKey.type !== 'fee').length, 1, 'one output, no change');
+      assert.equal((await stateNow()).state, 'waiting', 'still waiting while that payment is not in a block');
+      await mined([out], 'all tSEQ to its own address, spending the join\'s coin');
+      await engine.syncFresh();
+      const ended = await stateNow();
+      assert.equal(ended.state, 'none');
+      assert.deepEqual(ended.notices.map((n) => n.kind), ['failed'], 'did not go through, said once');
+      assert.deepEqual((await stateNow()).notices, [], 'once');
+      results.runs.unsureWayOut = { payment: coin, note: note.txid, expiry: note.expiry, until: past.waiting.until, max: out, inputs: t.vin.length };
     }
     const coin = mp[0];
     const again = await joinVia(R);
-    assert.equal(again.keyCoin, true); assert.equal(again.authorizationTxid, coin);
-    await mined([again.txid], 'join again from the stopped join\'s coin');
+    if (await ruleBinds()) { assert.equal(again.keyCoin, true); assert.equal(again.authorizationTxid, coin); }
+    await mined([again.txid], 'join again');
     assert.equal(await delegationOf(), R);
     results.runs.workerStopped = { payment: coin, note: note.txid, expiry: note.expiry, again: again.txid };
     await leave('leave 4');

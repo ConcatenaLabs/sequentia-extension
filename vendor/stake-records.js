@@ -1068,9 +1068,18 @@ export async function stakingState(ctx){
     }
     if (st && st.confirmed) clearNote(ctx, note);
     else if (!gone){
+      // Seen in the network: from now on it is known to have been sent.
+      if (st && !note.sent) markSent(ctx, note.txid);
       if (out.state === 'none' || (out.state === 'in-pool' && !out.waiting)){
         const w = { txid: note.txid, signer: note.signer, expiry: note.expiry != null ? noteLastHeight(note, tip) : null,
                     kind: note.kind, unseen: true };
+        // Past its last block, its broadcast tried and the record never seen in the network or in
+        // a block: this wallet cannot tell whether it was sent. It waits until the ceiling
+        // (`until`), unless a fact of the chain ends it first.
+        if (!st && tip >= last && note.tried !== false && !note.sent){
+          w.unsure = true;
+          w.until = Number(note.at) + RECORD_MAX_EXPIRY_BLOCKS;
+        }
         out = out.state === 'none' ? { state: 'waiting', record: null, waiting: w } : { ...out, waiting: w };
       }
     } else if (clearNote(ctx, note)){

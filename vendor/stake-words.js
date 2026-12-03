@@ -131,6 +131,14 @@ export const STAKE_WORDS = Object.freeze({
   // only where it is true (stake-records.js blocksUntilDropped), else none.
   waitingStep: (kind, by) => `${kind === 'move' ? 'Moving' : 'Joining'}: waiting for the network. It goes through, or the network `
     + `drops it${by ? ` by about ${by}` : ''}, and then you can try again. Nothing more is paid.`,
+  // A step of this wallet past its last block whose broadcast was tried and whose record was never
+  // seen in the network or in a block (stake-records.js stakingState, `waiting.unsure`): what is
+  // known, and the date of the kit's ceiling. For a join, the way out: a payment that spends the
+  // coin the join would have used, which ends the wait once it is in a block.
+  unsureStep: (kind, pool, date) => `This wallet could not confirm that its ${kind === 'move' ? 'move' : 'join'} to ${pool} was sent. `
+    + `Pool steps wait until that is known, or until about ${date} at the latest.`,
+  unsureWayOut: 'To end the wait sooner, send all of your tSEQ from the Send tab to your usual address, the one on the Receive '
+    + 'tab: once that payment is in a block, this join can no longer go through and the wait ends.',
   leavingNow: 'Leaving: waiting for the network. Until it is taken, your stake makes blocks through this pool as before.',
   stepGone: 'Something changed since this was shown, and that step cannot be offered now. Nothing was sent.',
   couldNotRead: 'Could not read whether this wallet is in a pool just now, so nothing about pools is offered. Try again in a moment.',

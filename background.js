@@ -684,6 +684,15 @@ const uiMethods = {
   'default.faucetReceived': async () => ({ claimed: await dm.faucetReceived() }),
   'default.prepareSend': async (p) => await dm.prepareSend(p || {}),
   'default.sendMax': async (p) => await dm.sendMax(p || {}),
+  // All of the wallet's tSEQ to its own address in the clear, through the mode's own Send review
+  // (default mode's plan, or developer mode's prepared send): what ends a join's wait on its coin.
+  'sendAllHome': async () => {
+    await engine.ensureOpen();
+    if ((await leaves.mode()) === 'user') return { mode: 'user', plan: await dm.sendAllHome() };
+    const policy = engine.getPolicyHex();
+    const prep = await engine.prepareSeqSend([{ addr: engine.currentAddress(false).address, amtS: '0', asset: policy, drain: true }], policy);
+    return { mode: 'developer', prep: { ...prep, kind: 'seq' } };
+  },
   'default.confirmSend': async (p) => { const r = await dm.confirmSend(p || {}); engine.sync().catch(() => {}); return r; },
   'default.addressPayment': async (p) => await dm.addressPayment(p || {}),
   'default.addressNews': async () => ({ news: await dm.addressNews() }),

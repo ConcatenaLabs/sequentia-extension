@@ -304,7 +304,8 @@ function statementRuleHeight() {
 /// board's signers and this device's as hints, as the popup shows it: `state` one of
 /// 'in-pool', 'leaving', 'waiting', 'none', 'unknown'; `record` the membership in
 /// force; `waiting` a record of this key waiting for the network, with `droppedIn`
-/// (blocks until the network drops it) only where that is known to be true; and
+/// (blocks until the network drops it) only where that is known to be true, and `unsure`
+/// with `until` for one this wallet cannot tell was sent; and
 /// `notices`, what the popup says once (taken here, so said once). Amounts as strings.
 export async function stakingStateNow(board = undefined, { notices: takeNotices = false } = {}) {
   if (!supported()) return { state: 'unknown', notices: [] };
@@ -332,7 +333,10 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
     atoms: String(s.record.atoms), confirmed: !!s.record.confirmed } : null;
   const w = s.waiting ? { txid: s.waiting.txid, signer: s.waiting.signer || null, kind: s.waiting.kind || 'join',
     atoms: s.waiting.atoms != null ? String(s.waiting.atoms) : null, expiry: s.waiting.expiry ?? null, unseen: !!s.waiting.unseen,
-    droppedIn: stakeRecords.blocksUntilDropped(ctx, s.waiting, s.tip) } : null;
+    droppedIn: stakeRecords.blocksUntilDropped(ctx, s.waiting, s.tip),
+    // Past its last block, tried and never seen: whether it was sent is not known; steps wait
+    // until block `until` at the latest (stake-records.js stakingState).
+    unsure: !!s.waiting.unsure, until: s.waiting.until ?? null } : null;
   return { state: s.state, record: rec, waiting: w, tip: s.tip ?? null, notices };
 }
 // The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js recordTxids).

@@ -540,6 +540,13 @@ export async function sendMax({ to, asset }) {
   return await engine.seqSendMax({ asset, addr: address, feeAssetHex: asset });
 }
 
+// All of the wallet's tSEQ to its own address in the clear, as default mode's Send review shows a
+// payment on the chain: the kit's drain of the coins Max counts (engine.seqSendMax).
+export async function sendAllHome() {
+  const address = engine.currentAddress(false).address;
+  return await chainReview({ address, amtS: '0', asset: engine.getPolicyHex(), amt: '0', drain: true });
+}
+
 export async function prepareSend({ to, amtS, asset, drain = false }) {
   const text = String(to || '').trim();
   if (!text) throw new Error('Enter a receive code, a payment name, an address or an invoice.');

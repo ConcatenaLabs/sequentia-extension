@@ -7,7 +7,8 @@
 // in a block and the change of the wallet's own sends: they all go in and one explicit output comes
 // out, nothing left, whether the wallet holds one coin, several, a confidential one among them, or
 // only its own change right after a send. Someone else's payment not in a block yet is left out.
-// Max of an asset that is not the fee's is its balance.
+// Max of an asset that is not the fee's is its balance. The way out of a join's wait, all of the
+// wallet's tSEQ to its own address, is the same drain through either mode's Send review.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -335,6 +336,33 @@ const drainChecks = (what, x, addr) => {
   const xo = x.outs.filter((o) => o.asset === X);
   assert.ok(xo.length === 1 && xo[0].scriptPubKey.address === addr && BigInt(Math.round(xo[0].value * COIN)) === 1_000_000n, 'all of it to the address, no change of it');
   assert.equal(coinsOf(X).length, 0, 'none of it left');
+}
+// All of the wallet's tSEQ to its own address (the way out of a join's wait), in either mode: the
+// drain through that mode's Send review; one explicit output to the address in the clear.
+for (const m of ['developer', 'user']) {
+  const M = await import(pathToFileURL(path.join(ROOT, 'src/mode.js')).href);
+  await M.setMode(m);
+  // A confidential coin first, so the way out has one to bring back.
+  const pc = await ui('prepareSend', { rows: [{ addr: engine.currentAddress(true).address, amtS: '2', asset: policyAsset }] });
+  await mined([(await ui('confirmSend', { id: pc.id, kind: pc.kind })).txid], `${m}: a confidential coin`);
+  await engine.syncFresh();
+  const before = coinsOf(policyAsset);
+  const r = await ui('sendAllHome', {});
+  assert.equal(r.mode, m);
+  // Default mode's confirm answers with its sentence; the payment is the one in the mempool.
+  let txid;
+  if (m === 'user') { await ui('default.confirmSend', { id: r.plan.id }); const mp = await seq.call('getrawmempool'); assert.equal(mp.length, 1); txid = mp[0]; }
+  else txid = (await ui('confirmSend', { id: r.prep.id, kind: r.prep.kind })).txid;
+  const t = await seq.call('getrawtransaction', [txid, 1]);
+  const outs = t.vout.filter((o) => o.scriptPubKey.type !== 'fee');
+  assert.equal(t.vin.length, before.length, `${m}: every tSEQ coin goes in`);
+  assert.ok(outs.length === 1 && !outs[0].valuecommitment && outs[0].scriptPubKey.address === engine.currentAddress(false).address,
+    `${m}: one explicit output to its own address, the one on the Receive tab`);
+  await mined([txid], `${m}: all tSEQ to its own address`);
+  await engine.syncFresh();
+  assert.ok(coinsOf(policyAsset).length === 1 && !isConf(coinsOf(policyAsset)[0]), `${m}: nothing left but one explicit coin`);
+  results.runs[`sendAllHome ${m}`] = { txid, inputs: t.vin.length, confidentialBefore: before.filter(isConf).length, title: r.plan ? r.plan.title : null };
+  log(`sendAllHome ${m}`, JSON.stringify(results.runs[`sendAllHome ${m}`]));
 }
 // Without an address, Max of the fee's asset says why it cannot size the fee.
 {

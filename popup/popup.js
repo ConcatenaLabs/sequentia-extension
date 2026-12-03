@@ -1132,6 +1132,7 @@ boot().catch((e) => { view('vBoot'); $('vBoot').textContent = 'Failed to start: 
 // the review is confirmed, and broadcasts it only if it moves what was shown.
 const tseq = (atoms) => fmtAtoms(atoms, 8) + ' tSEQ';
 const SW = STAKE_WORDS;
+const SEND_ALL_HOME = 'Send all tSEQ to my address';
 // The day counts as the web wallet gives them: 60-second blocks, 144 Bitcoin blocks a day.
 const BLOCK_SECONDS = 60;
 function stakeWhen(s, tip) {
@@ -1408,6 +1409,29 @@ function droppedBy(w) {
   const secs = Number(w.droppedIn) * Number((STAKE && STAKE.board && STAKE.board.block_seconds) || 60);
   return new Date(Date.now() + secs * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+// A step this wallet could not confirm was sent (`waiting.unsure`): what is known, with the date of
+// the block until which pool steps wait for it.
+function unsureStep(w, tip) {
+  const blocks = Math.max(0, Number(w.until) - Number(tip || 0));
+  const secs = blocks * Number((STAKE && STAKE.board && STAKE.board.block_seconds) || 60);
+  const date = new Date(Date.now() + secs * 1000)
+    .toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  return SW.unsureStep(w.kind, poolName(w.signer || ''), date);
+}
+// All of the wallet's tSEQ to its own address in the clear, through the mode's own Send review:
+// the way out offered under a join's confidential-coins sentence and under a join this wallet could
+// not confirm was sent. `say` shows a refusal where the button was.
+async function sendAllHome(say) {
+  try {
+    const r = await rpc('sendAllHome', {});
+    if (r.mode === 'user') defaultReview(r.plan); else reviewModal(r.prep);
+  } catch (e) { say(refusalShown(e)); }
+}
+function sendAllHomeButton(say) {
+  const b = el('button', 'ghost tiny', SEND_ALL_HOME); b.id = 'btnSendAllHome';
+  b.onclick = async () => { b.disabled = true; try { await sendAllHome(say); } finally { b.disabled = false; } };
+  return b;
+}
 function paintStakeStatus() {
   if (!STAKE || !STAKE.supported) return;
   const S = STAKE.staking || { state: 'unknown' };
@@ -1431,19 +1455,33 @@ function paintStakeStatus() {
     if (STAKE.kept && STAKE.kept.at) lines.push(SW.keptReading(new Date(STAKE.kept.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
   }
   else if (S.state === 'waiting') {
-    status = SW.waitingStep(S.waiting && S.waiting.kind, droppedBy(S.waiting));
-    if (S.waiting && S.waiting.signer) lines.unshift(poolName(S.waiting.signer));
+    if (S.waiting && S.waiting.unsure) {
+      status = unsureStep(S.waiting, S.tip);
+      // For a join, the way out, under the status: a payment that spends its coin ends the wait.
+      if (S.waiting.kind !== 'move') lines.push(SW.unsureWayOut);
+    } else {
+      status = SW.waitingStep(S.waiting && S.waiting.kind, droppedBy(S.waiting));
+      if (S.waiting && S.waiting.signer) lines.unshift(poolName(S.waiting.signer));
+    }
   } else if (S.state === 'none') status = counting ? IDLE_WORDS.statusIdle : IDLE_WORDS.statusNone;
   else {
     status = S.state === 'leaving' ? SW.leavingNow : SW.inPool;
     if (S.record) lines.unshift(`${poolName(S.record.signer)}: ${SW.joinKeeps(tseq(S.record.atoms))}.`);
     // Another record of this key waiting beside the membership (another page or device joined).
-    if (S.waiting) lines.push('⚠ ' + SW.otherJoinWaiting(S.waiting.kind, poolName(S.waiting.signer || ''), droppedBy(S.waiting)));
+    if (S.waiting && S.waiting.unsure) {
+      lines.push('⚠ ' + unsureStep(S.waiting, S.tip));
+      if (S.waiting.kind !== 'move') lines.push(SW.unsureWayOut);
+    } else if (S.waiting) lines.push('⚠ ' + SW.otherJoinWaiting(S.waiting.kind, poolName(S.waiting.signer || ''), droppedBy(S.waiting)));
   }
   $('stakeStatus').textContent = status;
   const w = $('stakeWaiting');
   w.textContent = lines.join(' ');
   w.classList.toggle('hide', !lines.length);
+  // A join this wallet could not confirm was sent: the way out, a payment of all its tSEQ to itself.
+  const out = $('stakeWayOut'); out.innerHTML = '';
+  const wayOut = !!(S.waiting && S.waiting.unsure && S.waiting.kind !== 'move');
+  if (wayOut) out.appendChild(sendAllHomeButton((t) => { $('stakeMsg').className = 'status err'; $('stakeMsg').textContent = t; }));
+  out.classList.toggle('hide', !wayOut);
   // Today's fees not read yet in this session (or the read failed): every step waits, said with Try again.
   const gate = $('stakeRates');
   gate.innerHTML = '';
@@ -1560,7 +1598,15 @@ $('btnDelegate').onclick = async () => {
   try {
     if (STAKE && STAKE.delegation) await reviewSpend(target);
     else await reviewJoin(target);
-  } catch (e) { msg.className = 'status err'; msg.textContent = stakeFailure(e.message).text; }
+  } catch (e) {
+    msg.className = 'status err'; msg.textContent = stakeFailure(e.message).text;
+    // tSEQ held in confidential coins: the way out under the sentence.
+    if (e.message === SW.joinCoinsConfidential) {
+      const d = el('div'); d.style.marginTop = '6px';
+      d.appendChild(sendAllHomeButton((t) => { msg.textContent = t; }));
+      msg.appendChild(d);
+    }
+  }
   finally { paintStakeStatus(); }
 };
 

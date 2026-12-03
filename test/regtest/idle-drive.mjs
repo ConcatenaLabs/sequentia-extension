@@ -686,7 +686,8 @@ async function main() {
       return page.waitFor("(document.querySelector('#stakeMsg')||{}).textContent", 120000);
     };
     const said1 = await ask();
-    check('G: tSEQ held in confidential coins: said, with the way forward', said1 === SW.joinCoinsConfidential, said1);
+    check('G: tSEQ held in confidential coins: said, with the way forward', said1.startsWith(SW.joinCoinsConfidential), said1);
+    check('G: the way out, a button under the sentence', await page.eval("!!document.querySelector('#stakeMsg #btnSendAllHome')"));
     check('G: nothing sent', (await mempool()).length === 0);
     await shot(page, 'G1-join-confidential-coins');
     // E pays G 3 tSEQ at its usual address, not in a block yet.
@@ -699,6 +700,73 @@ async function main() {
     check('G: nothing more sent', JSON.stringify(await mempool()) === JSON.stringify([pending]));
     await shot(page, 'G2-join-coins-not-in-a-block');
     await mined([pending], 'G: the 3 tSEQ, in a block');
+    await close();
+  }
+
+  // ---- wallet H: a join this wallet could not confirm was sent, then the way out ------------------
+  // The payment reaches the network and the record's broadcast does not. Past the record's last block
+  // (the page knows no statement rule here, as on the testnet today), the card says the join could
+  // not be confirmed as sent and until when pool steps wait, with the way out under it: all of the
+  // wallet's tSEQ to its own address spends the join's coin; once that is in a block, "did not go
+  // through", once.
+  {
+    note('== H: a join not confirmed as sent, and the way out');
+    const h = { phrase: await engine.randomMnemonic(12) };
+    await engine.openFromPhrase(h.phrase);
+    const hClear = engine.currentAddress(false).address;
+    await engine.openFromPhrase(wallets.E.phrase); await engine.syncFresh();
+    const p1 = await engine.withWollet(async () => engine.getNetwork().txBuilder()
+      .addExplicitRecipient(new lwk.Address(hClear), 5n * BigInt(COIN), new lwk.AssetId(policyAsset)).feeRate(2000).finish(engine.getWollet()).toString());
+    await mined([(await engine.broadcastRaw({ psetB64: await engine.signPset(p1) })).txid], 'H: 5 tSEQ');
+    const page = await launch('H');
+    await importWallet(page, h);
+    await page.click('[data-tab=stake]');
+    await page.waitFor("!!document.querySelector('#stakeSigner') && !document.querySelector('#btnDelegate').disabled", 120000);
+    await page.set('stakeSigner', P);
+    await page.click('#btnDelegate');
+    await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 60000);
+    shim.failNextPost(2, 'transient');   // the payment goes; the record's broadcast does not reach the network
+    await page.click('#btnJoinConfirm');
+    await page.waitFor("(document.querySelector('#joinStatus')||{}).className && document.querySelector('#joinStatus').className.includes('err')", 120000);
+    const mp = await mempool();
+    check('H: the payment only reached the network', mp.length === 1, mp);
+    const coin = mp[0];
+    await mined(mp, 'H: the payment');
+    const tip0 = await seq.call('getblockcount');
+    while ((await seq.call('getblockcount')) < tip0 + 150) await produce();
+    await reopen(page);
+    await page.click('[data-tab=stake]');
+    const head = SW.unsureStep('join', '\u0000', '\u0001').split('\u0000')[0];
+    const status = await page.waitFor(`(() => { const t = (document.querySelector('#stakeStatus')||{}).textContent || ''; return t.startsWith(${JSON.stringify(head)}) ? t : ''; })()`, 120000);
+    check('H: the card says the join could not be confirmed as sent, with the pool and until when', status.startsWith(head + 'Pool ' + P.slice(0, 8)) && status.includes('Pool steps wait until that is known, or until about '), status);
+    check('H: the way out, a button under the status', await page.eval("!!document.querySelector('#stakeWayOut:not(.hide) #btnSendAllHome')"));
+    check('H: no pool step offered', await page.eval("document.querySelector('#btnDelegate').disabled"));
+    await shot(page, 'H1-join-not-confirmed-sent');
+    // The way out, under the status: all of the wallet's tSEQ to its own address, through the Send review.
+    await page.click('#btnSendAllHome');
+    await page.waitFor("!!document.querySelector('.modal button.primary')", 60000);
+    const title = await page.text('.modal');
+    check('H: the Send review of all its tSEQ', /Send [0-9.,]+ tSEQ/.test(title), title.slice(0, 200));
+    await shot(page, 'H2-send-all-review');
+    await page.click('.modal button.primary');
+    const out = await until('H\'s Max in the mempool', async () => { const m = await mempool(); return m.length === 1 ? m[0] : null; }, 120000);
+    const t = await seq.call('getrawtransaction', [out, 1]);
+    check('H: it spends the join\'s coin', t.vin.some((v) => v.txid === coin), t.vin.map((v) => v.txid));
+    const outs = t.vout.filter((o) => o.scriptPubKey.type !== 'fee');
+    await engine.openFromPhrase(h.phrase);
+    const hAddrs = Array.from({ length: 10 }, (_, i) => engine.getWollet().address(i).address().toUnconfidential().toString());
+    check('H: one explicit output to its own address in the clear, nothing left', outs.length === 1 && hAddrs.includes(outs[0].scriptPubKey.address) && !outs[0].valuecommitment, outs);
+    await mined([out], 'H: all tSEQ to the usual address');
+    await page.click('[data-tab=stake]');
+    const said = await page.waitFor(`(() => { const t = (document.querySelector('#stakeWaiting')||{}).textContent || ''; return t.includes(${JSON.stringify(SW.noticeFailed)}) ? t : ''; })()`, 120000).catch(() => '');
+    check('H: once that is in a block, "did not go through"', !!said, said);
+    check('H: and pool steps are offered again', await page.waitFor("!document.querySelector('#btnDelegate').disabled", 60000).catch(() => false));
+    await shot(page, 'H3-join-did-not-go-through');
+    await reopen(page);
+    await page.click('[data-tab=stake]');
+    await page.waitFor("(document.querySelector('#stakeStatus')||{}).textContent && document.querySelector('#stakeStatus').textContent !== '…'", 120000);
+    const again = await page.text('#stakeWaiting');
+    check('H: said once', !again.includes(SW.noticeFailed), again);
     await close();
   }
 }
