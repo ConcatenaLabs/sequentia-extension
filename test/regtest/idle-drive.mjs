@@ -699,6 +699,14 @@ async function main() {
     check('G: tSEQ not in a block yet: said, try again once it is', said2 === SW.joinCoinsArriving, said2);
     check('G: nothing more sent', JSON.stringify(await mempool()) === JSON.stringify([pending]));
     await shot(page, 'G2-join-coins-not-in-a-block');
+    // Send's figure counts what Max counts: the payment not in a block yet is said as arriving.
+    await page.click('[data-tab=send]');
+    await page.waitFor(`[...document.querySelectorAll('#sendDAsset option')].some((o) => o.value === ${JSON.stringify(policyAsset)})`, 60000);
+    await page.set('sendDAsset', policyAsset);
+    const avail = await page.waitFor("(() => { const t = (document.querySelector('#sendDAvail')||{}).innerText || ''; return t.includes('arriving') ? t : ''; })()", 60000).catch(() => '');
+    check('G: Send\'s balance leaves the payment not in a block out, and says it as arriving',
+      avail.startsWith('balance 5') && avail.includes('3 tSEQ arriving, in about a minute'), avail);
+    await shot(page, 'G3-send-arriving');
     await mined([pending], 'G: the 3 tSEQ, in a block');
     await close();
   }
