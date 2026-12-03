@@ -374,7 +374,7 @@ function wordsPlain(text, what) {
 }
 
 async function main() {
-  // ---- A: Delegate ----------------------------------------------------------------------
+  // ---- wallet A: Delegate ----------------------------------------------------------------------
   producingBoard();
   {
     const w = wallets.A;
@@ -418,7 +418,7 @@ async function main() {
     await close();
   }
 
-  // ---- C: Take back when it unlocks (its lock has not passed) -------------------------
+  // ---- wallet C: Take back when it unlocks (its lock has not passed) -------------------------
   {
     const w = wallets.C;
     note('== C: Take back when it unlocks');
@@ -439,7 +439,7 @@ async function main() {
     await close();
   }
 
-  // ---- D: Not now, then the waiting coin -------------------------------------------
+  // ---- wallet D: Not now, then the waiting coin -------------------------------------------
   {
     const w = wallets.D;
     note('== D: Not now');
@@ -494,7 +494,7 @@ async function main() {
     await close();
   }
 
-  // ---- E: Take back when it unlocks, then delegated from another wallet --------------
+  // ---- wallet E: Take back when it unlocks, then delegated from another wallet --------------
   {
     const w = wallets.E;
     note('== E: Take back when it unlocks, then delegated elsewhere');
@@ -523,7 +523,7 @@ async function main() {
     note(`     the locks have passed at block ${await seq.call('getblockcount')}`);
   }
 
-  // ---- B: no pool producing, lock passed: Withdraw ---------------------------------
+  // ---- wallet B: no pool producing, lock passed: Withdraw ---------------------------------
   board.pools = [pool(R, 500 * COIN, 0)];
   {
     const w = wallets.B;
@@ -629,7 +629,7 @@ async function main() {
     await close();
   }
 
-  // ---- F: could not read, then leaving -------------------------------------------------
+  // ---- wallet E again: could not read, then leaving -------------------------------------------
   {
     const w = wallets.E;
     note('== F: could not read; leaving');
@@ -664,7 +664,7 @@ async function main() {
     await close();
   }
 
-  // ---- G: a join whose tSEQ is held in confidential coins, then not in a block yet -------------
+  // ---- wallet G: a join whose tSEQ is held in confidential coins, then not in a block yet ------
   {
     note('== G: a join\'s coins: confidential, then not in a block yet');
     const g = { phrase: await engine.randomMnemonic(12) };

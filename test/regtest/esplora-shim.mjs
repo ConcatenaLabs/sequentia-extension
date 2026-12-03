@@ -30,11 +30,13 @@ const atoms = (v) => Math.round(Number(v) * 1e8);
 // one, and `failNextPost(n, 'transient')` drops it as an unreachable explorer
 // would (the transaction never reaches the node, and nothing says it was
 // refused); `failTipHeight(true)` makes the tip height unreadable; `failPaths(re)` makes every
-// request whose path matches `re` unavailable (null: none); `setRpc`
+// request whose path matches `re` unavailable (null: none); `hideTx(txid)` makes the explorer lose a
+// transaction the node still holds (its status, histories and the spend of its coins); `setRpc`
 // follows a node restarted on another port.
 export function startEsploraShim({ rpc, port, pools = null }) {
   const call = (m, p) => rpcCall(rpc, m, p);
   let postsUntilFailure = 0, failKind = 'refused', tipHeightFails = false, feeRatesFail = false, failingPaths = null;
+  const hidden = new Set();   // transactions the explorer has lost while the node still holds them
   let indexed = -1;
   const blockOf = new Map();              // txid -> { height, hash }
   const funding = new Map();              // scripthash -> [{ txid, vout, value, asset }]
@@ -114,6 +116,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
   // Only what is still on chain or in the mempool: a mempool tx that was
   // evicted (replaced, or refused at a fork) is forgotten here.
   async function live(txid) {
+    if (hidden.has(txid)) return false;
     if (blockOf.has(txid)) return true;
     try { await call('getmempoolentry', [txid]); return true; } catch { return false; }
   }
@@ -234,6 +237,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
     failTipHeight: (on) => { tipHeightFails = !!on; },
     failFeeRates: (on) => { feeRatesFail = !!on; },
     failPaths: (re) => { failingPaths = re || null; },
+    hideTx: (txid, on = true) => { if (on) hidden.add(txid); else hidden.delete(txid); },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
   })));
 }

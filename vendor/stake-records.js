@@ -838,15 +838,17 @@ export async function prepareJoin(ctx, target, opts = {}){
 // ---------------------------------------------------------------- sending, and what is kept
 
 // The one note a wallet keeps about its pool steps: the last record it sent
-// ({ txid, expiry, at, kind, signer, sent, spends }), stored under its staking key and
+// ({ txid, expiry, at, kind, signer, tried, sent, spends }), stored under its staking key and
 // read for that key alone. `at` is the tip it was sent at; `sent` is set once
-// the network took the record from this page; `spends` is the coin the record
-// spends. Any answer but "mined" reads as a step waiting, so a partial or stale
+// the network took the record from this page; `tried` is set before the
+// record's broadcast is called (a note without it counts as tried); `spends` is
+// the coin the record spends. Any answer but "mined" reads as a step waiting, so a partial or stale
 // reading cannot invite a second payment, until the record is known gone: where
 // the statements rule binds, once the last block it can be mined in is on the
 // chain (a node drops it on connecting that block); before it binds, a record
-// does not expire, and only a complete reading (the coin it spends unspent, or
-// spent by another transaction) or the kit's ceiling ends the note. Afterwards
+// does not expire, and the note ends only when the record is seen mined, its
+// coin is spent by another transaction in a block, the kit's ceiling is
+// reached, or (its broadcast never attempted) its coin reads unspent. Afterwards
 // the page says once that the step did not go through. It holds nothing that can be signed or sent; losing it changes no
 // coin.
 export const LAST_RECORD_KEY = 'swk.sequentia.lastRecord';
@@ -874,7 +876,8 @@ function readNote(ctx){
   if (n == null) return null;
   const ok = typeof n === 'object' && /^[0-9a-f]{64}$/.test(String(n.txid)) && Number.isInteger(n.at) && n.at >= 0
     && (n.expiry == null || (Number.isInteger(n.expiry) && n.expiry > 0))
-    && (n.spends == null || (/^[0-9a-f]{64}$/.test(String(n.spends.txid)) && Number.isInteger(n.spends.vout) && n.spends.vout >= 0));
+    && (n.spends == null || (/^[0-9a-f]{64}$/.test(String(n.spends.txid)) && Number.isInteger(n.spends.vout) && n.spends.vout >= 0))
+    && (n.tried == null || typeof n.tried === 'boolean');
   if (!ok){ writeStore(ctx, noteKey(ctx), null); return null; }
   return n;
 }
@@ -946,6 +949,12 @@ function ruleBindsAt(ctx, height){
   const rule = ctx.statementRuleHeight;
   return rule != null && Number(rule) <= Number(height);
 }
+// The record is about to be broadcast: from the moment the call is made it may
+// reach the network, so the note says so before the call, never after it.
+function markTried(ctx, txid){
+  const n = readStore(ctx, noteKey(ctx), null);
+  if (n && n.txid === txid) writeStore(ctx, noteKey(ctx), { ...n, tried: true });
+}
 function markSent(ctx, txid){
   const n = readStore(ctx, noteKey(ctx), null);
   if (n && n.txid === txid) writeStore(ctx, noteKey(ctx), { ...n, sent: true });
@@ -959,12 +968,13 @@ export async function sendJoin(ctx, p){
   const s = await stakingState(ctx);
   if (s.state !== 'none') refuseNotNow();
   writeStore(ctx, noteKey(ctx), { txid: p.createTxid, expiry: p.expiry ?? null, at: Number(s.tip), kind: 'join', signer: p.signer, sent: false,
-    spends: firstInput(p.createHex) });
+    tried: false, spends: firstInput(p.createHex) });
   let authTxid = p.authTxid;
   if (!p.keyCoin){
     try { authTxid = await ctx.broadcast(p.authHex); }
     catch (e) { if (nodeRefused(e)) writeStore(ctx, noteKey(ctx), null); throw e; }
   }
+  markTried(ctx, p.createTxid);
   let createTxid;
   try { createTxid = await ctx.broadcast(p.createHex); }
   catch (e) {
@@ -981,8 +991,9 @@ export async function sendJoin(ctx, p){
 export async function sendMove(ctx, built, plan){
   const s = await stakingState(ctx);
   if (s.state !== 'in-pool' || s.waiting || !s.record || s.record.txid !== plan.record.txid) refuseNotNow();
+  // Marked tried before the call: from here on it may reach the network.
   writeStore(ctx, noteKey(ctx), { txid: built.txid, expiry: built.expiryHeight ?? null, at: Number(s.tip), kind: 'move', signer: plan.target, sent: false,
-    spends: firstInput(built.rawHex) });
+    tried: true, spends: firstInput(built.rawHex) });
   let txid;
   try { txid = await ctx.broadcast(built.rawHex); }
   catch (e) { if (nodeRefused(e)) writeStore(ctx, noteKey(ctx), null); throw e; }
@@ -1036,11 +1047,13 @@ export async function stakingState(ctx){
     let st;
     try { st = await json(ctx, `/tx/${note.txid}/status`); } catch { return { state: 'unknown' }; }
     // Gone, and so no longer guarded: past the last block it could be mined in,
-    // unknown to the chain, and either nodes drop it there (the statements rule
-    // binds by then), or the note has reached the kit's ceiling, or a complete
-    // reading shows it is not waiting: the coin it spends is unspent, or spent
-    // by another transaction. Before the rule binds a record does not expire, so
-    // its expiry alone ends nothing.
+    // unknown to the chain, and one of: nodes drop it there (the statements rule
+    // binds by then); the note has reached the kit's ceiling; the coin it spends
+    // is spent by another transaction that is in a block (a fact of the chain,
+    // which a lagging or partial reading can only fail to show); or its
+    // broadcast was never attempted and that coin reads unspent. Before the rule
+    // binds a record does not expire, and one answer that its coin is unspent
+    // does not show that no node holds a record that may have been sent.
     let gone = false;
     const last = noteLastHeight(note, tip);
     if (!st && tip >= last){
@@ -1049,7 +1062,8 @@ export async function stakingState(ctx){
         let os;
         try { os = await json(ctx, `/tx/${note.spends.txid}/outspend/${note.spends.vout}`); } catch { return { state: 'unknown' }; }
         if (!os) return { state: 'unknown' };
-        gone = !os.spent || os.txid !== note.txid;
+        const otherInBlock = os.spent && os.txid !== note.txid && !!(os.status && os.status.confirmed);
+        gone = otherInBlock || (!os.spent && note.tried === false);
       }
     }
     if (st && st.confirmed) clearNote(ctx, note);
