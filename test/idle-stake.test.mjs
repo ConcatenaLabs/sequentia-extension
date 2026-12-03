@@ -40,7 +40,7 @@ test('the words are the web wallet\'s, unchanged, and plain', () => {
   for (const k of ['SW.takeBack', 'SW.returnToWallet', 'IDLE_WORDS.takeBackNowButton', 'IDLE_WORDS.keepStaked', 'IDLE_WORDS.reminderDue', 'IDLE_WORDS.reminderSet']) assert.ok(lines.includes(k), k);
 });
 
-test('the staking screens name the network as the web wallet does, never the parent chain (N4)', () => {
+test('the staking screens name the network as the web wallet does, never the parent chain', () => {
   assert.match(stakeScreens, /const NETWORK_ROW = \['Network', 'Sequentia testnet'\];/);
   assert.doesNotMatch(stakeScreens, PROTOCOL);
   assert.doesNotMatch(stakeScreens, /'Sequentia \(testnet\)/);
@@ -119,7 +119,7 @@ test('one model: every step is planned unsigned and signed on Confirm, as shown 
   }
 });
 
-test('no staking step before this session\'s first read of today\'s fees, and a failed read is never fresh (N2)', () => {
+test('no staking step before this session\'s first read of today\'s fees, and a failed read is never fresh', () => {
   const fr = fn(staking, 'export async function freshRates(');
   assert.match(fr, /const ok = await A\.fetchFeeRates\(\);\n  if \(ok\) \{ RATES\.read = true; RATES\.failed = false; RATES\.at = Date\.now\(\); \}/);
   assert.doesNotMatch(fr.slice(fr.indexOf('{')), /freshRates\(/, 'never by calling itself');
@@ -224,7 +224,7 @@ test('a confirmed coin only; no record sped up; notes per key; failed reads stop
 
 
 
-test('pools: offered and listed by this key\'s counting stake, a third or more last and said (decision 4)', () => {
+test('pools: offered and listed by this key\'s counting stake, a third or more last and said', () => {
   assert.match(fn(staking, 'export async function idleQuestion('), /idleStake\.poolsToOffer\(board, 3, \{ stake: BigInt\(r\.counting \|\| '0'\) \}\)/);
   assert.match(fn(popup, 'function drawPools('), /rankPools\(board, poolShareArgs\(\)\)/);
   assert.match(fn(popup, 'function drawPools('), /SW\.poolLargeNow\(size\.pct\) : SW\.poolLarge\(size\.pct\)/);

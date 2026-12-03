@@ -794,7 +794,7 @@ if (MODE === 'block-one') {
 }
 
 if (MODE === 'block-one') {
-  // ---- F: fees at tSEQ's rate on the node, 4 and 12 times lower and at 4,000,000 ----
+  // ---- fees at tSEQ's rate on the node, 4 and 12 times lower and at 4,000,000 ----
   results.rates = {};
   for (const rate of [25_000_000, 8_333_334, 4_000_000]) {
     await setRate(rate);
@@ -818,13 +818,13 @@ if (MODE === 'block-one') {
   }
   await setRate(100_000_000);
 
-  // ---- C: a moved membership, no hint, its pool off the board: shown and left ----
+  // ---- a moved membership, no hint, its pool off the board: shown and left ----
   {
     const j = await joinVia(P);
-    await mined(j.keyCoin ? [j.txid] : [j.authorizationTxid, j.txid], 'C: join');
+    await mined(j.keyCoin ? [j.txid] : [j.authorizationTxid, j.txid], 'moved membership: join');
     await ui('stakingOverview');
     const mv = await spendVia(R);
-    await mined([mv.txid], 'C: move to a pool off the board');
+    await mined([mv.txid], 'moved membership: move to a pool off the board');
     await forgetHints();                                  // a restore, or a move made in another wallet
     assert.equal(pools.pools.length, 0, 'R is not on the board');
     const o = await ui('stakingOverview');
@@ -833,12 +833,12 @@ if (MODE === 'block-one') {
     assert.ok(BigInt(staked.delegation) > 0n, 'the balance counts it');
     const lv = await spendVia(null);
     assert.equal(lv.review.from, R);
-    await mined([lv.txid], 'C: leave the moved membership');
+    await mined([lv.txid], 'moved membership: leave it');
     assert.equal(await delegationOf(), null);
     results.moved = { found: R.slice(0, 8), staked: staked.delegation, left: lv.txid };
   }
 
-  // ---- the runs nobody had made (SA5c): each through the worker, the node's answer as evidence ----
+  // ---- each through the worker, the node's answer as evidence ----
   const OTHER = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
   // A coin at the staking address that is not confirmed (it may be anyone's payment, replaced at
   // will) never funds a join: the join pays.
@@ -1011,7 +1011,7 @@ if (MODE === 'block-one') {
     results.runs.coinsSpent = { fromKey: rv.fromKey, refused: r.err };
   }
   // No staking step before this worker's first read of today's fees; a read that fails is not a
-  // read (decision 2, N2).
+  // read.
   {
     shim.failFeeRates(true);
     const fresh = await import(pathToFileURL(path.join(ROOT, 'src/staking.js')).href + '?worker=5');
@@ -1023,7 +1023,7 @@ if (MODE === 'block-one') {
     assert.deepEqual(await mempoolNow(), []);
     results.runs.noRates = { review: review.err, state };
   }
-  // A join the network refuses says so in plain words, with nothing kept (decision 8).
+  // A join the network refuses says so in plain words, with nothing kept.
   {
     shim.failNextPost(1);                                  // the first broadcast, refused as the node refuses
     const r = await attempt(() => joinVia(P));
@@ -1105,7 +1105,7 @@ if (MODE === 'block-one') {
     await leave('leave after the other-asset join');
   }
 
-  // ---- A: a confirm acts only on the review its card showed ----
+  // ---- a confirm acts only on the review its card showed ----
   {
     const r1 = await ui('stakeJoinReview', { signer: P });
     const r2 = await ui('stakeJoinReview', { signer: Q });
@@ -1126,10 +1126,10 @@ if (MODE === 'block-one') {
     await ui('stakeRecordDrop', { id: r2.id });
   }
 
-  // ---- D: a confirm after the wallet locked sends nothing ----
+  // ---- a confirm after the wallet locked sends nothing ----
   {
     const j = await joinVia(P);
-    await mined(j.keyCoin ? [j.txid] : [j.authorizationTxid, j.txid], 'D: join');
+    await mined(j.keyCoin ? [j.txid] : [j.authorizationTxid, j.txid], 'a join before the lock');
     await ui('stakingOverview');
     const rv = await ui('stakeSpendReview', { rotateTo: null });
     results.lockCall = await attempt(() => ui('lock'));
