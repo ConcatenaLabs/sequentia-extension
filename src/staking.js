@@ -286,12 +286,16 @@ async function signPlannedAuthorization(plan) {
 // none, or could not read. The one note kept is the last record sent and its expiry
 // (`stakeRecords.LAST_RECORD_KEY`, per staking key here), which holds nothing that
 // can be signed: until that expiry the wallet reads as waiting even when its
-// explorer does not show the record, and afterwards the popup says once that the
-// step did not go through.
+// explorer does not show the record. Afterwards, where nodes drop it there, the popup
+// says once that the step did not go through; where they do not yet, a step whose
+// sending was tried stays waiting, marked unsure, until a fact of the chain or the
+// kit's ceiling ends it.
 
 /// The height from which this network's nodes require, and drop at expiry, the
-/// statement a record carries (`stakeRecords.blocksUntilDropped`). Unknown for the
-/// testnet until its height is set: then no drop time is shown.
+/// statement a record carries (`stakeRecords.blocksUntilDropped`): the node's
+/// `consensus.pos_stake_auth_height` for the testnet in its src/chainparams.cpp, null
+/// while that is off. Nothing else in the extension carries it. Unknown, no drop time
+/// is shown, and a step that may have been sent stays waiting past its expiry.
 export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: null });
 let ruleHeightOverride;   // the regtest tools set the private chain's
 export function setStatementRuleHeight(h) { ruleHeightOverride = h == null ? null : Number(h); }
