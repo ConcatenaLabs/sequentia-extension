@@ -94,7 +94,6 @@ export const STAKE_WORDS = Object.freeze({
   joinBody: 'Your stake makes blocks through this pool. Your stake does not move, and the pool can never spend it. '
     + 'You can leave without asking anyone. What you trust the pool with is paying you what it promised.',
   joinKeeps: (amount) => `${amount} is kept with the pool while you are in it, and comes back when you leave, less the network fee of leaving`,
-  joinUses: (amount) => `${amount} set aside by an earlier join is used, so nothing more is paid`,
 
   // Rows of these reviews.
   rowPool: 'Pool',
@@ -109,13 +108,6 @@ export const STAKE_WORDS = Object.freeze({
   // fee for the size actually built, never more.
   atMost: (amount) => `at most ${amount}`,
   atLeast: (amount) => `at least ${amount}`,
-  // A join that takes the place of an earlier one still waiting, and of what was built on it.
-  rowReplaces: 'Replaces',
-  replaces: (pool, date, after) => {
-    const steps = (Array.isArray(after) ? after : []).map((k) => (k === 'move' ? 'a move to another pool' : k === 'leave' ? 'leaving that pool' : 'a payment'));
-    const more = steps.length ? `, and ${steps.length === 1 ? steps[0] : steps.slice(0, -1).join(', ') + ' and ' + steps.at(-1)} made after it on another page or device` : '';
-    return `Your join to ${pool}, waiting since ${date}${more}. The network has not taken ${steps.length ? 'them' : 'it'}; this join takes ${steps.length ? 'their' : 'its'} place.`;
-  },
   // Before this session has read the network's fees, nothing is built.
   ratesReading: 'Reading today\u2019s network fees. Joining, moving, leaving and taking back wait until they are read.',
   ratesFailed: 'Today\u2019s network fees could not be read, so joining, moving, leaving and taking back wait. Nothing was done.',
@@ -135,7 +127,48 @@ export const STAKE_WORDS = Object.freeze({
   joiningToast: 'Joining the pool:',
   // The pool card.
   inPool: 'In a pool: your stake makes blocks through the pool below. Your stake has not moved.',
-  joining: 'Joining: waiting for the network to confirm it. Until it does, your stake counts for you alone.',
+  // A record of this key waiting for the network (stake-records.js stakingState 'waiting'). A time
+  // only where it is true (stake-records.js blocksUntilDropped), else none.
+  waitingStep: (kind, by) => `${kind === 'move' ? 'Moving' : 'Joining'}: waiting for the network. It goes through, or the network `
+    + `drops it${by ? ` by about ${by}` : ''}, and then you can try again. Nothing more is paid.`,
+  leavingNow: 'Leaving: waiting for the network. Until it is taken, your stake makes blocks through this pool as before.',
+  stepGone: 'Something changed since this was shown, and that step cannot be offered now. Nothing was sent.',
+  couldNotRead: 'Could not read whether this wallet is in a pool just now, so nothing about pools is offered. Try again in a moment.',
+  // In a pool, with another record of this key waiting: a join (from wherever it was sent), or a
+  // move this page sent that no reading shows yet.
+  otherJoinWaiting: (kind, pool, by) => `${kind === 'move' ? 'A move' : 'A join'} of this wallet to ${pool} is also waiting for the network. `
+    + `Moving and leaving wait until the network takes it or drops it${by ? ` (by about ${by})` : ''}.`,
+  // Said once. Another device may have spent what was paid since, so each says what this step did
+  // and points to the balance, never where the value is.
+  noticeDropped: 'A step with a pool did not go through: the network dropped it. Nothing more was sent, and your balance '
+    + 'shows what this wallet holds. You can try again.',
+  noticeFailed: 'A step with a pool did not go through. Nothing more was sent, and your balance shows what this wallet holds. '
+    + 'You can try again.',
+  noticeEarlier: 'A join started by an earlier version of this wallet did not finish. Nothing more was sent, and your balance '
+    + 'shows what this wallet holds.',
+  // A History row of a pool step waiting for the network offers nothing: it says where the step
+  // stands in the Stake tab's own words, or this when the Stake tab has not read it.
+  rowStakeStep: 'A step with a pool, waiting for the network. Nothing here can change it: the Stake tab shows where it stands.',
+  // A join's payment spends confirmed, explicit tSEQ only: when the wallet holds the rest on the
+  // chain but not yet in such coins, where it is, and what to do.
+  joinCoinsArriving: 'Some of the tSEQ this join needs is not in a block yet: you can join once it is, in about a minute.',
+  // All of it, once all of it is in a block: a payment spends every tSEQ coin, those not in a block
+  // yet included, and returns its change confidential.
+  joinCoinsConfidential: 'Some of the tSEQ this join needs is held in confidential coins, which a join cannot spend: once all of '
+    + 'your tSEQ is in a block, send all of it to your usual address, the one on the Receive tab, and you can join once that payment '
+    + 'is in a block, in about a minute.',
+  // The wallet does not hold what the join and its fee need, on the chain or anywhere it can move it
+  // from. The figure is the kit's, which leaves out the payment's own fee while the coins do not
+  // cover what it pays: a floor, so "at least".
+  joinShort: (amount) => `Not enough tSEQ for this join and its fee: at least ${amount} tSEQ short.`,
+  // While readings fail, the figures count the last one made, for ten minutes at most.
+  keptReading: (time) => `Until it can be read again, your balance counts the pool membership as it was read at ${time}.`,
+  // A waiting leave can be sped up, never replaced.
+  leaveNoReplace: 'A leave waiting for the network can be sped up, not replaced. Nothing was done.',
+  // A join's review that could not read the wallet's coins.
+  coinsNotRead: 'Could not read this wallet\u2019s coins just now, so nothing was opened. Try again in a moment.',
+  // A wallet build whose kit does not hold the coins at the staking address.
+  notInThisBuild: 'Staking is not available in this build of the wallet. Reload the page, or update this wallet.',
   poolCard: 'A pool makes blocks with your stake, so a stake too small to make blocks often, or a wallet you would rather '
     + 'keep closed, still earns. Your stake never moves and the pool can never spend it: it may only make blocks with your '
     + 'stake. Leaving the pool returns what the membership holds, less a network fee, and needs no one\u2019s permission.',
@@ -157,9 +190,10 @@ export const STAKE_WORDS = Object.freeze({
     + `${payout} If you do not accept it, leave the pool before then.`,
   lowReliability: 'This pool has made far fewer blocks than its stake is owed. While that lasts, your stake earns you little through it.',
 
-  // What a join that met another page's or device's join says.
-  otherDevice: 'This wallet joined a pool from another page or device a moment ago. What this page set aside for it '
-    + 'stays yours, and the next join uses it.',
+  // What a join says when the network already holds a membership of this wallet that this page did
+  // not read before sending.
+  otherDevice: 'This wallet is already in a pool, or joining one. This step sent nothing more, and your balance shows what '
+    + 'this wallet holds.',
 });
 
 // Every string, for the word check.

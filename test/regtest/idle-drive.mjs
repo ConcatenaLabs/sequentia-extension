@@ -412,7 +412,8 @@ async function main() {
     const spent = before - (await seqBalance(w));
     note(`     A: the join cost the wallet ${spent} atoms (0.001 tSEQ record + fees)`);
     await notAskedAgain(page, 'A');
-    await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool + ' Pool ' + P.slice(0, 8))})`, 120000);
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.inPool)}
+      && (document.querySelector('#stakeWaiting')||{}).textContent.startsWith(${JSON.stringify('Pool ' + P.slice(0, 8))})`, 120000);
     await shot(page, 'A3-delegated');
     await close();
   }
@@ -450,30 +451,42 @@ async function main() {
     await shot(page, 'D1-question');
     await page.click('#idleLater');
     await notAskedAgain(page, 'D');
-    const status = await page.text('#stakeStatus');
-    const waiting = await page.waitFor("(document.querySelector('#stakeWaiting')||{}).textContent", 60000);
-    check('D: the pool card says the stake earns nothing', status === W.statusIdle, status);
-    check('D: and names the coin the earlier join set aside', waiting === W.waitingCoin('0.0010075 tSEQ'), waiting);
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(W.statusIdle)}`, 60000);
+    // The coin an earlier join left at the staking address is money in the balance like any coin:
+    // the pool card says nothing about it.
+    const lines = await page.eval("(document.querySelector('#stakeWaiting')||{}).textContent || ''");
+    check('D: the pool card says the stake earns nothing, and nothing about a coin set aside', !/set aside|waiting/i.test(lines), lines);
     // The pool list is the question's order (rankPools): the pool at a third or more is last and says so.
     const listed = await page.eval(`(() => { const cards = [...document.querySelectorAll('#stakePools .card')];
       return { n: cards.length, large: [...document.querySelectorAll('#stakePools [data-large]')].map((x) => [x.dataset.large, x.textContent]),
                lastIsLarge: !!(cards.length && cards[cards.length - 1].querySelector('[data-large="${Q}"]')) }; })()`);
     check('D: the pool list puts the pool at a third or more last, and says so', listed.n === 5 && listed.large.length === 1 && listed.large[0][0] === Q
       && listed.lastIsLarge && (([pre, post]) => listed.large[0][1].startsWith(pre) && listed.large[0][1].endsWith(post))(SW.poolLarge('§').split('§')), listed);
-    await shot(page, 'D2-waiting-coin');
+    await shot(page, 'D2-not-in-a-pool');
     const before = await seqBalance(w);
     await page.set('stakeSigner', P);
     await page.click('#btnDelegate');
     await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 60000);
-    check('D: the join\'s review uses the waiting coin', (await page.text('.modal')).includes('set aside by an earlier join is used'));
-    await shot(page, 'D3-join-review-waiting-coin');
+    { const t = await page.text('.modal');
+      check('D: the join\'s review shows the pool, what is kept and one fee: which coin it uses is not the person\'s concern',
+        !/set aside|Uses|Replaces/.test(t) && t.includes(SW.rowFee) && !t.includes(SW.rowFees), t.slice(0, 400)); }
+    await shot(page, 'D3-join-review');
     await page.click('#btnJoinConfirm');
     const mp = await until('D\'s join in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
-    check('D: the join is one transaction, spending the waiting coin', mp.length === 1
+    // Waiting for the network: the card says so, and offers no pool step.
+    await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.waitingStep('join', null))}`, 60000);
+    check('D: joining, waiting for the network: no pool step offered', await page.eval("document.querySelector('#btnDelegate').disabled && document.querySelector('#btnLeavePool').classList.contains('hide')"));
+    await shot(page, 'D3b-joining');
+    check('D: the join is one transaction, spending the coin at the staking address', mp.length === 1
       && (await seq.call('getrawtransaction', [mp[0], 1])).vin.map((i) => i.txid).join() === w.lostJoin, mp);
-    await mined(mp, 'D: the join from the waiting coin');
+    await mined(mp, 'D: the join from the coin at the staking address');
     check('D: delegated', (await delegationOf(w.key)) === P);
-    check('D: nothing more is paid', (await seqBalance(w)) === before);
+    // The coin at the staking address was in the balance; it is now what the membership holds.
+    // Nothing else left the wallet.
+    { const coin = 100750n;   // what the earlier join paid to the staking address (the setup above)
+      const after = await seqBalance(w);
+      check('D: nothing more is paid: the balance falls by the coin the membership now holds', before - after === coin, { before: String(before), after: String(after), coin: String(coin) }); }
     await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool)})`, 120000).catch(() => {});
     await page.click('[data-tab=stake]');
     await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool)})`, 120000);
@@ -613,6 +626,41 @@ async function main() {
       check('E: the choice to take it back is dropped', !!gone, gone ? undefined : await page.text('#stakeList')); }
     check('E: still delegated, and the stake still counts', (await delegationOf(w.key)) === P && (await stakeOf(w)).state === 'unbondable');
     await shot(page, 'E2-still-staked');
+    await close();
+  }
+
+  // ---- F: could not read, then leaving -------------------------------------------------
+  {
+    const w = wallets.E;
+    note('== F: could not read; leaving');
+    const page = await launch('E');     // E's browser profile, where its wallet is
+    await unlock(page);
+    shim.failTipHeight(true);
+    await page.click('[data-tab=stake]');
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.couldNotRead)}`, 120000);
+    check('F: could not read: nothing about pools offered, and never "not in a pool"',
+      await page.eval("document.querySelector('#btnDelegate').disabled && document.querySelector('#btnLeavePool').classList.contains('hide') && !!document.querySelector('#stakeReadAgain')"));
+    await shot(page, 'F1-could-not-read');
+    shim.failTipHeight(false);
+    // The card is drawn again as the stakes are read: Try again is pressed once it has settled.
+    await sleep(3000);
+    for (let i = 0; ; i++) {
+      await page.click('#stakeReadAgain').catch(() => {});
+      const ok = await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.inPool)}`, 40000).then(() => true, () => false);
+      if (ok) break;
+      if (i >= 2) throw new Error('F: Try again did not read the state again');
+    }
+    check('F: read again: in a pool, Leave offered', await page.eval("!document.querySelector('#btnLeavePool').classList.contains('hide') && !document.querySelector('#btnLeavePool').disabled"));
+    await page.click('#btnLeavePool');
+    await page.waitFor("!!document.querySelector('#btnSpendConfirm')", 60000);
+    await page.click('#btnSpendConfirm');
+    await until('F\'s leave in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
+    await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.leavingNow)}`, 60000);
+    check('F: leaving, waiting for the network: no pool step offered', await page.eval("document.querySelector('#btnDelegate').disabled && document.querySelector('#btnLeavePool').disabled"));
+    await shot(page, 'F2-leaving');
+    await mined(await mempool(), 'F: the leave');
+    check('F: left', (await delegationOf(w.key)) == null);
     await close();
   }
 }

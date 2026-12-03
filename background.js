@@ -9,11 +9,12 @@
 // All amounts cross this boundary as strings (BigInt does not survive
 // extension messaging).
 
-import './src/shim.js';
+import { hydrateShim } from './src/shim.js';
 import * as engine from './src/engine.js';
 import * as A from './src/assets.js';
 import * as openamp from './src/openamp.js';
 import * as staking from './src/staking.js';
+import * as stakeRecordsLib from './vendor/stake-records.js';
 import * as ln from './src/ln.js';
 import * as dex from './src/dex.js';
 import * as rewards from './src/rewards.js';
@@ -505,31 +506,23 @@ const uiMethods = {
     let board = null, boardError = null;
     try { board = await staking.fetchPools(); }
     catch (e) { boardError = String((e && e.message) ?? e); }
-    // A join in flight (stored before its two broadcasts) is finished first, so
-    // the record it creates is found; one whose statement has expired is built
-    // again from the coin it paid.
+    // This worker's first read of today's network fees: no step is planned before it.
     await staking.freshRates();
-    const joined = await staking.resumeJoin();
-    // Read completely: a lookup that does not answer is said, never taken for "not in a pool".
-    let delegation = null, delegationUnread = false;
-    try { delegation = await staking.findDelegation(board, { strict: true }); } catch { delegationUnread = true; }
-    // What this wallet paid to its staking key and no membership spent, and
-    // whether the next join can be finished from it.
-    let waiting = 0n, waitingJoinable = false, cosigned = 0n;
-    try { ({ atoms: waiting, joinable: waitingJoinable, cosigned } = await staking.keptCoins()); } catch {}
+    // Where the wallet stands with pools, read from the chain and the mempool now (never
+    // remembered): in a pool, leaving, a step waiting, none, or could not read. `notices`
+    // are said once by the popup that receives them.
+    const st = await staking.stakingStateNow(board);
+    const delegation = st.state === 'in-pool' || st.state === 'leaving' ? st.record : null;
     return {
       supported: true,
       board,
       boardError,
-      delegationUnread,
-      delegation: delegation && { ...delegation, atoms: delegation.atoms.toString() },
+      staking: st,
+      // While it cannot be read, the last reading the balance keeps (ten minutes at most), and when.
+      kept: st.state === 'unknown' ? await staking.keptReadingNow() : null,
+      delegation,
       warnings: staking.warnings(delegation, board),
       stakerKey: engine.getSigner().stakerPublicKey(),
-      joined,
-      waiting: waiting.toString(),
-      waitingJoinable,
-      cosigned: cosigned.toString(),
-      // This worker's first read of today's network fees: no step is planned before it.
       rates: staking.ratesState(),
     };
   },
@@ -725,6 +718,8 @@ const uiMethods = {
   'removeWallet': async ({ password }) => {
     await vaultUnlock(password);
     const tag = tagOf(engine.getWollet() ? engine.getWollet().descriptor().toString() : '');
+    // What the staking steps noted for this wallet's staking key goes with it.
+    try { await engine.ensureOpen(); stakeRecordsLib.forgetStakeNotes(globalThis.localStorage, engine.getSigner().stakerPublicKey()); } catch {}
     await dm.closeWallets();
     engine.closeWallet();
     await vaultDestroy(password);
@@ -1056,16 +1051,19 @@ async function runRewardPass() {
 // Rewards arrive at block pace at best, and every pass reads the book, so
 // looking more often would only cost requests. The alarm survives the service
 // worker being unloaded, which a setInterval would not.
+// At every start of the worker, what earlier versions kept to finish a join later is dropped, for
+// every staking key this browser has held (the storage outlives a removed wallet): any coin such a
+// join left at the staking address is in that wallet's balance, and its popup says so once.
+hydrateShim().then(() => {
+  const n = staking.dropLegacyJoins();
+  if (n) console.log('[staking] dropped ' + n + ' join(s) an earlier version kept to finish later');
+}).catch(() => {});
+
 try {
-  // A join in flight finished while the wallet is unlocked, with no window open.
-  // Stakes are never moved by themselves: their steps are reviewed in the popup.
-  // Created once: re-creating it at every worker start would restart its period each time.
-  chrome.alarms.get('stakeUpkeep').then((a) => { if (!a) chrome.alarms.create('stakeUpkeep', { periodInMinutes: 5 }); }).catch(() => {});
-  chrome.alarms.onAlarm.addListener((a) => {
-    if (a && a.name === 'stakeUpkeep') {
-      engine.ensureOpen().then((up) => (up && staking.supported() ? staking.upkeep() : null)).catch(() => {});
-    }
-  });
+  // Nothing about staking is done by itself: no pool step is kept to be sent later, and a stake's
+  // steps are reviewed in the popup. The alarm earlier builds created to finish a join in flight
+  // is cleared where it still exists.
+  chrome.alarms.clear('stakeUpkeep').catch(() => {});
   chrome.alarms.create('rewardConvert', { periodInMinutes: 15 });
   chrome.alarms.onAlarm.addListener((a) => {
     if (a && a.name === 'rewardConvert') runRewardPass().catch(() => {});

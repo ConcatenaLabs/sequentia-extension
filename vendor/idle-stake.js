@@ -77,29 +77,39 @@ export function policyInForce(p) {
   return !!f && typeof f === 'object' && typeof f.mode === 'string';
 }
 
-// What a pool would hold of all stake with this key's stake in it, by the node's count of weight
-// (pos.cpp PosTotalWeight: eligible entries, keyed by signer with delegation applied). `stake` is
-// every stake of the key still counting. Joining (`from` null): the stake goes into the pool, and
-// into all stake only when it is below the network's minimum (`min_stake`), since a stake at the
-// minimum or more counts by itself already; with no minimum on the board it is taken as counted,
-// which never makes a pool look smaller. Moving (`from`, the signer of the pool it is in now): the
-// stake is already counted, at the pool it leaves, so all stake stays as it is and only the pool's
-// side gains it. In the pool already (`from` is this pool): its weight holds the stake already.
-// Answers { after, all, overThird, pct } (BigInt weights; `pct` as "37.5%").
+// What a pool would hold of all stake after this key's stake (`stake`: every stake of the key still
+// counting) is with it, as the node counts weight: a signer counts only at the minimum stake or more
+// (pos.cpp PosTotalWeight, weight >= max(min_stake, 1)), and delegation moves a key's weight to its
+// pool (Weights()). With `min` the minimum, `total0` all stake now and [x] = 1 if x holds:
+//   a join of m to pool P (weight p): total0 - [m>=min]m - [p>=min]p + [p+m>=min](p+m)
+//   a move of m from pool F (weight f, `from`) to P: total0 - [f>=min]f + [f-m>=min](f-m)
+//                                                         - [p>=min]p + [p+m>=min](p+m)
+// The pool's share is (p+m) over that; `eligible` says whether p+m reaches the minimum (a pool still
+// under it after the step is not producing). In the pool already (`from` is this pool): as it is.
+// With no minimum on the board, every weight counts (min 1). A pool left that is not on the board is
+// taken to hold this stake alone (f = m). Answers { after, all, overThird, eligible, pct }.
 export function shareWith(board, pool, { stake = 0n, from = null } = {}) {
   const pools = (board && Array.isArray(board.pools)) ? board.pools : [];
   const w = (p) => BigInt(Math.trunc(Number(p && p.weight) || 0));
-  const total = BigInt(Math.trunc(Number(board && board.network_weight) || 0)) || pools.reduce((t, p) => t + w(p), 0n);
-  const mine = BigInt(stake || 0n);
-  const min = Number(board && board.min_stake);
-  let after = w(pool), all = total;
-  if (!from || from !== pool.signer) {
-    after += mine;
-    if (!from && Number.isFinite(min) && min > 0 && mine < BigInt(Math.trunc(min))) all += mine;
+  const total0 = BigInt(Math.trunc(Number(board && board.network_weight) || 0)) || pools.reduce((t, p) => t + w(p), 0n);
+  const minRaw = Number(board && board.min_stake);
+  const min = Number.isFinite(minRaw) && minRaw > 1 ? BigInt(Math.trunc(minRaw)) : 1n;
+  const counted = (x) => (x >= min ? x : 0n);
+  const m = BigInt(stake || 0n), p = w(pool);
+  let after, all;
+  if (from && from === pool.signer) { after = p; all = total0; }
+  else if (from) {
+    const left = pools.find((x) => x.signer === from);
+    const f = left ? w(left) : m;
+    after = p + m;
+    all = total0 - counted(f) + counted(f - m > 0n ? f - m : 0n) - counted(p) + counted(after);
+  } else {
+    after = p + m;
+    all = total0 - counted(m) - counted(p) + counted(after);
   }
   const overThird = all <= 0n || after * 3n >= all;
-  const pct = all > 0n ? `${(Number(after * 1000n / all) / 10).toFixed(1)}%` : '100.0%';
-  return { after, all, overThird, pct };
+  const pct = all > 0n ? `${(Number(after * 10000n / all) / 100).toFixed(1)}%` : '100.0%';
+  return { after, all, overThird, eligible: after >= min, pct };
 }
 
 // Every pool, in the one order the Stake page's list and the question's suggestions share: those
@@ -216,15 +226,10 @@ export const IDLE_WORDS = Object.freeze({
   notNow: 'Not now',
   set: 'When its lock has passed, this wallet shows you that step to confirm.',
   checking: 'Checking that this wallet is in no pool…',
-  alreadyInPool: 'This wallet is already in a pool, joined from another page or device. Nothing was done.',
+  alreadyInPool: 'This wallet is already in a pool, or joining one. Nothing was done.',
   readFailed: 'Could not check whether this wallet is in a pool. Nothing was done; try again in a moment.',
   statusIdle: 'Not in a pool: your stake makes no blocks and earns nothing, because this wallet cannot make blocks itself. Choose a pool below.',
   statusNone: 'Not in a pool.',
-  // A coin set aside that no Join can use right now (a membership is live, or it is too small): still yours, counted.
-  waitingCoinKept: (amount) => `${amount} set aside by an earlier join is yours and counted in your balance.`,
-  // A coin at the staking key from a payment this wallet signed beside others' coins: not a join's.
-  cosignedCoin: (amount) => `${amount} reached your staking key in a payment you signed together with others. It is yours and counted in your balance; joining a pool does not use it.`,
-  waitingCoin: (amount) => `${amount} set aside by an earlier join is waiting. Choose a pool and press Join this pool to finish it; nothing more is paid.`,
   // A stake set to be taken back, on its line.
   reminderSet: 'you chose to take it back: when its lock has passed, you are asked to confirm',
   reminderDue: 'its lock has passed, and you chose to take it back',

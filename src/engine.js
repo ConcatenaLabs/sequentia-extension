@@ -15,7 +15,7 @@ import { nextReceiveIndex, shownReceiveIndex } from '../vendor/receive-index.js'
 import { rememberWallet, tagOf } from './mode.js';
 import init, {
   Mnemonic, Network, Signer, Wollet, Update, EsploraClient, Address, AssetId,
-  Pset, Transaction, BtcWallet, stringToQr, Txid,
+  Pset, Transaction, BtcWallet, stringToQr, Txid, findDelegationRecords,
 } from '../pkg/lwk_wasm.js';
 import { hydrateShim } from './shim.js';
 import * as A from './assets.js';
@@ -25,6 +25,7 @@ import { ESPLORA, T4_API, DEFAULT_FEERATE, BTC_FEERATE } from './config.js';
 import { parseAtoms, fmtAtoms, stGet, stSet } from './util.js';
 import { describeTransparent, stripBip32 } from './psetbytes.js';
 import { reapplyUnseen } from '../vendor/own-txs.js';
+import { recordTxids } from '../vendor/stake-records.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
 
@@ -63,6 +64,13 @@ function noteOwnTx(finalized) {
 // makes spendable again a change output the leaf wallet or another device spent since
 // (vendor/own-txs.js).
 function reapplyOwnTxs() { reapplyUnseen(wollet, _ownTxRing, (hex) => new Transaction(hex)); }
+// Stop re-applying one of them: the network dropped it (a pool step's record past its expiry), so
+// the wallet must stop counting its spends (stake-records.js stakingState, ctx.forgetOwnTx).
+export function forgetOwnTx(txid) {
+  for (let i = _ownTxRing.length - 1; i >= 0; i--) {
+    try { if (new Transaction(_ownTxRing[i].hex).txid().toString() === txid) _ownTxRing.splice(i, 1); } catch {}
+  }
+}
 
 // ---- IndexedDB scan-state cache (instant cold start) ----
 const IDB_NAME = 'swk-wallet', IDB_STORE = 'scan';
@@ -120,7 +128,8 @@ async function restoreWolletState() {
 async function refreshScanCacheBase() {
   if (_cacheRestored || _cachePersisted) return;
   try {
-    const w2 = new Wollet(network, signer.wpkhSlip77Descriptor());
+    const w2 = new Wollet(network, signer.wpkhSlip77Descriptor(), signer.stakerPublicKey());
+    w2.checkStakingKey(signer);
     const u2 = await withWollet(() => client.fullScan(w2));
     if (!u2) return;
     await idbPut(wolletKey(), u2.serializeEncryptedBase64(w2.descriptor()));
@@ -166,7 +175,13 @@ export async function openFromPhrase(phrase) {
   mnemonic = phrase.trim().replace(/\s+/g, ' ');
   const m = new Mnemonic(mnemonic);
   signer = new Signer(m, network);
-  wollet = new Wollet(network, signer.wpkhSlip77Descriptor());
+  // Built with the staking key (m/2/0): the coins at the wallet's staking address are the wallet's
+  // like any other, counted in its balance and spent by an ordinary send (the kit's
+  // `stakingKeyCoins()`; the record and stake outputs there are never selected).
+  wollet = new Wollet(network, signer.wpkhSlip77Descriptor(), signer.stakerPublicKey());
+  // The staking key is the signer's own (m/2/0 under its master key): a wrong one would have the
+  // wallet count coins its signer cannot spend.
+  wollet.checkStakingKey(signer);
   // The wallet's tag keys what is kept for each wallet (its mode, its leaf operator).
   try { await rememberWallet(tagOf(wollet.descriptor().toString())); } catch {}
   btcW = new BtcWallet(T4_API);
@@ -460,6 +475,16 @@ function psetFeeAtoms(pset) {
   return null;
 }
 
+// Two coin lists, and which one each reader takes. `spendableCoins()` is every coin the kit may
+// select and sign, those at the staking address included: whatever the kit builds and signs
+// (`finish`, `setWalletUtxos`) reads it, and so does every figure meant to match the balance.
+// `wollet.utxos()` is the descriptor's coins alone: a path that hands coins to a site, which
+// derives and signs them by their (chain, index), reads that (`utxosSerialized`, src/dex.js,
+// src/market.js), so it never meets a coin of the staking address.
+export function spendableCoins() {
+  return typeof wollet.spendableUtxos === 'function' ? wollet.spendableUtxos() : wollet.utxos();
+}
+
 // The wallet's confidential coins of assets other than `hex`, never the Sequence token's (which may
 // be staked): [{ txid, vout, hex, atoms }] as strings, for a confidential payment that hides which
 // asset it pays among the assets it spends (vendor/confidential-pay.js).
@@ -467,7 +492,7 @@ export function otherConfidentialCoins(hex) {
   if (!wollet) throw new Error('wallet is locked');
   const out = [];
   try {
-    for (const u of wollet.utxos()) {
+    for (const u of spendableCoins()) {
       const sec = u.unblinded();
       if (!sec.isExplicit || sec.isExplicit()) continue;
       const a = sec.asset().toString();
@@ -499,9 +524,10 @@ export async function prepareConfidentialSend({ addr, asset, amount, own = '0', 
     for (const [x, v] of sums) b = b.addRecipient(me, v, new AssetId(x));
     if (others.length) {
       const pick = [];
-      for (const u of wollet.utxos()) { try { if (u.unblinded().asset().toString() === asset) pick.push(u.outpoint()); } catch {} }
+      const coins = spendableCoins();
+      for (const u of coins) { try { if (u.unblinded().asset().toString() === asset) pick.push(u.outpoint()); } catch {} }
       for (const o of others) {
-        const u = wollet.utxos().find((x) => { const p = x.outpoint(); return p.txid().toString() === o.txid && p.vout() === o.vout; });
+        const u = coins.find((x) => { const p = x.outpoint(); return p.txid().toString() === o.txid && p.vout() === o.vout; });
         if (u) pick.push(u.outpoint());
       }
       b = b.setWalletUtxos(pick);
@@ -648,7 +674,35 @@ function seqFeeOf(txid) {
 }
 function priced(h) { try { return Number(A.feeRateFor(h)) > 0; } catch { return h === POLICY_HEX; } }
 
+// A pool step's own transactions, by kind (stake-records.js recordTxids): 'record' (a join's or a
+// move's), 'payment' (the payment a waiting record spends) and 'leave'. A record and a payment are
+// never sped up here, by hand or by default mode, and their History rows say so: each goes through,
+// or the network drops it at its expiry and its coin is the wallet's again. A waiting leave may be
+// sped up like any payment (a child of the coin it returns takes nothing out of the network).
+let knownRecords = () => [];
+export function setKnownRecords(fn) { knownRecords = fn; }   // the membership in force (src/staking.js)
+const _recordTxCache = new Map();
+let _recordTxCacheKey = null;
+export function stakeTxKinds() {
+  if (!wollet || !signer) return new Map();
+  let mine; try { mine = signer.stakerPublicKey(); } catch { return new Map(); }
+  if (_recordTxCacheKey !== mine) { _recordTxCache.clear(); _recordTxCacheKey = mine; }
+  const txs = [];
+  try { for (const t of wollet.transactions()) { try { txs.push({ txid: t.txid().toString(), hex: t.tx().toString(), height: t.height() ?? null }); } catch {} } } catch {}
+  let known = []; try { known = knownRecords() || []; } catch {}
+  return recordTxids({ findDelegationRecords }, mine, txs, known, _recordTxCache);
+}
+// The transactions never sped up: a pool step's record or payment (not a leave).
+export function stakeTxIds() {
+  const out = new Set();
+  for (const [txid, kind] of stakeTxKinds()) if (kind !== 'leave') out.add(txid);
+  return out;
+}
+const isRecordTx = (txid) => stakeTxIds().has(txid);
+export const RECORD_NOT_SPED = 'A step with a staking pool goes through, or the network drops it; it is not sped up.';
+
 async function speedUpSeq(txid, targetKvb) {
+  if (isRecordTx(txid)) throw new Error(RECORD_NOT_SPED);
   const paid = seqFeeOf(txid);
   const hex = paid && priced(paid) ? paid : Object.keys(wollet.balance().toJSON()).find(priced);
   if (!hex) throw new Error('The wallet holds no asset a producer prices, so this cannot be sped up.');
@@ -725,7 +779,8 @@ export async function autoSpeedUp() {
   const s = await spedState(), done = [];
   let seqTip = 0; try { seqTip = wollet.tip().height(); } catch {}
   if (seqTip > 0) {
-    const waiting = seqHistory(60).filter((t) => !t.height && !s.children[t.txid] && t.type !== 'unknown').map((t) => t.txid);
+    const steps = stakeTxIds();
+    const waiting = seqHistory(60).filter((t) => !t.height && !s.children[t.txid] && t.type !== 'unknown' && !steps.has(t.txid)).map((t) => t.txid);
     for (const id of dueNow(s.seq, waiting, seqTip)) {
       try { const r = await speedUpSeq(id, raiseRate(DEFAULT_FEERATE, s.seq[id].raises)); s.children[r.child] = id; done.push({ chain: 'seq', txid: id, child: r.child }); }
       catch (e) { console.warn('[speed up]', id, (e && e.message) || e); }
@@ -754,6 +809,7 @@ export function seqHistory(limit = 60) {
   try { txs = wollet.transactions(); } catch { return []; }
   txs.sort((a, b) => (b.height() ?? 9e9) - (a.height() ?? 9e9));
   const out = [];
+  const steps = stakeTxIds();
   for (const t of txs.slice(0, limit)) {
     const deltas = {};
     const raw = t.balance().toJSON();
@@ -763,7 +819,9 @@ export function seqHistory(limit = 60) {
     if (type === 'unknown' && nz.length) {
       type = nz.every(([, v]) => BigInt(v) < 0n) ? 'outgoing' : nz.every(([, v]) => BigInt(v) > 0n) ? 'incoming' : 'unknown';
     }
-    out.push({ txid: t.txid().toString(), height: t.height() ?? null, timestamp: t.timestamp() ?? null, type, deltas });
+    const txid = t.txid().toString();
+    // A pool step's transaction (or a payment one stands on): its row offers nothing, and says so.
+    out.push({ txid, height: t.height() ?? null, timestamp: t.timestamp() ?? null, type, deltas, ...(steps.has(txid) ? { stakeStep: true } : {}) });
   }
   return out;
 }

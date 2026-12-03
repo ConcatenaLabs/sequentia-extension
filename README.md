@@ -144,7 +144,9 @@ confidential `tsqb1…` addresses are an explicit opt-in).
 - **Transaction history** — Sequentia, Bitcoin, and restricted-asset transfers. A
   transaction that waits for a block is sped up by a child that pays for both (child pays for
   parent): by itself in default mode once it has waited two blocks, and with a **Speed up**
-  button in developer mode. A coin received out of round is refreshed at the next round by
+  button in developer mode. A step with a staking pool (a join's or a move's transaction,
+  and the payment a waiting join spends) is never sped up, and its row says so: it goes
+  through, or the network drops it. A waiting leave can be sped up like any payment. A coin received out of round is refreshed at the next round by
   itself in default mode, wherever the operator can fund it; it still pays meanwhile.
 - **Lightning** — send and receive BTC and fee-priced Sequentia assets over
   the hosted SeqLN rail (Tier-2: keyless hosted nodes, this device co-signs
@@ -319,19 +321,34 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   review is confirmed only as its card showed it, for the wallet open now, and
   none survives ten minutes or a lock. A refusal by the network is said in
   plain words, with where the coins are.
-- **A join in flight.** Both steps of a join are kept before either is sent,
-  one join runs at a time, and the wallet finishes a join in flight whenever it
-  is unlocked (never beside a membership that is live, and never before the
-  session's fees are read); a new join from the same coin replaces it, one not
-  finished within a day is retired, and a record still waiting with a step
-  built on it is replaced together, the review saying what it replaces. A join
-  is said to be kept only while it can still be finished. A coin this wallet
-  paid to its staking key in a payment all of whose inputs were its own (a join
-  that was interrupted and the browser forgot) is shown on the pool card,
-  counted in the balance, and spent by the next join, which then pays nothing
-  more; a coin that reached the key in a payment signed together with others is
-  shown and counted in its own sentence and never joined, and a coin anyone
-  else paid there, a pool's payouts included, is never taken for one.
+- **Nothing is kept to finish later.** A join signs its payment (when one is
+  needed) and its membership before sending either, and sends both in that
+  Confirm; nothing is stored to be signed or sent afterwards, and the wallet
+  sends nothing by itself. Where the wallet stands with pools is read from the
+  chain and the mempool each time: in a pool, leaving it, a step waiting for the
+  network, not in a pool, or could not read (then nothing about pools is
+  offered, and the balance counts the membership as last read, for ten
+  minutes at most, saying when it was read). Join, Move and Leave are offered only where that reading allows
+  them; Take back and Return to wallet in every state. A membership waiting for
+  the network goes through, or the network drops it, and the card says by about
+  when only where this network's nodes drop it at its expiry. If the network
+  refuses a membership after its payment went, the review says so at once. The
+  one note the wallet keeps is the last membership it sent and its expiry, so a
+  step its explorer does not show yet still reads as waiting through the last
+  block it could be mined in; after that, the card says once that the step did
+  not go through. Removing a wallet removes its note.
+- **Coins at the staking address are the wallet's.** The wallet is built with
+  its staking key, so a coin at its staking address (a join that did not
+  finish, a pool's payout, anyone's payment) is in the balance and spent like
+  any coin. A join spends one there when it is confirmed and holds a full join
+  and its fee (at most twice that), without paying first. Otherwise it pays
+  from confirmed tSEQ held in the clear only (never another asset, a
+  confidential coin or an unconfirmed one), the fewest coins that cover it,
+  so its change comes back in the clear; when those do not cover it, the
+  review says whether the tSEQ is not in a block yet, held in confidential
+  coins, or short (and by how much), and what to do. Which coin it uses is not shown,
+  only the pool, what is kept with it and the fees. A build whose wallet cannot
+  hold those coins does not offer staking pools at all.
 - **An idle stake** — a stake of the wallet's key makes blocks only through a
   pool: this wallet makes none, and the web wallet and Ambra bond with no
   committee key. When a stake counts and no pool has it, the popup asks once per

@@ -11,13 +11,13 @@ import { DEFAULT_WORDS, heldAssetList, anchorDepth, homeSummary, homeOnWay, home
 import { BTC_WORDS } from '../vendor/btc-ark.js';
 import { IDLE_WORDS } from '../vendor/idle-stake.js';
 import { STAKE_WORDS, poolName, poolPayout, formatDate } from '../vendor/stake-words.js';
-import { JOIN_IN_FLIGHT, JOIN_PENDING, ALREADY_IN_POOL, STEP_CHANGED, RATES_NOT_READ, JOIN_HALF, EARLIER_JOIN_MINED,
-  TOO_MUCH_BEHIND, UNPRICED_BEHIND, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER, JOIN_COIN_SHORT } from '../vendor/stake-records.js';
+import { STEP_CHANGED, RATES_NOT_READ, JOIN_HALF, STEP_WAITS, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER,
+  BAD_POOL_KEY } from '../vendor/stake-records.js';
 import { poolVerdict, rankPools, shareWith } from '../vendor/idle-stake.js';
-import { JOIN_KEPT, REVIEW_ENDED } from '../src/stake-texts.js';
-// The shared module's own words for a step that ends: shown as they are, never as "Failed".
-const STEP_TEXTS = [JOIN_IN_FLIGHT, JOIN_PENDING, ALREADY_IN_POOL, STEP_CHANGED, RATES_NOT_READ, JOIN_HALF, EARLIER_JOIN_MINED,
-  TOO_MUCH_BEHIND, UNPRICED_BEHIND, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER, JOIN_COIN_SHORT];
+import { REVIEW_ENDED } from '../src/stake-texts.js';
+// The shared words for a step that ends: shown as they are, never as "Failed".
+const STEP_TEXTS = [STEP_CHANGED, RATES_NOT_READ, JOIN_HALF, STEP_WAITS, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER,
+  BAD_POOL_KEY, STAKE_WORDS.otherDevice, STAKE_WORDS.couldNotRead, STAKE_WORDS.coinsNotRead, STAKE_WORDS.joinCoinsArriving, STAKE_WORDS.joinCoinsConfidential];
 import { NAME_WORDS, nameProblem } from '../vendor/lnaddr.js';
 import { receiveView, nameShown } from '../src/receive-view.js';
 import { makeReceiveWatch } from '../vendor/receive-watch.js';
@@ -777,7 +777,9 @@ function renderHistList() {
     mid.appendChild(el('div', 'sub', t.height ? (t.timestamp ? new Date(t.timestamp * 1000).toLocaleString() : 'block ' + t.height) : 'unconfirmed'));
     if (!t.height && !dev && sped.has(t.txid)) mid.appendChild(el('div', 'sub', SPEED_WORDS.spedUp));
     if (!t.height && dev && kids[t.txid]) mid.appendChild(el('div', 'sub', 'Speeds up ' + kids[t.txid].slice(0, 8) + '…'));
-    if (!t.height && dev && !kids[t.txid]) {
+    // A pool step's transaction (or a payment one stands on): nothing here can change it.
+    if (!t.height && t.stakeStep) mid.appendChild(el('div', 'sub', STAKE_WORDS.rowStakeStep));
+    if (!t.height && dev && !kids[t.txid] && !t.stakeStep) {
       // Developer mode: a child that pays for this one and itself (child pays for parent).
       const b = el('button', 'ghost', 'Speed up'); b.style.cssText = 'padding:3px 8px;font-size:11px;margin-top:4px';
       const chain = histTab === 'seq' ? 'seq' : 'btc';
@@ -1192,8 +1194,8 @@ const NETWORK_ROW = ['Network', 'Sequentia testnet'];
 // module's, the network's refusal in plain words, or src/stake-texts.js); a review is spent once
 // its Confirm was pressed, so it is never offered again: Back or Cancel closes it.
 function stakeFailure(msg) {
-  return { text: msg === JOIN_KEPT || REVIEW_ENDED.includes(msg) || STEP_TEXTS.includes(msg) ? msg : 'Failed: ' + msg,
-           kept: msg === JOIN_KEPT };
+  const shared = STEP_TEXTS.includes(msg) || msg.startsWith(SW.joinShort('\u0000').split('\u0000')[0]);
+  return { text: REVIEW_ENDED.includes(msg) || shared ? msg : 'Failed: ' + msg };
 }
 
 // Take back (`unbond`) and Return to wallet (`claim`): one stake per review, planned without
@@ -1277,7 +1279,7 @@ async function renderStake() {
   const unsupported = $('stakeUnsupported');
   if (!STAKE.supported) {
     // Never offer joining a pool that this build could not leave.
-    unsupported.textContent = 'This build cannot create or spend a delegation record the way the network requires, so it does not offer delegating. Update the extension.';
+    unsupported.textContent = SW.notInThisBuild;
     unsupported.classList.remove('hide');
     $('stakePools').innerHTML = '';
     $('stakeStatus').textContent = '';
@@ -1348,28 +1350,61 @@ function drawPools() {
   }
 }
 
-// The pool card's status line. Without a live record, a stake that counts makes
-// no blocks and earns nothing (this wallet makes none), and a coin an interrupted
-// join set aside is said, with how to finish that join; the words are the web
-// wallet's (vendor/idle-stake.js). A membership that could not be read is said as
-// such: Join and Leave wait, never "not in a pool".
+// The pool card's status line, from where the wallet stands as the worker read it from the chain
+// and the mempool (stakingOverview `staking`; never from what this popup sent): in a pool, leaving
+// it, a step waiting for the network, none, or could not read. Pool steps are offered only where
+// that state allows them (`poolStepAllowed`); Take back and Return to wallet in every state. What
+// the worker gives to say once (a step the network dropped, a join an earlier version kept) stays
+// on the card for the rest of this popup's life. The words are the web wallet's.
 let STAKES_R = null;       // last 'stakes' answer
+const STAKE_NOTICES = [];  // said once, kept for this popup's life, for the wallet they belong to
+let NOTICES_FOR = null;
+function poolStepAllowed(step) {
+  const s = (STAKE && STAKE.staking) || { state: 'unknown' };
+  if (step === 'join') return s.state === 'none';
+  if (step === 'move' || step === 'leave') return s.state === 'in-pool' && !s.waiting;
+  return true;
+}
+// When a waiting record is dropped, in clock time, only where that is known to be true; else null.
+function droppedBy(w) {
+  if (!w || w.droppedIn == null) return null;
+  const secs = Number(w.droppedIn) * Number((STAKE && STAKE.board && STAKE.board.block_seconds) || 60);
+  return new Date(Date.now() + secs * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 function paintStakeStatus() {
   if (!STAKE || !STAKE.supported) return;
-  const d = STAKE.delegation, unread = !!STAKE.delegationUnread;
+  const S = STAKE.staking || { state: 'unknown' };
+  if (NOTICES_FOR !== STAKE.stakerKey) { STAKE_NOTICES.length = 0; NOTICES_FOR = STAKE.stakerKey; }
+  for (const n of (S.notices || [])) {
+    if (!STAKE_NOTICES.some((x) => x.kind === n.kind && (x.txid ?? null) === (n.txid ?? null))) STAKE_NOTICES.push(n);
+  }
+  S.notices = [];
   const counting = !!(STAKES_R && (STAKES_R.stakes || []).some((x) => x.state === 'bonded' || x.state === 'unbondable'));
-  $('stakeStatus').textContent = unread ? IDLE_WORDS.readFailed : !d
-    ? (counting ? IDLE_WORDS.statusIdle : IDLE_WORDS.statusNone)
-    : (d.confirmed ? `${SW.inPool} ${poolName(d.signer)}: ${SW.joinKeeps(tseq(d.atoms))}.` : SW.joining);
-  // What this wallet paid to its staking key and no membership spent: shown and counted whether or
-  // not a membership is live; "waiting" only when the next Join can be finished from it. What
-  // reached the key in a payment signed beside others' coins is said apart, never joined.
-  const w = $('stakeWaiting');
-  const waiting = STAKE.waiting && STAKE.waiting !== '0' ? STAKE.waiting : null;
-  const cosigned = STAKE.cosigned && STAKE.cosigned !== '0' ? STAKE.cosigned : null;
   const lines = [];
-  if (waiting) lines.push(!d && STAKE.waitingJoinable ? IDLE_WORDS.waitingCoin(tseq(waiting)) : IDLE_WORDS.waitingCoinKept(tseq(waiting)));
-  if (cosigned) lines.push(IDLE_WORDS.cosignedCoin(tseq(cosigned)));
+  // Said once, without a repeat (stake-records.js takeNotice); an earlier version's join not while
+  // the state cannot be read.
+  for (const n of STAKE_NOTICES) {
+    if (n.kind === 'earlier' && S.state === 'unknown') continue;
+    lines.push(n.kind === 'dropped' ? SW.noticeDropped : n.kind === 'failed' ? SW.noticeFailed : SW.noticeEarlier);
+  }
+  let status;
+  if (S.state === 'unknown') {
+    status = SW.couldNotRead;
+    // The balance keeps the last reading for ten minutes at most; said with the time it was read at.
+    if (STAKE.kept && STAKE.kept.at) lines.push(SW.keptReading(new Date(STAKE.kept.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
+  }
+  else if (S.state === 'waiting') {
+    status = SW.waitingStep(S.waiting && S.waiting.kind, droppedBy(S.waiting));
+    if (S.waiting && S.waiting.signer) lines.unshift(poolName(S.waiting.signer));
+  } else if (S.state === 'none') status = counting ? IDLE_WORDS.statusIdle : IDLE_WORDS.statusNone;
+  else {
+    status = S.state === 'leaving' ? SW.leavingNow : SW.inPool;
+    if (S.record) lines.unshift(`${poolName(S.record.signer)}: ${SW.joinKeeps(tseq(S.record.atoms))}.`);
+    // Another record of this key waiting beside the membership (another page or device joined).
+    if (S.waiting) lines.push('⚠ ' + SW.otherJoinWaiting(S.waiting.kind, poolName(S.waiting.signer || ''), droppedBy(S.waiting)));
+  }
+  $('stakeStatus').textContent = status;
+  const w = $('stakeWaiting');
   w.textContent = lines.join(' ');
   w.classList.toggle('hide', !lines.length);
   // Today's fees not read yet in this session (or the read failed): every step waits, said with Try again.
@@ -1383,19 +1418,17 @@ function paintStakeStatus() {
     gate.appendChild(again);
   }
   gate.classList.toggle('hide', ready);
-  if (unread) {
-    // Could not read whether this wallet is in a pool: neither Join nor Leave is offered until it is.
-    $('btnDelegate').disabled = true;
-    $('btnLeavePool').classList.add('hide');
+  if (S.state === 'unknown') {
+    // Could not read: nothing about pools is offered, and nothing is concluded.
     const again = el('button', 'ghost tiny', SW.tryAgain); again.id = 'stakeReadAgain';
     again.onclick = () => { again.disabled = true; renderStake(); };
     gate.appendChild(again); gate.classList.remove('hide');
-    return;
   }
-  $('btnDelegate').disabled = !ready;
-  $('btnDelegate').textContent = d ? 'Move to this pool' : 'Join this pool';
-  $('btnLeavePool').classList.toggle('hide', !d);
-  $('btnLeavePool').disabled = !ready;
+  const inPool = S.state === 'in-pool' || S.state === 'leaving';
+  $('btnDelegate').textContent = inPool ? 'Move to this pool' : 'Join this pool';
+  $('btnDelegate').disabled = !ready || !poolStepAllowed(inPool ? 'move' : 'join');
+  $('btnLeavePool').classList.toggle('hide', !inPool);
+  $('btnLeavePool').disabled = !ready || !poolStepAllowed('leave');
 }
 
 // A join's review, planned without signing: what it pays or uses, what it replaces, what is kept
@@ -1403,15 +1436,13 @@ function paintStakeStatus() {
 // figures. Answers true once it is sent.
 async function reviewJoin(signer, host, say, note = null) {
   const rv = await rpc('stakeJoinReview', { signer });
-  const rp = rv.replaces;
+  // Which coin funds the record is not the person's concern: the pool, what is kept with it and the fees.
   const kv = [
     NETWORK_ROW,
     [SW.rowPool, poolName(rv.signer)],
-    rv.keyCoin ? ['Uses', SW.joinUses(tseq(rv.keyCoin))] : null,
-    rp ? [SW.rowReplaces, SW.replaces(poolName(rp.signer || ''), rp.joinedAt ? formatDate(new Date(rp.joinedAt)) : 'earlier', rp.after)] : null,
     poolSizeRow(rv.signer),
     [SW.rowKept, SW.joinKeeps(tseq(rv.recordAtoms))],
-    rv.keyCoin ? [SW.rowFee, tseq(rv.createFee)]
+    rv.fromKey ? [SW.rowFee, tseq(rv.createFee)]
                : [SW.rowFees, (rv.paymentFee != null ? tseq(rv.paymentFee) + ' + ' : '') + tseq(rv.createFee)],
     [SW.rowStake, SW.rowStakeValue],
   ].filter(Boolean);
@@ -1436,9 +1467,9 @@ async function reviewJoin(signer, host, say, note = null) {
           return;
         }
         const why = stakeFailure(e.message);
-        st.className = why.kept ? 'status' : 'status err'; st.textContent = why.text;
-        // The review was spent either way: Back or Cancel closes it, and the pool card offers
-        // Join again (a join kept is finished by itself, and shown as joining).
+        st.className = 'status err'; st.textContent = why.text;
+        // The review was spent either way: Back or Cancel closes it, and the pool card shows
+        // where the wallet stands now, read again.
         no.disabled = false;
         no.onclick = () => { close(); resolve(false); renderStake(); };
       }
@@ -1468,7 +1499,16 @@ async function reviewSpend(rotateTo, note = null) {
       $('stakeSigner').value = ''; STAKE_SEL = null;
       await renderStake();
     } catch (e) {
-      if (e.message === STEP_CHANGED) { m.remove(); reviewSpend(rotateTo, STEP_CHANGED).catch((e2) => { $('stakeMsg').textContent = e2.message; }); return; }
+      if (e.message === STEP_CHANGED) {
+        // Opened again on a fresh reading; when that reading no longer allows the step, the card says why.
+        m.remove();
+        reviewSpend(rotateTo, STEP_CHANGED).catch((e2) => {
+          $('stakeMsg').className = 'status err';
+          $('stakeMsg').textContent = e2.message === STAKE_WORDS.couldNotRead ? SW.couldNotRead : e2.message === STEP_WAITS ? SW.stepGone : stakeFailure(e2.message).text;
+          renderStake();
+        });
+        return;
+      }
       st.className = 'status err'; st.textContent = stakeFailure(e.message).text; no.disabled = false;
     }
   };
@@ -1483,8 +1523,8 @@ $('btnDelegate').onclick = async () => {
   try {
     if (STAKE && STAKE.delegation) await reviewSpend(target);
     else await reviewJoin(target);
-  } catch (e) { msg.className = 'status err'; msg.textContent = e.message; }
-  finally { $('btnDelegate').disabled = false; }
+  } catch (e) { msg.className = 'status err'; msg.textContent = stakeFailure(e.message).text; }
+  finally { paintStakeStatus(); }
 };
 
 $('btnLeavePool').onclick = async () => {
@@ -1492,8 +1532,8 @@ $('btnLeavePool').onclick = async () => {
   msg.className = 'status'; msg.textContent = '';
   $('btnLeavePool').disabled = true;
   try { await reviewSpend(null); }
-  catch (e) { msg.className = 'status err'; msg.textContent = e.message; }
-  finally { $('btnLeavePool').disabled = false; }
+  catch (e) { msg.className = 'status err'; msg.textContent = stakeFailure(e.message).text; }
+  finally { paintStakeStatus(); }
 };
 
 // ---- an idle stake: asked once per stake --------------------------------------
@@ -1625,6 +1665,8 @@ function showIdleQuestion(q) {
       // Read again now: another page or device may have joined meanwhile.
       let now;
       try { now = await rpc('stakeDelegationNow'); } catch { say(W.readFailed, true); busy(false); return; }
+      if (now.state === 'unknown') { say(W.readFailed, true); busy(false); return; }
+      if (now.state === 'waiting') { say(STEP_WAITS, true); join.disabled = true; later.disabled = false; return; }
       if (now.delegated) {
         say(W.alreadyInPool, true); await answer('in-pool').catch(() => {});
         join.disabled = true; wd.disabled = true; later.disabled = false; return;
