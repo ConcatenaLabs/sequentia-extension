@@ -101,7 +101,7 @@
         <input id="sendDTo" placeholder="a receive code, a payment name, an address or an invoice" class="mono">
         <select id="sendDAsset"></select>
         <div class="sub" id="sendDAvail" style="margin-top:4px"></div>
-        <input id="sendDAmt" placeholder="Amount" inputmode="decimal">
+        <div class="row"><input id="sendDAmt" placeholder="Amount" inputmode="decimal"><button type="button" class="ghost hide" id="btnSendDMax" title="Send everything you can, after the fee">Max</button></div>
         <button id="btnDReview" class="primary">Review</button>
         <div id="sendDErr" class="status"></div>
       </div>
@@ -112,7 +112,7 @@
         <div id="sendOnchain">
           <select id="sendAsset"></select>
           <div class="sub" id="sendAvail" style="margin-top:4px"></div>
-          <input id="sendAmt" placeholder="Amount" inputmode="decimal">
+          <div class="row"><input id="sendAmt" placeholder="Amount" inputmode="decimal"><button type="button" class="ghost" id="btnSendMax" title="Send everything you can, after the fee">Max</button></div>
           <div id="sendFeeRow">
             <label class="sub" style="display:block;margin-top:8px">Fee paid in</label>
             <select id="feeAsset"></select>

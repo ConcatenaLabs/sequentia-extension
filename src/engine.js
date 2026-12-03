@@ -431,29 +431,16 @@ function stash(entry) {
   return id;
 }
 
-// Sequentia send. rows: [{addr, amtS, asset}]; feeAssetHex '' => tSEQ;
-// feeRateS optional (the fee asset's OWN units/vByte).
+// Sequentia send. rows: [{addr, amtS, asset, drain?}]; feeAssetHex '' => tSEQ;
+// feeRateS optional (the fee asset's OWN units/vByte). A row marked `drain` (Max of tSEQ, see
+// seqSendMax), the only row, is sent as the kit's drain when it still may be: every tSEQ coin the
+// wallet counts as its own (maxCoins) goes in and all of it, less the fee, goes to that address,
+// with no change; the review shows what the drain pays.
 export async function prepareSeqSend(rows, feeAssetHex, feeRateS) {
   if (!wollet) throw new Error('wallet is locked');
-  let b = network.txBuilder();
-  const review = [];
-  for (const r of rows) {
-    const a = new Address(r.addr);
-    if (a.isMainnet()) throw new Error('That looks like a mainnet address; this is a Sequentia testnet wallet.');
-    const sats = parseAtoms(r.amtS, A.sendPrecision(r.asset));
-    if (sats <= 0n) throw new Error('amount must be greater than zero');
-    const assetId = new AssetId(r.asset);
-    if (a.isBlinded()) b = r.asset === POLICY_HEX ? b.addLbtcRecipient(a, sats) : b.addRecipient(a, sats, assetId);
-    else b = b.addExplicitRecipient(a, sats, assetId);
-    review.push({ addr: r.addr, atoms: sats.toString(), hex: r.asset });
-  }
-  const feeHex = (feeAssetHex && feeAssetHex !== POLICY_HEX) ? feeAssetHex : POLICY_HEX;
-  const feeR = Number(A.feeRateFor(feeHex));
-  const feePrec = A.assetMeta(feeHex).precision || 0;
-  b = b.feeRate(feeRateS ? (parseFloat(feeRateS) * Math.pow(10, feePrec) * feeR / 1e5)
-                         : (feeHex === POLICY_HEX ? A.policyFeeRate() : DEFAULT_FEERATE));
-  if (feeAssetHex && feeAssetHex !== POLICY_HEX) b = b.feeAsset(new AssetId(feeAssetHex), A.feeRateFor(feeAssetHex));
+  const { b, review, feeHex, drainTo } = seqSendBuilder(rows, feeAssetHex, feeRateS);
   const pset = await withWollet(async () => b.finish(wollet));
+  if (drainTo) review[0].atoms = drainedAtoms(pset, drainTo).toString();
   // Best-effort fee estimate for the review — never the source of truth.
   let feeEst = null;
   try { const f = wollet.psetDetails(pset).balance().fee(); if (f != null) feeEst = String(f); } catch {}
@@ -462,6 +449,133 @@ export async function prepareSeqSend(rows, feeAssetHex, feeRateS) {
   if (feeEst == null) feeEst = psetFeeAtoms(pset);
   const id = stash({ kind: 'seq', pset, feeHex });
   return { id, review: { network: 'Sequentia (testnet); not parent-chain BTC', rows: review, feeAssetHex: feeHex, feeEst } };
+}
+
+// The kit's builder for a Sequentia send, its fee set, unfinished. `pin` hands the kit only those
+// coins (OutPoints), for Max of what is in a block.
+function seqSendBuilder(rows, feeAssetHex, feeRateS, { pin = null } = {}) {
+  let b = network.txBuilder();
+  const review = [];
+  const feeHex = (feeAssetHex && feeAssetHex !== POLICY_HEX) ? feeAssetHex : POLICY_HEX;
+  const drainTo = rows.length === 1 && rows[0].drain && mayDrain(rows[0].asset, feeHex, rows[0].addr) ? rows[0].addr : null;
+  // The drain is handed the coins Max counts: without coins chosen the kit drains every one.
+  if (drainTo) pin = maxCoins(POLICY_HEX).map((c) => c.outpoint);
+  else if (rows.length === 1 && rows[0].drain && !(Number(rows[0].amtS) > 0)) throw new Error('nothing left to send after the fee');
+  if (pin) b = b.setWalletUtxos(pin);
+  for (const r of rows) {
+    const a = new Address(r.addr);
+    if (a.isMainnet()) throw new Error('That looks like a mainnet address; this is a Sequentia testnet wallet.');
+    if (drainTo) { b = b.drainLbtcWallet().drainLbtcTo(a); review.push({ addr: r.addr, atoms: '0', hex: r.asset }); continue; }
+    const sats = parseAtoms(r.amtS, A.sendPrecision(r.asset));
+    if (sats <= 0n) throw new Error('amount must be greater than zero');
+    const assetId = new AssetId(r.asset);
+    if (a.isBlinded()) b = r.asset === POLICY_HEX ? b.addLbtcRecipient(a, sats) : b.addRecipient(a, sats, assetId);
+    else b = b.addExplicitRecipient(a, sats, assetId);
+    review.push({ addr: r.addr, atoms: sats.toString(), hex: r.asset });
+  }
+  const feeR = Number(A.feeRateFor(feeHex));
+  const feePrec = A.assetMeta(feeHex).precision || 0;
+  b = b.feeRate(feeRateS ? (parseFloat(feeRateS) * Math.pow(10, feePrec) * feeR / 1e5)
+                         : (feeHex === POLICY_HEX ? A.policyFeeRate() : DEFAULT_FEERATE));
+  if (feeAssetHex && feeAssetHex !== POLICY_HEX) b = b.feeAsset(new AssetId(feeAssetHex), A.feeRateFor(feeAssetHex));
+  return { b, review, feeHex, drainTo };
+}
+
+// The coins of `hex` Max spends: those in a block, and the change of the wallet's own sends not in
+// a block yet. A payment from someone else not in a block yet is left out: its sender can still
+// replace it.
+function maxCoins(hex) {
+  const own = new Set();
+  try {
+    for (const t of wollet.transactions()) {
+      if (t.height() != null) continue;
+      if (t.inputs().some((i) => { try { return !!i.get(); } catch { return false; } })) own.add(t.txid().toString());
+    }
+  } catch {}
+  const out = [];
+  for (const u of spendableCoins()) {
+    let a = null; try { a = u.unblinded().asset().toString(); } catch { continue; }
+    if (a !== hex) continue;
+    const op = u.outpoint();
+    if (u.height() == null && !own.has(op.txid().toString())) continue;
+    out.push({ outpoint: op, atoms: BigInt(u.unblinded().value()) });
+  }
+  return out;
+}
+// Send's figures for a Sequentia asset: `available`, what the coins Max counts hold (maxCoins), and
+// `arriving`, someone else's payments not in a block yet, which no figure that can be spent counts.
+export function sendFigures(hex) {
+  if (!wollet) throw new Error('wallet is locked');
+  const counted = maxCoins(hex);
+  const ids = new Set(counted.map((c) => c.outpoint.txid().toString() + ':' + c.outpoint.vout()));
+  let available = 0n, arriving = 0n;
+  for (const c of counted) available += c.atoms;
+  for (const u of spendableCoins()) {
+    let a = null; try { a = u.unblinded().asset().toString(); } catch { continue; }
+    if (a !== hex) continue;
+    const op = u.outpoint();
+    if (!ids.has(op.txid().toString() + ':' + op.vout())) arriving += BigInt(u.unblinded().value());
+  }
+  return { available: available.toString(), arriving: arriving.toString() };
+}
+// Max of tSEQ is the kit's drain of the coins Max counts, when the fee is paid in tSEQ and the
+// address is in the clear.
+function mayDrain(asset, feeHex, addr) {
+  if (asset !== POLICY_HEX || feeHex !== POLICY_HEX) return false;
+  try { if (new Address(addr).isBlinded()) return false; } catch { return false; }
+  return maxCoins(POLICY_HEX).length > 0;
+}
+// What a drained payment pays its address: the tSEQ of the outputs to that address's script.
+function drainedAtoms(pset, addr) {
+  const spk = new Address(addr).scriptPubkey().toString();
+  let n = 0n;
+  for (const o of pset.outputs()) {
+    try { if (o.scriptPubkey().toString() === spk && o.asset() && o.asset().toString() === POLICY_HEX) n += BigInt(o.amount()); } catch {}
+  }
+  if (n <= 0n) throw new Error('nothing left to send after the fee');
+  return n;
+}
+
+// Max of a Sequentia asset to `addr`, its fee in `feeAssetHex` at `feeRateS` (as prepareSeqSend
+// takes them) -> { atoms, amtS, drain }. Of the asset the fee is paid in: tSEQ to an address in the
+// clear is the kit's drain of the coins Max counts (maxCoins; drain: true; the amount is what it
+// pays); otherwise what those coins hold, less the fee the kit sizes with them alone.
+// Of another asset: its balance, the fee paid from the fee's asset.
+export async function seqSendMax({ asset, addr, feeAssetHex, feeRateS }) {
+  if (!wollet) throw new Error('wallet is locked');
+  // Which coins are in a block is read now: a scan from before a block reads them as not.
+  await syncFresh();
+  const feeHex = (feeAssetHex && feeAssetHex !== POLICY_HEX) ? feeAssetHex : POLICY_HEX;
+  if (asset !== feeHex) {
+    const n = availableFor(asset);
+    if (n <= 0n) throw new Error('nothing left to send after the fee');
+    return { atoms: n.toString(), amtS: fmtAtoms(n, A.sendPrecision(asset)), drain: false };
+  }
+  addr = String(addr || '').trim();
+  if (!addr) throw new Error('enter the address first, so the fee can be sized');
+  const prec = A.sendPrecision(asset);
+  if (mayDrain(asset, feeHex, addr)) {
+    const { b } = seqSendBuilder([{ addr, asset, amtS: '0', drain: true }], feeAssetHex, feeRateS);
+    const pset = await withWollet(async () => b.finish(wollet));
+    const n = drainedAtoms(pset, addr);
+    return { atoms: n.toString(), amtS: fmtAtoms(n, prec), drain: true };
+  }
+  const coins = maxCoins(asset);
+  let max = coins.reduce((n, c) => n + c.atoms, 0n);
+  const pin = coins.map((c) => c.outpoint);
+  // The kit says what is missing for the fee; take it off and build again.
+  for (let i = 0; i < 6 && max > 0n; i++) {
+    try {
+      const { b } = seqSendBuilder([{ addr, asset, amtS: fmtAtoms(max, prec) }], feeAssetHex, feeRateS, { pin });
+      await withWollet(async () => b.finish(wollet));
+      return { atoms: max.toString(), amtS: fmtAtoms(max, prec), drain: false };
+    } catch (e) {
+      const k = /missing (\d+) units/i.exec(String((e && e.message) || e));
+      if (!k) throw e;
+      max -= BigInt(k[1]);
+    }
+  }
+  throw new Error('nothing left to send after the fee');
 }
 
 // The fee a built transaction pays: its explicit fee output (the one with an empty script).

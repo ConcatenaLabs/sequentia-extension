@@ -520,9 +520,37 @@ export async function refuseIfVesting(asset, atoms) {
 // spent (its `offboards.unlock_within_seconds`), or null when it does not say.
 const unlockSecondsOf = (info) => { const o = info && info.server_info && info.server_info.offboards; return (o && o.unlock_within_seconds) || null; };
 
-export async function prepareSend({ to, amtS, asset }) {
+// The address in the clear a payment on the chain goes to: the one typed, or the one a receive code
+// carries; null when there is none.
+function clearAddressOf(text) {
+  text = String(text || '').trim();
+  let address = text;
+  if (/^bitcoin:/i.test(text)) { try { address = readPayCode(text).address || null; } catch { address = null; } }
+  if (!address || engine.isConfidentialAddress(address)) return null;
+  return address;
+}
+const MAX_CLEAR_ADDRESS = 'Max sizes a payment on the chain to an address in the clear. For this recipient, type the amount.';
+// Max of a Sequentia asset held on the chain (engine.seqSendMax, its fee in that asset), to an
+// address in the clear: of tSEQ, the kit's drain of its coins in a block. -> { atoms, amtS, drain }
+export async function sendMax({ to, asset }) {
+  const text = String(to || '').trim();
+  if (!text) throw new Error('enter the address first, so the fee can be sized');
+  const address = clearAddressOf(text);
+  if (!address || !asset || asset === 'BTC') throw new Error(MAX_CLEAR_ADDRESS);
+  return await engine.seqSendMax({ asset, addr: address, feeAssetHex: asset });
+}
+
+export async function prepareSend({ to, amtS, asset, drain = false }) {
   const text = String(to || '').trim();
   if (!text) throw new Error('Enter a receive code, a payment name, an address or an invoice.');
+  // The amount Max filled as the drain: paid on the chain, from the coins it drains.
+  if (drain && asset && asset !== 'BTC') {
+    const address = clearAddressOf(text);
+    if (address) {
+      const plan = await chainReview({ address, amtS, asset, amt: amtS, drain: true });
+      if (plan) return plan;
+    }
+  }
   // A payment name is paid as what it stands for (vendor/lnaddr.js): one of this site's domain at
   // the receive code its wallet gives now, any asset; another service's in BTC, at the invoice it
   // makes for exactly the amount.
@@ -612,11 +640,14 @@ export async function prepareSend({ to, amtS, asset }) {
 
 // A payment on the chain from the wallet's own coins there, its fee paid in the asset moved; an
 // asset no node prices is not sent this way (null).
-async function chainReview({ address, amtS, asset, amt, request = null }) {
+async function chainReview({ address, amtS, asset, amt, request = null, drain = false }) {
   const m = meta(asset);
   let prep = null;
-  try { prep = await engine.prepareSeqSend([{ addr: address, amtS, asset }], asset); } catch (e) { console.warn('[default] chain send:', e.message); }
+  // A drain has no other route: its refusal is said as it is.
+  try { prep = await engine.prepareSeqSend([drain ? { addr: address, amtS, asset, drain } : { addr: address, amtS, asset }], asset); } catch (e) { if (drain) throw e; console.warn('[default] chain send:', e.message); }
   if (!prep) return null;
+  // A drain pays what the transaction itself says.
+  if (drain) amt = fmtAtoms(big(prep.review.rows[0].atoms), m.precision || 0);
   const lines = [];
   if (prep.review.feeEst) lines.push(DEFAULT_WORDS.fee(fmtAtoms(big(prep.review.feeEst), meta(prep.review.feeAssetHex).precision || 0), meta(prep.review.feeAssetHex).ticker));
   if (request) lines.unshift(DEFAULT_WORDS.byAddress(DEFAULT_WORDS.arrivesNextBlock));

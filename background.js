@@ -617,6 +617,8 @@ const uiMethods = {
     try { return await staking.withdrawDue(); } catch { return []; }
   },
   'prepareSend': prepareSend,
+  'sendMax': async (p) => { await engine.ensureOpen(); return await engine.seqSendMax(p || {}); },
+  'sendFigures': async (p) => { await engine.ensureOpen(); return engine.sendFigures(String((p && p.asset) || '')); },
   'confirmSend': confirmSend,
   'dropSend': async ({ id, kind }) => { kind === 'oamp' ? openamp.dropTransfer(id) : engine.dropPrepared(id); return { ok: true }; },
   'history': async () => {
@@ -681,6 +683,7 @@ const uiMethods = {
   'default.faucet': async ({ asset }) => await dm.faucet(asset || ''),
   'default.faucetReceived': async () => ({ claimed: await dm.faucetReceived() }),
   'default.prepareSend': async (p) => await dm.prepareSend(p || {}),
+  'default.sendMax': async (p) => await dm.sendMax(p || {}),
   'default.confirmSend': async (p) => { const r = await dm.confirmSend(p || {}); engine.sync().catch(() => {}); return r; },
   'default.addressPayment': async (p) => await dm.addressPayment(p || {}),
   'default.addressNews': async () => ({ news: await dm.addressNews() }),

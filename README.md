@@ -140,7 +140,15 @@ confidential `tsqb1…` addresses are an explicit opt-in).
 - **Send / receive** — on-chain sends on both chains with any-asset fees
   (fee rates in the fee asset's own units per vByte), OpenAMP transfers with
   local sighash verification (never blind-signs), QR receive with the bare
-  address as payload.
+  address as payload. **Max** fills the amount with everything that can be sent
+  from the chain after the fee: of tSEQ, its fee paid in tSEQ, to an address in the
+  clear, it spends every tSEQ coin in a block and the change of the wallet's own
+  sends, and sends all of it, less the fee, with no change; someone else's payment
+  not in a block yet is left out. Of an asset other than the fee's, Max is its
+  balance. Send's figure for an asset counts on the chain what Max counts, so the
+  two cannot differ; someone else's payment not in a block yet is said under it
+  as arriving. Default mode offers Max for an asset the wallet holds on the chain, to an
+  address in the clear or to a receive code that carries one.
 - **Transaction history** — Sequentia, Bitcoin, and restricted-asset transfers. A
   transaction that waits for a block is sped up by a child that pays for both (child pays for
   parent): by itself in default mode once it has waited two blocks, and with a **Speed up**
@@ -437,8 +445,12 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   and withdraws both through their reviews, and checks each transaction into a
   block. `CHROME=… SEQUENTIAD=… node test/regtest/idle-drive.mjs <evidence-dir>
   <work-dir>` drives the idle-stake question in the popup, in headless Chromium,
-  each answer to its end. `PORT_MIN` and `PORT_MAX` bound every port these use
-  (`test/regtest/ports.mjs`).
+  each answer to its end. `SEQUENTIAD=/path/to/sequentiad node
+  test/regtest/send-max.mjs` fills Send's Max and sends it under the node's default
+  relay policy: one coin, several, a confidential one among them, right after the
+  wallet's own send, a coin in a block beside its own change, someone else's
+  payment not in a block yet, and an asset that is not the fee's. `PORT_MIN` and
+  `PORT_MAX` bound every port these use (`test/regtest/ports.mjs`).
 - A contract spend against a private chain: `SEQUENTIAD=/path/to/sequentiad
   SWK_TEMPLATES=/path/to/SWK/lwk_contracts/templates CHROME=/path/to/chrome node
   test/regtest/contract-spend.mjs` asks for a faucet drip through the provider

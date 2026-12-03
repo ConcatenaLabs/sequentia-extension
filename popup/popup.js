@@ -543,7 +543,9 @@ function updateSendUi() {
     const row = OV.rows.find((r) => r.key === key);
     const isOamp = key.startsWith('oamp:');
     $('sendAvail').textContent = row ? ('Available: ' + fmtAtoms(row.onchain, row.precision) + ' ' + row.ticker + (isOamp ? ' (restricted; recipient is an AID)' : '')) : '';
+    if (row && key !== 'BTC' && !isOamp) paintSendFigures(key, row, 'sendAvail', (n) => 'Available: ' + fmtAtoms(n, row.precision) + ' ' + row.ticker);
     $('sendFeeRow').classList.toggle('hide', key === 'BTC' || isOamp);
+    $('btnSendMax').classList.toggle('hide', key === 'BTC' || isOamp);
   }
 }
 $('sendTo').addEventListener('input', updateSendUi);
@@ -584,13 +586,48 @@ function exitPanel() {
 }
 const refusalShown = (e) => (OV && OV.mode === 'developer' ? e.message : plainRefusal(e).message);
 
+// Send's figure for a Sequentia asset is what Max counts (engine.sendFigures): the coins in a block
+// and the change of the wallet's own sends. Someone else's payment not in a block yet is said under
+// it as arriving, in no figure that can be spent. `figure(available)` is the line's text.
+let sendFiguresSeq = 0;
+async function paintSendFigures(key, row, id, figure, less = 0n) {
+  const n = ++sendFiguresSeq;
+  try {
+    const f = await rpc('sendFigures', { asset: key });
+    if (n !== sendFiguresSeq) return;
+    const box = $(id); box.textContent = figure(BigInt(f.available) - less);
+    if (BigInt(f.arriving) > 0n) box.appendChild(el('div', 'sub', DEFAULT_WORDS.arrivingIn(fmtAtoms(f.arriving, row.precision), row.ticker)));
+  } catch (e) { console.warn('[send] figures:', e && e.message); }
+}
+// Max of a Sequentia asset (engine.seqSendMax): of tSEQ with its fee in tSEQ, to an address in the
+// clear, the kit's drain of the coins in a block and the change of the wallet's own sends (all of
+// them in, no change), the amount being what the drain pays; otherwise what those coins hold less
+// the fee, or, for an asset that is not the fee's, its balance. A send of that same Max is built as
+// the drain.
+let sendDrainFor = null;
+const sendFeeHex = () => $('feeAsset').value || OV.policyHex;
+$('btnSendMax').onclick = async () => {
+  $('sendErr').className = 'status'; $('sendErr').textContent = '';
+  const asset = $('sendAsset').value, addr = $('sendTo').value.trim();
+  $('btnSendMax').disabled = true;
+  try {
+    const r = await rpc('sendMax', { asset, addr, feeAssetHex: $('feeAsset').value || undefined, feeRateS: $('feeRate').value.trim() || undefined });
+    const amtS = r.amtS;
+    $('sendAmt').value = amtS;
+    sendDrainFor = r.drain ? { asset, addr, amtS, feeHex: sendFeeHex() } : null;
+  } catch (e) { sendDrainFor = null; $('sendErr').className = 'status err'; $('sendErr').textContent = refusalShown(e); }
+  finally { $('btnSendMax').disabled = false; }
+};
 $('btnReview').onclick = async () => {
   $('sendErr').className = 'status'; $('sendErr').textContent = '';
   try {
     $('btnReview').disabled = true;
     const asset = $('sendAsset').value;
+    const addr = $('sendTo').value.trim(), amtS = $('sendAmt').value.trim();
+    // Still the Max it was (same asset, address, amount and fee asset): sent as the kit's drain.
+    const d = sendDrainFor, drain = !!d && d.asset === asset && d.addr === addr && d.amtS === amtS && d.feeHex === sendFeeHex();
     const prep = await rpc('prepareSend', {
-      rows: [{ addr: $('sendTo').value.trim(), amtS: $('sendAmt').value.trim(), asset }],
+      rows: [drain ? { addr, amtS, asset, drain } : { addr, amtS, asset }],
       feeAsset: $('feeAsset').value || undefined,
       feeRate: $('feeRate').value.trim() || undefined,
     });
@@ -633,7 +670,7 @@ function reviewModal(prep) {
       const res = await rpc('confirmSend', { id: prep.id, kind: prep.kind });
       m.remove();
       toast('Broadcast: ' + (res.txid || '').slice(0, 20) + '…');
-      $('sendAmt').value = ''; $('sendTo').value = '';
+      $('sendAmt').value = ''; $('sendTo').value = ''; sendDrainFor = null;
       refreshOverview();
     } catch (e) { st.className = 'status err'; st.textContent = 'Failed: ' + refusalShown(e); ok.disabled = no.disabled = false; }
   };
@@ -2099,7 +2136,30 @@ function fillDefaultSend() {
 function updateDefaultAvail() {
   const row = OV && OV.rows.find((r) => r.key === $('sendDAsset').value);
   $('sendDAvail').textContent = row ? 'balance ' + fmtAtoms(BigInt(row.total) - BigInt(row.vestingAtoms || 0), row.precision) : '';
+  // On the chain the figure counts what Max counts: someone else's payment not in a block yet is said
+  // as arriving instead (paintSendFigures).
+  if (row && row.key !== 'BTC') {
+    const rest = BigInt(row.total) - BigInt(row.vestingAtoms || 0) - BigInt(row.onchain || 0);
+    paintSendFigures(row.key, row, 'sendDAvail', (n) => 'balance ' + fmtAtoms(n, row.precision), -rest);
+  }
+  // Max is offered for a Sequentia asset the wallet holds on the chain (dm.sendMax).
+  $('btnSendDMax').classList.toggle('hide', !row || row.key === 'BTC' || !(BigInt(row.onchain || 0) > 0n));
 }
+// Max of default mode's Send: what the chain's coins of the asset pay an address in the clear, its
+// fee in that asset; of tSEQ, the kit's drain (engine.seqSendMax). A send of that same Max is built
+// as the drain.
+let sendDDrainFor = null;
+$('btnSendDMax').onclick = async () => {
+  $('sendDErr').className = 'status'; $('sendDErr').textContent = '';
+  const to = $('sendDTo').value.trim(), asset = $('sendDAsset').value;
+  $('btnSendDMax').disabled = true;
+  try {
+    const r = await rpc('default.sendMax', { to, asset });
+    $('sendDAmt').value = r.amtS;
+    sendDDrainFor = r.drain ? { to, asset, amtS: r.amtS } : null;
+  } catch (e) { sendDDrainFor = null; $('sendDErr').className = 'status err'; $('sendDErr').textContent = e.message; }
+  finally { $('btnSendDMax').disabled = false; }
+};
 // A payment to a confidential address first moves its coins out of what is held for instant
 // payments (src/confidential-send.js): while they move, the wallet says so and asks again every
 // ten seconds, and the review shows once they are there. Closing the popup loses nothing: the
@@ -2108,6 +2168,9 @@ const MOVE_ASK_MS = 10_000;
 $('btnDReview').onclick = async () => {
   $('sendDErr').className = 'status'; $('sendDErr').textContent = '';
   const ask = { to: $('sendDTo').value.trim(), amtS: $('sendDAmt').value.trim(), asset: $('sendDAsset').value };
+  // Still the Max it was (same recipient, asset and amount): sent as the kit's drain.
+  const d = sendDDrainFor;
+  if (d && d.to === ask.to && d.asset === ask.asset && d.amtS === ask.amtS) ask.drain = true;
   try {
     $('btnDReview').disabled = true;
     let plan = await rpc('default.prepareSend', ask);
@@ -2150,7 +2213,7 @@ function defaultReview(plan) {
     try { r = await rpc('default.confirmSend', { id: plan.id }).finally(() => { clearInterval(tell); release(); }); }
     catch (e) { st.className = 'status err'; st.textContent = e.message; no.disabled = false; return; }
     ok.classList.add('hide'); no.textContent = 'Close'; no.disabled = false;
-    $('sendDAmt').value = ''; $('sendDTo').value = '';
+    $('sendDAmt').value = ''; $('sendDTo').value = ''; sendDDrainFor = null;
     refreshOverview();
     if (!r.follow) { st.className = 'status ok'; st.textContent = r.text; return; }
     // A payment to an address out of the tree: "Sending" until the library says it is made, then
