@@ -511,7 +511,7 @@ const uiMethods = {
     // Where the wallet stands with pools, read from the chain and the mempool now (never
     // remembered): in a pool, leaving, a step waiting, none, or could not read. `notices`
     // are said once by the popup that receives them.
-    const st = await staking.stakingStateNow(board);
+    const st = await staking.stakingStateNow(board, { notices: true });
     const delegation = st.state === 'in-pool' || st.state === 'leaving' ? st.record : null;
     return {
       supported: true,

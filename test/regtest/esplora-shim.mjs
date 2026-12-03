@@ -29,11 +29,12 @@ const atoms = (v) => Math.round(Number(v) * 1e8);
 // refuses the n-th broadcast from now as the node would refuse an invalid
 // one, and `failNextPost(n, 'transient')` drops it as an unreachable explorer
 // would (the transaction never reaches the node, and nothing says it was
-// refused); `failTipHeight(true)` makes the tip height unreadable; `setRpc`
+// refused); `failTipHeight(true)` makes the tip height unreadable; `failPaths(re)` makes every
+// request whose path matches `re` unavailable (null: none); `setRpc`
 // follows a node restarted on another port.
 export function startEsploraShim({ rpc, port, pools = null }) {
   const call = (m, p) => rpcCall(rpc, m, p);
-  let postsUntilFailure = 0, failKind = 'refused', tipHeightFails = false, feeRatesFail = false;
+  let postsUntilFailure = 0, failKind = 'refused', tipHeightFails = false, feeRatesFail = false, failingPaths = null;
   let indexed = -1;
   const blockOf = new Map();              // txid -> { height, hash }
   const funding = new Map();              // scripthash -> [{ txid, vout, value, asset }]
@@ -148,6 +149,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       await catchUp();
       const p = new URL(req.url, 'http://x').pathname.replace(/^\/api/, '');
       log.push(`${req.method} ${p}`);
+      if (failingPaths && failingPaths.test(p)) return send(503, 'unavailable');
       let m;
       if (p === '/pools/pools.json' && pools) return json(pools);
       // The box's fee exchange rates: the node's own (getfeeexchangerates), tSEQ keyed "bitcoin".
@@ -231,6 +233,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
     failNextPost: (n = 1, kind = 'refused') => { postsUntilFailure = n; failKind = kind; },
     failTipHeight: (on) => { tipHeightFails = !!on; },
     failFeeRates: (on) => { feeRatesFail = !!on; },
+    failPaths: (re) => { failingPaths = re || null; },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
   })));
 }

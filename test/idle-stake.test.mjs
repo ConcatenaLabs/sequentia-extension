@@ -68,7 +68,18 @@ test('the pool card shows the state read; pool steps only where it allows them; 
   assert.match(fn(staking, 'export async function stakingStateNow('), /droppedIn: stakeRecords\.blocksUntilDropped\(ctx, s\.waiting, s\.tip\)/);
   assert.match(staking, /export const STATEMENT_RULE_HEIGHTS = Object\.freeze\(\{ testnet: null \}\);/);
   const sum = fn(staking, 'export async function stakedSum(');
-  assert.match(sum, /if \(st\.state === 'unknown'\) return keptReading\(last\);/, 'the balance keeps what was read, ten minutes at most, or says nothing');
+  assert.match(sum, /const k = keptReading\(last\);/, 'the pool part is the last reading\'s, ten minutes at most');
+  // A read that fails keeps the stakes read now; only the pool part is the last reading's.
+  assert.match(sum, /if \(st\.state === 'unknown'\) \{\n[\s\S]*atoms: \(stakes \+ del \+ wt\)\.toString\(\), stakes: stakes\.toString\(\),/);
+  // A rate is needed to build a step, not to read a state.
+  assert.match(fn(staking, 'export function stakeCtx('), /get feeRate\(\) \{ try \{ return stakingFeeRate\(\); \} catch \{ return undefined; \} \},/);
+  assert.match(fn(staking, 'export function stakeCtx('), /get policyRate\(\) \{ try \{ return stakingPolicyRate\(\); \} catch \{ return undefined; \} \},/);
+  // Notices are taken only by the pool card.
+  assert.match(fn(staking, 'export async function stakingStateNow('), /if \(takeNotices\) \{\n\s*try \{ notices = \(stakeRecords\.takeNotice\(ctx\)/);
+  assert.match(bg, /staking\.stakingStateNow\(board, \{ notices: true \}\)/);
+  assert.equal((staking.match(/stakingStateNow\(board, \{ notices: true \}\)/g) || []).length, 0, 'no other reader takes them');
+  // Every staking transaction is applied to the wallet's view as it is sent.
+  assert.match(fn(staking, 'export function stakeCtx('), /broadcast: async \(hex\) => \(await broadcastOwnHex\(hex\)\)\.txid,/);
   assert.match(staking, /export const KEPT_READING_MS = 10 \* 60_000;\nfunction keptReading\(last\) \{ return last && last\.at && Date\.now\(\) - last\.at <= KEPT_READING_MS \? last : null; \}/);
   assert.match(s, /if \(STAKE\.kept && STAKE\.kept\.at\) lines\.push\(SW\.keptReading\(/, 'said with the time it was read at');
   assert.match(sum, /if \(st\.waiting && st\.waiting\.atoms != null && !st\.waiting\.unseen\) waiting = BigInt\(st\.waiting\.atoms\);/);
@@ -90,7 +101,7 @@ test('one model: every step is planned unsigned and signed on Confirm, as shown 
   assert.match(fn(staking, 'export async function prepareUnbond('), /stakeRecords\.planUnbond\(ctx, state\)/);
   assert.match(fn(staking, 'export async function prepareClaim('), /stakeRecords\.planClaim\(ctx, state\)/);
   const c = fn(staking, 'export async function confirmRecordReview(');
-  assert.match(c, /await freshRates\(0\);[\s\S]*stakeRecords\.executeJoin\(base, r\.plan\)[\s\S]*stakeRecords\.sendJoin\(ctx, p\)/, 'rates read again, both signed, then sent in this action');
+  assert.match(c, /await freshRates\(0\);[\s\S]*stakeRecords\.executeJoin\(ctx, r\.plan\)[\s\S]*stakeRecords\.sendJoin\(ctx, p\)/, 'rates read again, both signed, then sent in this action');
   assert.match(c, /stakeRecords\.executeMove\(ctx, r\.plan, asDeleg\(record\)\)/);
   assert.match(c, /stakeRecords\.executeLeave\(ctx, r\.plan, asDeleg\(record\), reclaimAddress\(\)\)/);
   assert.match(c, /stakeRecords\.sendMove\(ctx, built, r\.plan\) : await stakeRecords\.sendLeave\(ctx, built, r\.plan\)/);
@@ -175,7 +186,7 @@ test('coins at the staking address are the wallet\'s: the kit counts and spends 
   assert.match(dex, /const utxos = engine\.getWollet\(\)\.utxos\(\);[\s\S]*for \(const u of engine\.spendableCoins\(\)\) \{/);
 });
 
-test('the lead\'s six: a confirmed coin only; no record sped up; notes per key; failed reads stop; an old kit offers no staking', () => {
+test('a confirmed coin only; no record sped up; notes per key; failed reads stop; an old kit offers no staking', () => {
   const eng = read('src/engine.js');
   // A join's payment: the shared paymentCoins (confirmed, explicit tSEQ, largest first), the fewest
   // the kit builds it from; where the tSEQ is when they do not cover it, in the shared words.
@@ -209,9 +220,6 @@ test('the lead\'s six: a confirmed coin only; no record sped up; notes per key; 
   assert.match(j, /try \{ await syncFresh\(\); keyCoin = await stakeRecords\.keyCoinFor\(ctx\); \}\n  catch \{ const e = new Error\(STAKE_WORDS\.coinsNotRead\);/, 'a failed scan or coin read stops the review');
   assert.doesNotMatch(fn(staking, 'export function stakeCtx('), /catch \{ coins = \[\]; \}/);
   assert.match(fn(staking, 'export function supported('), /return stakeRecords\.delegationSupported\(lwk\)/);
-  // What the wallet keeps of its own sent transactions never holds a record: they go out as they are.
-  assert.match(fn(staking, 'export function stakeCtx('), /broadcast: async \(hex\) => \(await broadcastRaw\(\{ hex \}\)\)\.txid,/);
-  assert.match(fn(eng, 'export async function broadcastRaw('), /const tx = new Transaction\(hex\);\n    const txid = await client\.broadcastTx\(tx\);\n    return \{ txid: txid\.toString\(\) \};/);
 });
 
 

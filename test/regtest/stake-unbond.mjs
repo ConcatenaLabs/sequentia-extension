@@ -220,6 +220,17 @@ const one = (list, txid) => list.find((s) => s.txid === txid);
   const { userSplit } = await import(pathToFileURL(path.join(ROOT, 'src/balance-view.js')).href);
   results.overview = { mode: ov.mode, onchain: row.onchain, staked: row.staked, total: row.total, userSplit: userSplit(row, String) };
   log('overview: tSEQ figure', row.total, '=', row.onchain, 'on-chain +', row.staked, 'staked; user mode split:', results.overview.userSplit);
+  // A read of the pool state that fails, past the ten minutes a kept reading counts for, never makes
+  // the balance drop the stakes read in the same call.
+  const real = Date.now; Date.now = () => real() + 11 * 60_000;
+  shim.failPaths(/^\/scripthash\/[0-9a-f]{64}\/txs/);       // the staking key's history: the pool state
+  let failed;
+  try { failed = await staking.stakedSum({ maxAgeMs: 0 }); } finally { shim.failPaths(null); Date.now = real; }
+  assert.ok(failed && failed.poolUnread, 'the pool state could not be read');
+  assert.equal(failed.stakes, sum.stakes, 'the stakes read now still count');
+  assert.equal(failed.atoms, sum.stakes, 'and the pool part, past ten minutes, does not');
+  results.failedReadKeepsStakes = { stakes: failed.stakes, atoms: failed.atoms };
+  log('pool state unread: the balance still counts', failed.stakes);
 }
 
 // ---- an unbond before the lock ---------------------------------------------------

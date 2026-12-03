@@ -40,7 +40,7 @@ import * as lwk from '../pkg/lwk_wasm.js';
 import { btc } from '../vendor/btc.js';
 import { BASE, ESPLORA, RECORDS_V2_HEIGHT, UNBOND_ANCHOR_DEPTH, ANCHOR_URL } from './config.js';
 import {
-  getSigner, getWollet, getMnemonic, getNetwork, getPolicyHex, withWollet, signPset, broadcastRaw, broadcastOwnHex, syncFresh,
+  getSigner, getWollet, getMnemonic, getNetwork, getPolicyHex, withWollet, signPset, broadcastOwnHex, syncFresh,
   spendableCoins, forgetOwnTx, setKnownRecords,
 } from './engine.js';
 import { stGet, stSet, fmtAtoms } from './util.js';
@@ -306,7 +306,7 @@ function statementRuleHeight() {
 /// force; `waiting` a record of this key waiting for the network, with `droppedIn`
 /// (blocks until the network drops it) only where that is known to be true; and
 /// `notices`, what the popup says once (taken here, so said once). Amounts as strings.
-export async function stakingStateNow(board = undefined) {
+export async function stakingStateNow(board = undefined, { notices: takeNotices = false } = {}) {
   if (!supported()) return { state: 'unknown', notices: [] };
   if (board === undefined) board = await fetchPools().catch(() => null);
   const groups = await probeGroups(board);
@@ -321,7 +321,11 @@ export async function stakingStateNow(board = undefined) {
   // version's join is said only once the chain has shown it neither mined nor waiting).
   let notices = [];
   if (s.state !== 'unknown') {
-    try { notices = (stakeRecords.takeNotice(ctx) || []).map((n) => ({ kind: n.kind, txid: n.txid ?? null })); } catch { notices = []; }
+    // Taken only by the pool card, which says them: the balance, the question and the due steps read
+    // the state too, and must leave them for it.
+    if (takeNotices) {
+      try { notices = (stakeRecords.takeNotice(ctx) || []).map((n) => ({ kind: n.kind, txid: n.txid ?? null })); } catch { notices = []; }
+    }
     lastInForce = s.record ? { txid: s.record.txid, vout: Number(s.record.vout) } : null;
   }
   const rec = s.record ? { txid: s.record.txid, vout: Number(s.record.vout), signer: s.record.signer,
@@ -384,9 +388,6 @@ function plainRefusal(e) {
   const w = stakeRecords.refusalWords(e);
   if (!w) return e;
   const p = new Error(w); p.code = 'refused'; p.cause = e; return p;
-}
-async function sendStep(hex) {
-  try { return (await broadcastRaw({ hex })).txid; } catch (e) { throw plainRefusal(e); }
 }
 
 /// What a join takes from the wallet's coins now: the membership's amount and the
@@ -532,10 +533,8 @@ export async function confirmRecordReview(id, shown) {
   const r = takeReview(recordReviews, id, shown, ['kind', 'signer', ...shownKeys(recordReviews.get(id))]);
   await freshRates(0);
   if (r.kind === 'join') {
-    const base = { ...stakeCtx(), hints: () => r.hints };
-    const p = await stakeRecords.executeJoin(base, r.plan);
-    // The payment spends the wallet's coins: applied to the wallet as it is sent, as any of its payments.
-    const ctx = { ...base, broadcast: async (hex) => (hex === p.authHex ? await broadcastOwnHex(hex) : await broadcastRaw({ hex })).txid };
+    const ctx = { ...stakeCtx(), hints: () => r.hints };
+    const p = await stakeRecords.executeJoin(ctx, r.plan);
     let createTxid;
     try { ({ createTxid } = await stakeRecords.sendJoin(ctx, p)); }
     catch (e) {
@@ -618,9 +617,12 @@ export function stakeCtx() {
     stakerPublicKey: () => pub,
     stakerScript: () => stakerScript(pub),
     esplora: (p) => fetch(ESPLORA + p, { cache: 'no-store' }),
-    // A record, a move and a leave go to the network as they are; the wallet's scan
-    // sees them. (A join's payment is applied to the wallet as it is sent: confirmRecordReview.)
-    broadcast: async (hex) => (await broadcastRaw({ hex })).txid,
+    // Every staking transaction is applied to the wallet's view as it is sent (and kept for the
+    // replay of the wallet's own sends until a scan returns it), as any payment of the wallet's is:
+    // a record spends a coin at the staking address, and until a scan has seen it that coin would
+    // read as spendable, so a Speed up or a send could take it and the record with it. A record
+    // the network drops is forgotten there (forgetOwnTx) and the wallet is scanned again.
+    broadcast: async (hex) => (await broadcastOwnHex(hex)).txid,
     // A record the network dropped is never brought back by the wallet's replay of its own sends.
     forgetOwnTx,
     signAuthorization, planAuthorization, signPlannedAuthorization,
@@ -639,8 +641,10 @@ export function stakeCtx() {
     statementRuleHeight: statementRuleHeight(),
     // tSEQ's rate on the node, read when a transaction is priced, and the node's minimum at it.
     get ratesRead() { return RATES.read; },
-    get feeRate() { return stakingFeeRate(); },
-    get policyRate() { return stakingPolicyRate(); },
+    // A rate is needed to build a step, not to read a state: unknown reads as undefined here
+    // (no step is built before this session's first read: ratesRead).
+    get feeRate() { try { return stakingFeeRate(); } catch { return undefined; } },
+    get policyRate() { try { return stakingPolicyRate(); } catch { return undefined; } },
     hints: () => [[], []],
     anchorHeightOf: anchorOf,
     spendAnchorHeight: async () => {
@@ -733,7 +737,14 @@ export async function stakedSum({ maxAgeMs = 5 * 60_000, board = undefined } = {
   // A failed read keeps the last reading for the figures, ten minutes at most (KEPT_READING_MS):
   // past that, what it held may have been left or dropped elsewhere, and counting it could count the
   // same value twice. The pool card says the time it was read at.
-  if (st.state === 'unknown') return keptReading(last);
+  if (st.state === 'unknown') {
+    // The stakes read now still count; only the pool part (membership, waiting record) is the last
+    // reading's, for ten minutes at most. Not kept as a reading of its own.
+    const k = keptReading(last);
+    const del = k ? BigInt(k.delegation || '0') : 0n, wt = k ? BigInt(k.waiting || '0') : 0n;
+    return { at: Date.now(), atoms: (stakes + del + wt).toString(), stakes: stakes.toString(),
+             delegation: del.toString(), waiting: wt.toString(), poolUnread: true };
+  }
   // While it is being left, what it returns is in the balance already: not counted twice.
   if (st.record && st.state === 'in-pool') delegation = BigInt(st.record.atoms);
   if (st.waiting && st.waiting.atoms != null && !st.waiting.unseen) waiting = BigInt(st.waiting.atoms);

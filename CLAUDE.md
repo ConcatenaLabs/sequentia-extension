@@ -412,8 +412,13 @@ token (already public in sequentia-web-wallet) — not a secret.
   a coin's derivation reads `wollet.utxos()`. A pool step's own transactions
   (`engine.stakeTxKinds`, the shared `recordTxids`: a record's, and the payment
   a waiting one spends) are never sped up, and their History rows say so; a
-  waiting leave may be. A record the network dropped leaves the own-transaction replay (`forgetOwnTx`) and the
-  wallet is scanned again. Which coin funds a record is the shared `keyCoinFor`;
+  waiting leave may be. Every staking transaction is applied to the wallet's
+  view as it is sent (`broadcastOwnHex`), so the coin a record spends is never
+  read as spendable before a scan sees it; a record the network dropped leaves
+  the own-transaction replay (`forgetOwnTx`) and the wallet is scanned again.
+  Only the pool card takes the notices said once (`stakingStateNow` with
+  `notices: true`); while the pool state cannot be read, the balance still
+  counts the stakes read. Which coin funds a record is the shared `keyCoinFor`;
   a join's payment spends only the shared `paymentCoins` (confirmed, explicit
   tSEQ, largest first), the fewest the kit builds it from (`buildPayment`,
   pinned with `setWalletUtxos`), and the review says the shared `joinCoinsShort`

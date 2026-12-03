@@ -646,9 +646,13 @@ if (MODE === 'block-one') {
     const tip0 = await seq.call('getblockcount');
     assert.equal(seen.waiting.droppedIn, (await ruleBinds()) ? note.expiry - tip0 : null);
     while ((await seq.call('getblockcount')) <= note.expiry) await produce();
+    // The balance, the question and the due steps read the state first: none takes the notice.
     const past = await w2.stakingStateNow();
-    // Its record never reached the network: "did not go through", not "dropped".
-    assert.equal(past.state, 'none'); assert.deepEqual(past.notices.map((n) => n.kind), ['failed']);
+    assert.equal(past.state, 'none'); assert.deepEqual(past.notices, [], 'a reader other than the card takes nothing');
+    await staking.stakedSum({ maxAgeMs: 0 }); await staking.idleQuestion().catch(() => null); await staking.withdrawDue().catch(() => []);
+    // Its record never reached the network: "did not go through", not "dropped", said by the card, once.
+    assert.deepEqual((await stateNow()).notices.map((n) => n.kind), ['failed'], 'the card says it, whatever read first');
+    assert.deepEqual((await stateNow()).notices, [], 'once');
     const coin = mp[0];
     const again = await joinVia(R);
     assert.equal(again.keyCoin, true); assert.equal(again.authorizationTxid, coin);
@@ -929,6 +933,43 @@ if (MODE === 'block-one') {
     results.runs.rate = { up: { shown: up.fee, paid: String(paid) }, down: { shown: down.fee, refused: changed.err, again: again.fee } };
     await leave('leave after the rate runs');
   }
+  // A record that was sent is in the wallet's view at once: right after Confirm, before any scan,
+  // neither a Speed up nor an ordinary send can spend the coin its join's payment made.
+  {
+    if (await delegationOf()) await leave('leave before the applied-record case');
+    await engine.syncFresh();
+    // Every coin at the staking address back in the clear first, so this join pays.
+    const keyOuts = (await staking.stakeCtx().keyCoins()).map((c) => new lwk.OutPoint(c.txid + ':' + c.vout));
+    if (keyOuts.length) {
+      const sweep = await engine.withWollet(async () => engine.getNetwork().txBuilder().setWalletUtxos(keyOuts)
+        .drainLbtcWallet().drainLbtcTo(new lwk.Address(engine.currentAddress(false).address)).feeRate(2000).finish(engine.getWollet()).toString());
+      await mined([(await engine.broadcastRaw({ psetB64: await engine.signPset(sweep) })).txid], 'staking-address coins back in the clear');
+      await engine.syncFresh();
+    }
+    const rv = await staking.prepareJoinReview(P);
+    assert.equal(rv.fromKey, false, 'a join that pays');
+    const r = await staking.confirmRecordReview(rv.id, shownOf(rv));   // no scan after it
+    const payTx = await seq.call('getrawtransaction', [r.authorizationTxid, 1]);
+    const coinVout = payTx.vout.findIndex((o) => o.scriptPubKey.hex === staking.stakerScript(controller));
+    const coin = r.authorizationTxid + ':' + coinVout;
+    assert.equal(engine.stakeTxKinds().get(r.authorizationTxid), 'payment', 'History knows the payment');
+    assert.equal(engine.stakeTxKinds().get(r.txid), 'record');
+    assert.ok(!engine.spendableCoins().some((u) => u.outpoint().txid().toString() + ':' + u.outpoint().vout() === coin), 'the coin is not spendable');
+    const sped = await attempt(() => engine.speedUp({ chain: 'seq', txid: r.authorizationTxid }));
+    assert.equal(sped.err, engine.RECORD_NOT_SPED, 'no Speed up of the payment');
+    const sped2 = await attempt(() => engine.speedUp({ chain: 'seq', txid: r.txid }));
+    assert.equal(sped2.err, engine.RECORD_NOT_SPED, 'nor of the record');
+    const drain = await engine.withWollet(async () => engine.getNetwork().txBuilder()
+      .drainLbtcWallet().drainLbtcTo(new lwk.Address(engine.currentAddress(false).address)).feeRate(2000).finish(engine.getWollet()));
+    const ins = drain.inputs().map((i) => i.previousTxid().toString() + ':' + i.previousVout());
+    assert.ok(!ins.includes(coin), 'an ordinary send does not pick it: ' + JSON.stringify(ins));
+    await mined([r.authorizationTxid, r.txid], 'the join, untouched');
+    assert.equal(await delegationOf(), P);
+    results.runs.recordAppliedAtOnce = { payment: r.authorizationTxid, record: r.txid, speedUp: sped.err, drainInputs: ins.length };
+    await ui('stakingOverview');
+    await leave('leave after the applied-record case');
+  }
+
   // The coins a join was planned on (its payment's, or the coin at the staking address it spends)
   // are spent by another send while its review is open: nothing is sent, the review comes again.
   {
