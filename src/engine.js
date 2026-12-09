@@ -27,6 +27,7 @@ import { stripBip32 } from './psetbytes.js';
 import { allowList, refusalWords, kitRefusal, UNREADABLE } from './psetscope.js';
 import { reapplyUnseen } from '../vendor/own-txs.js';
 import { recordTxids } from '../vendor/stake-records.js';
+import { drainPays } from './drain-shape.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
 
@@ -526,15 +527,18 @@ function mayDrain(asset, feeHex, addr) {
   try { if (new Address(addr).isBlinded()) return false; } catch { return false; }
   return maxCoins(POLICY_HEX).length > 0;
 }
-// What a drained payment pays its address: the tSEQ of the outputs to that address's script.
+// What a drained payment pays its address (src/drain-shape.js): the tSEQ of its outputs to that
+// address's script, beside the fee and at most one carrier, which is never a payment and never shown.
 function drainedAtoms(pset, addr) {
   const spk = new Address(addr).scriptPubkey().toString();
-  let n = 0n;
-  for (const o of pset.outputs()) {
-    try { if (o.scriptPubkey().toString() === spk && o.asset() && o.asset().toString() === POLICY_HEX) n += BigInt(o.amount()); } catch {}
-  }
-  if (n <= 0n) throw new Error('nothing left to send after the fee');
-  return n;
+  const outs = pset.outputs().map((o) => {
+    let script = '', value = null, asset = null;
+    try { const k = o.scriptPubkey(); script = k ? String(k.toString()) : ''; } catch {}
+    try { const v = o.amount(); value = v == null ? null : BigInt(v); } catch {}
+    try { const a = o.asset(); asset = a ? a.toString() : null; } catch {}
+    return { script, value, asset };
+  });
+  return drainPays(outs, spk, POLICY_HEX);
 }
 
 // Max of a Sequentia asset to `addr`, its fee in `feeAssetHex` at `feeRateS` (as prepareSeqSend

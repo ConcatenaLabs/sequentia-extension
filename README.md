@@ -144,7 +144,11 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   from the chain after the fee: of tSEQ, its fee paid in tSEQ, to an address in the
   clear, it spends every tSEQ coin in a block and the change of the wallet's own
   sends, and sends all of it, less the fee, with no change; someone else's payment
-  not in a block yet is left out. Of an asset other than the fee's, Max is its
+  not in a block yet is left out. When such a drain spends a confidential coin
+  whose blinding does not cancel, the kit adds one output of no value beside the
+  payment (a bare OP_RETURN whose value is confidential and commits to zero); the
+  wallet accepts exactly that one, never counts it as a payment and never shows it
+  (`src/drain-shape.js`). Of an asset other than the fee's, Max is its
   balance. Send's figure for an asset counts on the chain what Max counts, so the
   two cannot differ; someone else's payment not in a block yet is said under it
   as arriving. Default mode offers Max for an asset the wallet holds on the chain, to an

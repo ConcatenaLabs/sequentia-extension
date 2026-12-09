@@ -41,6 +41,7 @@ import path from 'node:path';
 import { register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rpcCall, startEsploraShim } from './esplora-shim.mjs';
+import { payingOutputs } from './drain-outputs.mjs';
 import { freePort } from './ports.mjs';
 import { Browser, sleep } from '../leaves/cdp.mjs';
 
@@ -760,7 +761,7 @@ async function main() {
     const out = await until('H\'s Max in the mempool', async () => { const m = await mempool(); return m.length === 1 ? m[0] : null; }, 120000);
     const t = await seq.call('getrawtransaction', [out, 1]);
     check('H: it spends the join\'s coin', t.vin.some((v) => v.txid === coin), t.vin.map((v) => v.txid));
-    const outs = t.vout.filter((o) => o.scriptPubKey.type !== 'fee');
+    const outs = payingOutputs(t.vout);
     await engine.openFromPhrase(h.phrase);
     const hAddrs = Array.from({ length: 10 }, (_, i) => engine.getWollet().address(i).address().toUnconfidential().toString());
     check('H: one explicit output to its own address in the clear, nothing left', outs.length === 1 && hAddrs.includes(outs[0].scriptPubKey.address) && !outs[0].valuecommitment, outs);

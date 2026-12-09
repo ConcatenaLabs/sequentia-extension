@@ -18,6 +18,7 @@ import { register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { rpcCall, startEsploraShim } from './esplora-shim.mjs';
+import { payingOutputs } from './drain-outputs.mjs';
 import { freePort } from './ports.mjs';
 
 const EXE = process.env.SEQUENTIAD;
@@ -202,7 +203,7 @@ async function maxThenSend(what, { asset, addr, feeAsset }, parents = []) {
   const t = await seq.call('getrawtransaction', [txid, 1]);
   await mined([...parents, txid], what);
   await engine.syncFresh();
-  const outs = t.vout.filter((o) => o.scriptPubKey.type !== 'fee');
+  const outs = payingOutputs(t.vout);
   const fee = t.vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((n, o) => n + BigInt(Math.round(o.value * COIN)), 0n);
   const r = { txid, max: m.atoms, drain: m.drain, inputs: t.vin.length, coinsBefore: before.length, confidentialBefore: before.filter(isConf).length,
     outputs: outs.map((o) => ({ to: o.scriptPubKey.address || o.scriptPubKey.hex, value: o.value ?? null, asset: o.asset ?? null, commitment: !!o.valuecommitment })), fee: fee.toString() };
@@ -307,7 +308,7 @@ const drainChecks = (what, x, addr) => {
   const t = await seq.call('getrawtransaction', [txid, 1]);
   assert.ok(!t.vin.some((v) => v.txid === arriving), 'the arriving payment is left out');
   assert.equal(t.vin.length, inBlock.length, 'every coin in a block goes in');
-  const outs = t.vout.filter((o) => o.scriptPubKey.type !== 'fee');
+  const outs = payingOutputs(t.vout);
   const fee = t.vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((n, o) => n + BigInt(Math.round(o.value * COIN)), 0n);
   assert.ok(outs.length === 1 && !outs[0].valuecommitment && outs[0].scriptPubKey.address === own, 'one explicit output, no change');
   assert.equal(BigInt(Math.round(outs[0].value * COIN)), BigInt(m.atoms), 'it pays what Max showed');
@@ -354,7 +355,7 @@ for (const m of ['developer', 'user']) {
   if (m === 'user') { await ui('default.confirmSend', { id: r.plan.id }); const mp = await seq.call('getrawmempool'); assert.equal(mp.length, 1); txid = mp[0]; }
   else txid = (await ui('confirmSend', { id: r.prep.id, kind: r.prep.kind })).txid;
   const t = await seq.call('getrawtransaction', [txid, 1]);
-  const outs = t.vout.filter((o) => o.scriptPubKey.type !== 'fee');
+  const outs = payingOutputs(t.vout);
   assert.equal(t.vin.length, before.length, `${m}: every tSEQ coin goes in`);
   assert.ok(outs.length === 1 && !outs[0].valuecommitment && outs[0].scriptPubKey.address === engine.currentAddress(false).address,
     `${m}: one explicit output to its own address, the one on the Receive tab`);

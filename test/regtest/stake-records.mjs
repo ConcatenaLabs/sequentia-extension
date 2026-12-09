@@ -44,6 +44,7 @@ import { register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { rpcCall, startEsploraShim } from './esplora-shim.mjs';
+import { payingOutputs } from './drain-outputs.mjs';
 import { freePort } from './ports.mjs';
 import { blockVerdict } from './block-verdict.mjs';
 
@@ -677,7 +678,7 @@ if (MODE === 'block-one') {
       else out = (await ui('confirmSend', { id: home.prep.id, kind: home.prep.kind })).txid;
       const t = await seq.call('getrawtransaction', [out, 1]);
       assert.ok(t.vin.some((v) => v.txid === coin), 'the drain spends the join\'s coin');
-      assert.equal(t.vout.filter((o) => o.scriptPubKey.type !== 'fee').length, 1, 'one output, no change');
+      assert.equal(payingOutputs(t.vout).length, 1, 'one output, no change');
       assert.equal((await stateNow()).state, 'waiting', 'still waiting while that payment is not in a block');
       await mined([out], 'all tSEQ to its own address, spending the join\'s coin');
       await engine.syncFresh();
