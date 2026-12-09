@@ -84,15 +84,27 @@ export function startEsploraShim({ rpc, port, pools = null }) {
   }
 
   let mempoolSeen = new Set();
+  const hashAt = new Map();               // height -> the hash indexed there
   async function catchUp() {
+    // A replaced block (the node's tip moved to another branch): what was indexed from the first
+    // height whose block changed is read again, as esplora follows a reorganisation; a transaction
+    // of a replaced block is in the mempool again, or gone.
+    let from = indexed;
+    while (from >= 0 && hashAt.has(from) && hashAt.get(from) !== await call('getblockhash', [from]).catch(() => null)) from--;
+    if (from < indexed) {
+      for (const [txid, b] of [...blockOf]) if (b.height > from) { blockOf.delete(txid); mempoolSeen.add(txid); }
+      for (let h = from + 1; h <= indexed; h++) hashAt.delete(h);
+      indexed = from;
+    }
     const tip = await call('getblockcount');
     for (let height = indexed + 1; height <= tip; height++) {
       const hash = await call('getblockhash', [height]);
       const b = await call('getblock', [hash, 2]);
       for (const tx of b.tx) {
-        if (!mempoolSeen.has(tx.txid)) indexTx(tx);
+        if (!mempoolSeen.has(tx.txid) && !txJson.has(tx.txid)) indexTx(tx);
         blockOf.set(tx.txid, { height, hash });
       }
+      hashAt.set(height, hash);
       indexed = height;
     }
     // Parents before children, so a child's inputs find their outputs.
