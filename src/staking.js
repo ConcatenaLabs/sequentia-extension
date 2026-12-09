@@ -41,7 +41,7 @@ import { btc } from '../vendor/btc.js';
 import { BASE, ESPLORA, RECORDS_V2_HEIGHT, UNBOND_ANCHOR_DEPTH, ANCHOR_URL } from './config.js';
 import {
   getSigner, getWollet, getMnemonic, getNetwork, getPolicyHex, withWollet, signPset, broadcastOwnHex, syncFresh,
-  spendableCoins, forgetOwnTx, setKnownRecords,
+  spendableCoins, forgetOwnTx, setKnownRecords, walletTxList,
 } from './engine.js';
 import { stGet, stSet, fmtAtoms } from './util.js';
 import * as stakeRecords from '../vendor/stake-records.js';
@@ -311,6 +311,17 @@ function statementRuleHeight() {
 /// (blocks until the network drops it) only where that is known to be true, and `unsure`
 /// with `until` for one this wallet cannot tell was sent; and
 /// `notices`, what the popup says once (taken here, so said once). Amounts as strings.
+// The records whose "did not go through" a reading withdrew (stakingState's `withdrawn`: an ending
+// undone, or the record mined), gathered from every reading in this worker and handed to the one
+// view that shows notices, the pool card (stakingStateNow with notices), whichever reading made them.
+const withdrawnPending = new Set();
+async function readState(ctx) {
+  let s;
+  try { s = await stakeRecords.stakingState(ctx); } catch { s = { state: 'unknown' }; }
+  for (const t of (s && Array.isArray(s.withdrawn) ? s.withdrawn : [])) withdrawnPending.add(t);
+  return s;
+}
+
 export async function stakingStateNow(board = undefined, { notices: takeNotices = false } = {}) {
   if (!supported()) return { state: 'unknown', notices: [] };
   if (board === undefined) board = await fetchPools().catch(() => null);
@@ -318,7 +329,7 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
   const ctx = { ...stakeCtx(), hints: () => groups };
   claimLegacyNotice(ctx);
   let s;
-  try { s = await stakeRecords.stakingState(ctx); } catch { s = { state: 'unknown' }; }
+  s = await readState(ctx);
   // A record the network dropped has left the own-transaction replay (ctx.forgetOwnTx): a scan now
   // takes its spends out of the wallet, so its coin is spendable again.
   if (s.dropped) await syncFresh().catch(() => {});
@@ -340,8 +351,13 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
     droppedIn: stakeRecords.blocksUntilDropped(ctx, s.waiting, s.tip),
     // Past its last block, tried and never seen: whether it was sent is not known; steps wait
     // until block `until` at the latest (stake-records.js stakingState).
-    unsure: !!s.waiting.unsure, until: s.waiting.until ?? null } : null;
-  return { state: s.state, record: rec, waiting: w, tip: s.tip ?? null, notices };
+    unsure: !!s.waiting.unsure, until: s.waiting.until ?? null,
+    // A note that does not name its coin: no payment can end its wait early (no way out is offered).
+    noCoin: !!s.waiting.noCoin } : null;
+  // Withdrawn notices go to the card that took them, with its notices; in any state.
+  let withdrawn = [];
+  if (takeNotices) { withdrawn = [...withdrawnPending]; withdrawnPending.clear(); }
+  return { state: s.state, record: rec, waiting: w, tip: s.tip ?? null, notices, withdrawn };
 }
 // The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js recordTxids).
 let lastInForce = null;
@@ -354,8 +370,11 @@ export const __test__ = { paymentChoices: async () => stakeRecords.paymentCoins(
 /// are offered in every state.
 export function poolStepAllowed(st, step) {
   const s = st || { state: 'unknown' };
+  // A move past its last block that this wallet cannot see may be done again, or the pool left
+  // (stake-records.js mayRedo): both spend the same membership, so at most one goes through.
+  const redo = !!(s.waiting && s.waiting.unsure && s.waiting.kind === 'move');
   if (step === 'join') return s.state === 'none';
-  if (step === 'move' || step === 'leave') return s.state === 'in-pool' && !s.waiting;
+  if (step === 'move' || step === 'leave') return s.state === 'in-pool' && (!s.waiting || redo);
   return true;
 }
 
@@ -433,7 +452,7 @@ export async function prepareJoinReview(signerPubkey) {
   }
   const groups = await probeGroups(await fetchPools().catch(() => null));
   const ctx = { ...ctx0, hints: () => groups };
-  const now = await stakeRecords.stakingState(ctx);
+  const now = await readState(ctx);
   if (now.state === 'unknown') { const e = new Error(STAKE_WORDS.couldNotRead); e.code = 'not-now'; throw e; }
   if (now.state !== 'none') { const e = new Error(stakeRecords.STEP_WAITS); e.code = 'not-now'; throw e; }
   await rememberSigner(target);
@@ -508,9 +527,9 @@ export async function prepareSpendReview(rotateTo) {
   const groups = await probeGroups(board);
   const ctx = { ...stakeCtx(), hints: () => groups };
   // Only in a pool with nothing waiting, on a fresh reading.
-  const now = await stakeRecords.stakingState(ctx);
+  const now = await readState(ctx);
   if (now.state === 'unknown') { const e = new Error(STAKE_WORDS.couldNotRead); e.code = 'not-now'; throw e; }
-  if (now.state !== 'in-pool' || now.waiting) { const e = new Error(stakeRecords.STEP_WAITS); e.code = 'not-now'; throw e; }
+  if (!poolStepAllowed(now, 'leave')) { const e = new Error(stakeRecords.STEP_WAITS); e.code = 'not-now'; throw e; }
   const record = now.record;
   const target = rotateTo ? checkSigner(rotateTo) : null;
   await spendGuard(record, target);
@@ -632,6 +651,9 @@ export function stakeCtx() {
     broadcast: async (hex) => (await broadcastOwnHex(hex)).txid,
     // A record the network dropped is never brought back by the wallet's replay of its own sends.
     forgetOwnTx,
+    // The wallet's own transactions: an older note that does not name its coin takes it from its
+    // record's first input here before asking the explorer.
+    walletTxs: walletTxList,
     signAuthorization, planAuthorization, signPlannedAuthorization,
     // The coins at the staking address that can fund a record, from the wallet itself
     // (built with the staking key): the Sequence token, explicit, spendable now. Which of them a

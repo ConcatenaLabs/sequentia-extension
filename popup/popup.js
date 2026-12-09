@@ -1132,7 +1132,6 @@ boot().catch((e) => { view('vBoot'); $('vBoot').textContent = 'Failed to start: 
 // the review is confirmed, and broadcasts it only if it moves what was shown.
 const tseq = (atoms) => fmtAtoms(atoms, 8) + ' tSEQ';
 const SW = STAKE_WORDS;
-const SEND_ALL_HOME = 'Send all tSEQ to my address';
 // The day counts as the web wallet gives them: 60-second blocks, 144 Bitcoin blocks a day.
 const BLOCK_SECONDS = 60;
 function stakeWhen(s, tip) {
@@ -1399,8 +1398,11 @@ const STAKE_NOTICES = [];  // said once, kept for this popup's life, for the wal
 let NOTICES_FOR = null;
 function poolStepAllowed(step) {
   const s = (STAKE && STAKE.staking) || { state: 'unknown' };
+  // A move past its last block that this wallet cannot see may be done again, or the pool left
+  // (stake-records.js mayRedo): both spend the same membership, so at most one goes through.
+  const redo = !!(s.waiting && s.waiting.unsure && s.waiting.kind === 'move');
   if (step === 'join') return s.state === 'none';
-  if (step === 'move' || step === 'leave') return s.state === 'in-pool' && !s.waiting;
+  if (step === 'move' || step === 'leave') return s.state === 'in-pool' && (!s.waiting || redo);
   return true;
 }
 // When a waiting record is dropped, in clock time, only where that is known to be true; else null.
@@ -1416,7 +1418,21 @@ function unsureStep(w, tip) {
   const secs = blocks * Number((STAKE && STAKE.board && STAKE.board.block_seconds) || 60);
   const date = new Date(Date.now() + secs * 1000)
     .toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  return SW.unsureStep(w.kind, poolName(w.signer || ''), date);
+  // A note that does not name its coin: no payment can end the wait early, so none is offered.
+  return (w.noCoin ? SW.unsureStepNoCoin : SW.unsureStep)(w.kind, poolName(w.signer || ''), date);
+}
+// Whether the way out (all of the wallet's tSEQ to itself) ends this waiting step: a join's whose
+// note names the coin it spends.
+const wayOutFor = (w) => !!(w && w.unsure && w.kind !== 'move' && !w.noCoin);
+// Withdraw the taken "did not go through" sentences of these records (stakingState's `withdrawn`:
+// an ending undone, or the record mined); one said for several stays while any still ended so.
+function withdrawTakenNotices(txids) {
+  for (let i = STAKE_NOTICES.length - 1; i >= 0; i--) {
+    const n = STAKE_NOTICES[i];
+    if (n.kind !== 'dropped' && n.kind !== 'failed') continue;
+    n.txids = (n.txids || []).filter((t) => !txids.includes(t));
+    if (!n.txids.length) STAKE_NOTICES.splice(i, 1);
+  }
 }
 // All of the wallet's tSEQ to its own address in the clear, through the mode's own Send review:
 // the way out offered under a join's confidential-coins sentence and under a join this wallet could
@@ -1428,7 +1444,7 @@ async function sendAllHome(say) {
   } catch (e) { say(refusalShown(e)); }
 }
 function sendAllHomeButton(say) {
-  const b = el('button', 'ghost tiny', SEND_ALL_HOME); b.id = 'btnSendAllHome';
+  const b = el('button', 'ghost tiny', SW.sendAllToSelf); b.id = 'btnSendAllHome';
   b.onclick = async () => { b.disabled = true; try { await sendAllHome(say); } finally { b.disabled = false; } };
   return b;
 }
@@ -1436,10 +1452,16 @@ function paintStakeStatus() {
   if (!STAKE || !STAKE.supported) return;
   const S = STAKE.staking || { state: 'unknown' };
   if (NOTICES_FOR !== STAKE.stakerKey) { STAKE_NOTICES.length = 0; NOTICES_FOR = STAKE.stakerKey; }
+  // Each sentence once, with the records it was said for: a notice goes with its ending, in any
+  // state, even once taken (withdrawTakenNotices).
   for (const n of (S.notices || [])) {
-    if (!STAKE_NOTICES.some((x) => x.kind === n.kind && (x.txid ?? null) === (n.txid ?? null))) STAKE_NOTICES.push(n);
+    const had = STAKE_NOTICES.find((x) => x.kind === n.kind);
+    if (had) { if (n.txid && !had.txids.includes(n.txid)) had.txids.push(n.txid); }
+    else STAKE_NOTICES.push({ kind: n.kind, txids: n.txid ? [n.txid] : [] });
   }
   S.notices = [];
+  if (Array.isArray(S.withdrawn) && S.withdrawn.length) withdrawTakenNotices(S.withdrawn);
+  S.withdrawn = [];
   const counting = !!(STAKES_R && (STAKES_R.stakes || []).some((x) => x.state === 'bonded' || x.state === 'unbondable'));
   const lines = [];
   // Said once, without a repeat (stake-records.js takeNotice); an earlier version's join not while
@@ -1457,8 +1479,9 @@ function paintStakeStatus() {
   else if (S.state === 'waiting') {
     if (S.waiting && S.waiting.unsure) {
       status = unsureStep(S.waiting, S.tip);
-      // For a join, the way out, under the status: a payment that spends its coin ends the wait.
-      if (S.waiting.kind !== 'move') lines.push(SW.unsureWayOut);
+      // For a join that names its coin, the way out, under the status: a payment that spends that
+      // coin ends the wait.
+      if (wayOutFor(S.waiting)) lines.push(SW.unsureWayOut);
     } else {
       status = SW.waitingStep(S.waiting && S.waiting.kind, droppedBy(S.waiting));
       if (S.waiting && S.waiting.signer) lines.unshift(poolName(S.waiting.signer));
@@ -1470,16 +1493,18 @@ function paintStakeStatus() {
     // Another record of this key waiting beside the membership (another page or device joined).
     if (S.waiting && S.waiting.unsure) {
       lines.push('⚠ ' + unsureStep(S.waiting, S.tip));
-      if (S.waiting.kind !== 'move') lines.push(SW.unsureWayOut);
+      if (wayOutFor(S.waiting)) lines.push(SW.unsureWayOut);
+      // A move in that state: the ordinary Move and Leave are offered again.
+      else if (S.waiting.kind === 'move') lines.push(SW.unsureRedo);
     } else if (S.waiting) lines.push('⚠ ' + SW.otherJoinWaiting(S.waiting.kind, poolName(S.waiting.signer || ''), droppedBy(S.waiting)));
   }
   $('stakeStatus').textContent = status;
   const w = $('stakeWaiting');
   w.textContent = lines.join(' ');
   w.classList.toggle('hide', !lines.length);
-  // A join this wallet could not confirm was sent: the way out, a payment of all its tSEQ to itself.
+  // A join this wallet cannot tell was sent, its coin named: the way out, all its tSEQ to itself.
   const out = $('stakeWayOut'); out.innerHTML = '';
-  const wayOut = !!(S.waiting && S.waiting.unsure && S.waiting.kind !== 'move');
+  const wayOut = wayOutFor(S.waiting);
   if (wayOut) out.appendChild(sendAllHomeButton((t) => { $('stakeMsg').className = 'status err'; $('stakeMsg').textContent = t; }));
   out.classList.toggle('hide', !wayOut);
   // Today's fees not read yet in this session (or the read failed): every step waits, said with Try again.

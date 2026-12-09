@@ -12,6 +12,7 @@
 import { hydrateShim } from './src/shim.js';
 import * as engine from './src/engine.js';
 import * as A from './src/assets.js';
+import { STAKE_WORDS } from './vendor/stake-words.js';
 import * as openamp from './src/openamp.js';
 import * as staking from './src/staking.js';
 import * as stakeRecordsLib from './vendor/stake-records.js';
@@ -688,6 +689,8 @@ const uiMethods = {
   // (default mode's plan, or developer mode's prepared send): what ends a join's wait on its coin.
   'sendAllHome': async () => {
     await engine.ensureOpen();
+    // Its fee is paid in tSEQ: without tSEQ's rate this session, it says so and sends nothing.
+    try { A.policyFeeRate(); } catch { throw new Error(STAKE_WORDS.sendAllNoFee); }
     if ((await leaves.mode()) === 'user') return { mode: 'user', plan: await dm.sendAllHome() };
     const policy = engine.getPolicyHex();
     const prep = await engine.prepareSeqSend([{ addr: engine.currentAddress(false).address, amtS: '0', asset: policy, drain: true }], policy);

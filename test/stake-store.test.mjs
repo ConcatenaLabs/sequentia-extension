@@ -68,3 +68,41 @@ test('the notes are the shared module\'s, under each staking key, and go with a 
   SR.forgetStakeNotes(base, A);
   assert.deepEqual([...base.map.keys()], [`${SR.LAST_RECORD_KEY}.${B}`], 'only the removed wallet\'s');
 });
+
+// A note as this branch wrote it before the earlier notes were kept (the newest note alone, with
+// `tried`, `sent` and `spends`), and the released version's stored join: both read without loss
+// once the shared module keeps earlier notes under their own key.
+test('a note written before the earlier notes were kept reads as it was, and the earlier notes go with a removed wallet', () => {
+  const base = memStore();
+  const T = 'ab'.repeat(32), C = 'cd'.repeat(32);
+  const note = { txid: T, expiry: 200, at: 56, kind: 'join', signer: B, tried: true, sent: false, spends: { txid: C, vout: 1 } };
+  base.setItem(`${SR.LAST_RECORD_KEY}.${A}`, JSON.stringify(note));
+  base.setItem(`${SR.NOTICE_KEY}.${A}`, JSON.stringify([{ kind: 'failed', txid: 'ef'.repeat(32) }]));
+  const ctx = { store: keyedStore(base, A), stakerPublicKey: () => A };
+  assert.deepEqual(SR.keptNoteTxids(ctx), [T], 'the note is read, and its record kept for the replay');
+  assert.deepEqual(JSON.parse(base.getItem(`${SR.LAST_RECORD_KEY}.${A}`)), note, 'reading changes nothing');
+  // The earlier notes' key passes through the keyed store as the module writes it, and goes with the wallet.
+  keyedStore(base, A).setItem(`${SR.EARLIER_RECORDS_KEY}.${A}`, '[]');
+  assert.ok(base.map.has(`${SR.EARLIER_RECORDS_KEY}.${A}`));
+  SR.forgetStakeNotes(base, A);
+  assert.deepEqual([...base.map.keys()], [], 'the newest note, the earlier ones and the notices all go');
+});
+
+test('the worker\'s storage keeps every key the module writes across a restart', async () => {
+  const saved = {};
+  globalThis.chrome = { storage: { local: { set: async (o) => Object.assign(saved, JSON.parse(JSON.stringify(o))), get: async (k) => ({ [k]: saved[k] }) } } };
+  const had = globalThis.localStorage; delete globalThis.localStorage;
+  try {
+    const shim = await import('../src/shim.js?first');
+    globalThis.localStorage.setItem(`${SR.LAST_RECORD_KEY}.${A}`, '{"txid":"x"}');
+    globalThis.localStorage.setItem(`${SR.EARLIER_RECORDS_KEY}.${A}`, '[{"txid":"y"}]');
+    await new Promise((r) => setTimeout(r, 0));
+    // A new worker: a fresh shim, hydrated from what was written.
+    delete globalThis.localStorage;
+    const again = await import('../src/shim.js?second');
+    await again.hydrateShim();
+    assert.equal(globalThis.localStorage.getItem(`${SR.EARLIER_RECORDS_KEY}.${A}`), '[{"txid":"y"}]');
+    assert.equal(globalThis.localStorage.getItem(`${SR.LAST_RECORD_KEY}.${A}`), '{"txid":"x"}');
+    assert.ok(shim);
+  } finally { globalThis.localStorage = had; delete globalThis.chrome; }
+});

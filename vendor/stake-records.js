@@ -863,31 +863,62 @@ export const NOTICE_KEY = 'swk.sequentia.stakeNotice';
 // sequentia_stake_records.rs RECORD_STATEMENT_MAX_EXPIRY_BLOCKS): the note never
 // guards past it.
 export const RECORD_MAX_EXPIRY_BLOCKS = 10080;
+// The notes kept beside the newest one, newest first: a note the chain ended (`ended`: { by:
+// 'record' | 'spender', txid }), kept until the kit's ceiling because a replaced block can undo
+// that ending; and a note a newer step of this wallet followed (`superseded`), kept until its own
+// facts end it.
+export const EARLIER_RECORDS_KEY = 'swk.sequentia.earlierRecords';
 const noteKey = (ctx) => `${LAST_RECORD_KEY}.${ctx.stakerPublicKey()}`;
+const earlierKey = (ctx) => `${EARLIER_RECORDS_KEY}.${ctx.stakerPublicKey()}`;
 const noticeKey = (ctx) => `${NOTICE_KEY}.${ctx.stakerPublicKey()}`;
 // What "Remove this wallet" clears for a staking key.
 export function forgetStakeNotes(store, stakerPublicKey){
-  for (const k of [LAST_RECORD_KEY, NOTICE_KEY]) try { store.removeItem(`${k}.${stakerPublicKey}`); } catch {}
+  for (const k of [LAST_RECORD_KEY, EARLIER_RECORDS_KEY, NOTICE_KEY]) try { store.removeItem(`${k}.${stakerPublicKey}`); } catch {}
 }
-// The note for this key, or null when there is none or it is not one this
-// wallet wrote (a malformed one is removed).
-function readNote(ctx){
-  const n = readStore(ctx, noteKey(ctx), null);
-  if (n == null) return null;
-  const ok = typeof n === 'object' && /^[0-9a-f]{64}$/.test(String(n.txid)) && Number.isInteger(n.at) && n.at >= 0
+const HEX64 = /^[0-9a-f]{64}$/;
+function validNote(n){
+  return !!n && typeof n === 'object' && HEX64.test(String(n.txid)) && Number.isInteger(n.at) && n.at >= 0
     && (n.expiry == null || (Number.isInteger(n.expiry) && n.expiry > 0))
-    && (n.spends == null || (/^[0-9a-f]{64}$/.test(String(n.spends.txid)) && Number.isInteger(n.spends.vout) && n.spends.vout >= 0))
-    && (n.tried == null || typeof n.tried === 'boolean');
-  if (!ok){ writeStore(ctx, noteKey(ctx), null); return null; }
-  return n;
+    && (n.spends == null || (HEX64.test(String(n.spends.txid)) && Number.isInteger(n.spends.vout) && n.spends.vout >= 0))
+    && (n.tried == null || typeof n.tried === 'boolean')
+    && (n.ended == null || (typeof n.ended === 'object' && (n.ended.by === 'record' || n.ended.by === 'spender') && HEX64.test(String(n.ended.txid))));
 }
-// The note is removed only by the reading that still finds it: two readings
-// that overlap conclude once.
-function clearNote(ctx, note){
-  const now = readStore(ctx, noteKey(ctx), null);
-  if (!now || now.txid !== note.txid) return false;
-  writeStore(ctx, noteKey(ctx), null);
+// Every note for this key, newest first (a malformed one is dropped).
+function readNotes(ctx){
+  const out = [];
+  const last = readStore(ctx, noteKey(ctx), null);
+  if (last != null){ if (validNote(last)) out.push(last); else writeStore(ctx, noteKey(ctx), null); }
+  const list = readStore(ctx, earlierKey(ctx), []);
+  for (const n of Array.isArray(list) ? list : []) if (validNote(n) && !out.some((o) => o.txid === n.txid)) out.push(n);
+  return out;
+}
+function writeNotes(ctx, notes){
+  writeStore(ctx, noteKey(ctx), notes[0] || null);
+  writeStore(ctx, earlierKey(ctx), notes.length > 1 ? notes.slice(1, 16) : null);
+}
+// The newest note, or null.
+function readNote(ctx){ return readNotes(ctx)[0] || null; }
+// Change one note, found by its record's txid (`f` returns the new note, or null to remove it):
+// a note is changed or removed only by the reading that still finds it, so two readings that
+// overlap conclude once. -> whether it was found.
+function updateNote(ctx, txid, f){
+  const notes = readNotes(ctx);
+  const i = notes.findIndex((n) => n.txid === txid);
+  if (i < 0) return false;
+  const v = f(notes[i]);
+  if (v == null) notes.splice(i, 1); else notes[i] = v;
+  writeNotes(ctx, notes);
   return true;
+}
+function clearNote(ctx, note){ return updateNote(ctx, note.txid, () => null); }
+// A new step's note: the newest; every note before it is kept, one still waiting marked as
+// followed by this step.
+function pushNote(ctx, note){
+  writeNotes(ctx, [note, ...readNotes(ctx).filter((n) => n.txid !== note.txid).map((n) => (n.ended ? n : { ...n, superseded: true }))]);
+}
+// The records this wallet's notes name: the page keeps them in its own replay while a note can come back.
+export function keptNoteTxids(ctx){
+  try { return readNotes(ctx).map((n) => n.txid); } catch { return []; }
 }
 // The last height the noted record can be mined in: its expiry (a node drops it
 // on connecting that block, unless that block took it), or a statement's window from when it was
@@ -937,6 +968,20 @@ export const JOIN_HALF = 'The network did not take the membership, and this step
 export const STEP_WAITS = 'A step with a pool is already waiting for the network, or this wallet is in a pool now. '
   + 'Nothing was sent.';
 function refuseNotNow(){ const e = new Error(STEP_WAITS); e.code = 'not-now'; throw e; }
+// A move past its record's last block that this wallet cannot see, before nodes drop such a step
+// (stakingState's `waiting.unsure`, kind 'move'), may be done again, or the membership left: the
+// new step spends the same record as the earlier one, so at most one of the two can be in a block.
+// A node that still has the earlier one takes the new one as its replacement when it pays enough
+// more, and otherwise refuses it as a conflict: only then is the earlier one known to be waiting,
+// and said so (EARLIER_WAITS). Both notes are kept, the newest shown; each ends by its own facts.
+export const EARLIER_WAITS = 'The earlier step with this pool is still waiting for the network, so this one was not taken. '
+  + 'Nothing more was sent.';
+const CONFLICT = /txn-mempool-conflict|rejecting replacement|insufficient fee|not enough additional fees/i;
+const mayRedo = (s) => !!(s.waiting && s.waiting.unsure && s.waiting.kind === 'move');
+function earlierWaits(ctx, earlier){
+  updateNote(ctx, earlier.txid, (n) => ({ ...n, sent: true }));
+  const e = new Error(EARLIER_WAITS); e.code = 'not-now'; throw e;
+}
 // The coin a record transaction spends (a join's coin, or the record a move
 // spends): what tells, before the statements rule binds, whether it can still
 // be mined. Null when it cannot be read.
@@ -951,14 +996,8 @@ function ruleBindsAt(ctx, height){
 }
 // The record is about to be broadcast: from the moment the call is made it may
 // reach the network, so the note says so before the call, never after it.
-function markTried(ctx, txid){
-  const n = readStore(ctx, noteKey(ctx), null);
-  if (n && n.txid === txid) writeStore(ctx, noteKey(ctx), { ...n, tried: true });
-}
-function markSent(ctx, txid){
-  const n = readStore(ctx, noteKey(ctx), null);
-  if (n && n.txid === txid) writeStore(ctx, noteKey(ctx), { ...n, sent: true });
-}
+function markTried(ctx, txid){ updateNote(ctx, txid, (n) => ({ ...n, tried: true })); }
+function markSent(ctx, txid){ updateNote(ctx, txid, (n) => ({ ...n, sent: true })); }
 
 // Send a signed join: only while the wallet reads as in no pool with nothing
 // waiting (a strict reading), with the note written first. The payment, then
@@ -967,19 +1006,20 @@ function markSent(ctx, txid){
 export async function sendJoin(ctx, p){
   const s = await stakingState(ctx);
   if (s.state !== 'none') refuseNotNow();
-  writeStore(ctx, noteKey(ctx), { txid: p.createTxid, expiry: p.expiry ?? null, at: Number(s.tip), kind: 'join', signer: p.signer, sent: false,
+  const before = readNotes(ctx);
+  pushNote(ctx, { txid: p.createTxid, expiry: p.expiry ?? null, at: Number(s.tip), kind: 'join', signer: p.signer, sent: false,
     tried: false, spends: firstInput(p.createHex) });
   let authTxid = p.authTxid;
   if (!p.keyCoin){
     try { authTxid = await ctx.broadcast(p.authHex); }
-    catch (e) { if (nodeRefused(e)) writeStore(ctx, noteKey(ctx), null); throw e; }
+    catch (e) { if (nodeRefused(e)) writeNotes(ctx, before); throw e; }
   }
   markTried(ctx, p.createTxid);
   let createTxid;
   try { createTxid = await ctx.broadcast(p.createHex); }
   catch (e) {
     if (!nodeRefused(e)) throw e;
-    writeStore(ctx, noteKey(ctx), null);
+    writeNotes(ctx, before);
     if (!p.keyCoin){ const h = new Error(JOIN_HALF); h.code = 'join-half'; h.cause = e; throw h; }
     throw e;
   }
@@ -990,24 +1030,134 @@ export async function sendJoin(ctx, p){
 // nothing waiting, with the note written first.
 export async function sendMove(ctx, built, plan){
   const s = await stakingState(ctx);
-  if (s.state !== 'in-pool' || s.waiting || !s.record || s.record.txid !== plan.record.txid) refuseNotNow();
+  if (s.state !== 'in-pool' || (s.waiting && !mayRedo(s)) || !s.record || s.record.txid !== plan.record.txid) refuseNotNow();
+  const before = readNotes(ctx);
+  const earlier = s.waiting ? before.find((n) => n.txid === s.waiting.txid) || null : null;
   // Marked tried before the call: from here on it may reach the network.
-  writeStore(ctx, noteKey(ctx), { txid: built.txid, expiry: built.expiryHeight ?? null, at: Number(s.tip), kind: 'move', signer: plan.target, sent: false,
+  pushNote(ctx, { txid: built.txid, expiry: built.expiryHeight ?? null, at: Number(s.tip), kind: 'move', signer: plan.target, sent: false,
     tried: true, spends: firstInput(built.rawHex) });
   let txid;
   try { txid = await ctx.broadcast(built.rawHex); }
-  catch (e) { if (nodeRefused(e)) writeStore(ctx, noteKey(ctx), null); throw e; }
+  catch (e) {
+    if (nodeRefused(e)){
+      writeNotes(ctx, before);
+      if (earlier && CONFLICT.test(String((e && e.message) || e))) earlierWaits(ctx, earlier);
+    }
+    throw e;
+  }
   markSent(ctx, built.txid);
   return txid;
 }
-// Send a signed leave: only while the membership is in force with nothing waiting.
+// Send a signed leave: only while the membership is in force with nothing waiting, or with a move
+// that may be done again (mayRedo). That move's note is kept, marked as followed by this step: it
+// ends by its own facts (the leave or the move in a block), and says nothing then.
 export async function sendLeave(ctx, built, plan){
   const s = await stakingState(ctx);
-  if (s.state !== 'in-pool' || s.waiting || !s.record || s.record.txid !== plan.record.txid) refuseNotNow();
-  return ctx.broadcast(built.rawHex);
+  if (s.state !== 'in-pool' || (s.waiting && !mayRedo(s)) || !s.record || s.record.txid !== plan.record.txid) refuseNotNow();
+  const earlier = s.waiting ? readNotes(ctx).find((n) => n.txid === s.waiting.txid) || null : null;
+  let txid;
+  try { txid = await ctx.broadcast(built.rawHex); }
+  catch (e) { if (earlier && nodeRefused(e) && CONFLICT.test(String((e && e.message) || e))) earlierWaits(ctx, earlier); throw e; }
+  if (earlier) updateNote(ctx, earlier.txid, (n) => ({ ...n, superseded: true }));
+  return txid;
 }
 
 // ---------------------------------------------------------------- what the wallet reads
+
+// One note, settled against the chain. -> { note, st, last } while it still waits, else null
+// (throws when a reading does not answer: then nothing is concluded).
+//   Ended by the chain (its record in a block, or the coin it spends spent by another transaction
+//   that is in a block): kept, marked `ended`, and that ending is checked again on every reading,
+//   since a replaced block can undo it; undone, the note waits again exactly as it was. Removed at
+//   the kit's ceiling. A spender ends a note only once corroborated: its transaction read, one of
+//   its inputs the note's coin, its status naming a block.
+//   Deleted, and its record dropped from the page's replay (ctx.forgetOwnTx), when it can never be
+//   mined: past its last block where the statements rule binds, at the kit's ceiling, or, past its
+//   last block, its broadcast never attempted and its coin unspent. Before the rule binds a record
+//   does not expire, and one answer that its coin is unspent does not show that no node holds a
+//   record that may have been sent.
+// A step that did not go through is said once (not for a note a newer step of this wallet
+// followed); `out.dropped` asks the page to read the wallet again.
+async function settleNote(ctx, note, tip, out, settled){
+  const ceiling = Number(note.at) + RECORD_MAX_EXPIRY_BLOCKS;
+  if (note.ended){
+    if (Number(tip) >= ceiling){ if (clearNote(ctx, note)) forget(ctx, note); return null; }
+    if (await endingHolds(ctx, note)) return null;
+    const { ended, ...again } = note;
+    updateNote(ctx, note.txid, () => again);
+    withdrawNotice(ctx, note.txid, settled);
+    note = again;
+  }
+  // An earlier version's note that does not name its coin: taken from its record's first input,
+  // from the wallet's own copy or the explorer's, when either has it.
+  if (!note.spends){
+    const spends = await recordCoin(ctx, note.txid);
+    if (spends){ updateNote(ctx, note.txid, (n) => ({ ...n, spends })); note = { ...note, spends }; }
+  }
+  const st = await json(ctx, `/tx/${note.txid}/status`);
+  if (st && st.confirmed){ endNote(ctx, note, { by: 'record', txid: note.txid }); withdrawNotice(ctx, note.txid, settled); return null; }
+  const last = noteLastHeight(note, tip);
+  if (!st){
+    if (Number(tip) >= last && (ruleBindsAt(ctx, last + 1) || Number(tip) >= ceiling)){ dropNote(ctx, note, out); return null; }
+    if (note.spends){
+      const os = await json(ctx, `/tx/${note.spends.txid}/outspend/${note.spends.vout}`);
+      if (!os) throw new Error('no answer for the note\'s coin');
+      if (os.spent && os.txid !== note.txid && os.status && os.status.confirmed){
+        if (!HEX64.test(String(os.txid)) || !(await spenderInBlock(ctx, os.txid, note.spends))) throw new Error('a spender not corroborated');
+        endNote(ctx, note, { by: 'spender', txid: os.txid });
+        if (!note.superseded) addNotice(ctx, note.sent ? { kind: 'dropped', txid: note.txid } : { kind: 'failed', txid: note.txid });
+        out.dropped = note.txid;
+        return null;
+      }
+      if (Number(tip) >= last && !os.spent && note.tried === false){ dropNote(ctx, note, out); return null; }
+    }
+  }
+  // Seen in the network: from now on it is known to have been sent.
+  if (st && !note.sent) markSent(ctx, note.txid);
+  return { note, st, last };
+}
+function endNote(ctx, note, ended){ updateNote(ctx, note.txid, (n) => ({ ...n, ended })); }
+// A "did not go through" notice belongs to the ending that gave it: when that ending is undone, or
+// the note's record is mined, it is withdrawn, whether the page has taken it yet or not
+// (`settled.withdrawn` names the records for the page, carried by stakingState's one exit). A later
+// ending gives it again, once.
+function withdrawNotice(ctx, txid, settled){
+  const list = readStore(ctx, noticeKey(ctx), []);
+  if (Array.isArray(list)){
+    const rest = list.filter((n) => !(n && (n.kind === 'dropped' || n.kind === 'failed') && n.txid === txid));
+    if (rest.length !== list.length) writeStore(ctx, noticeKey(ctx), rest.length ? rest : null);
+  }
+  if (!settled.withdrawn.includes(txid)) settled.withdrawn.push(txid);
+}
+function forget(ctx, note){ try { if (ctx.forgetOwnTx) ctx.forgetOwnTx(note.txid); } catch {} }
+function dropNote(ctx, note, out){
+  if (!clearNote(ctx, note)) return;
+  if (!note.superseded) addNotice(ctx, note.sent ? { kind: 'dropped', txid: note.txid } : { kind: 'failed', txid: note.txid });
+  forget(ctx, note);
+  out.dropped = note.txid;
+}
+// Whether an ending is still a fact of the chain (throws when the reading does not answer).
+async function endingHolds(ctx, note){
+  if (note.ended.by === 'record'){
+    const st = await json(ctx, `/tx/${note.txid}/status`);
+    return !!(st && st.confirmed);
+  }
+  return !!note.spends && spenderInBlock(ctx, note.ended.txid, note.spends);
+}
+// Whether transaction `txid` spends `coin` and is in a block, read from the transaction itself.
+async function spenderInBlock(ctx, txid, coin){
+  const t = await json(ctx, `/tx/${txid}`);
+  if (!t) return false;
+  const spends = Array.isArray(t.vin) && t.vin.some((v) => v && v.txid === coin.txid && Number(v.vout) === Number(coin.vout));
+  const inBlock = !!(t.status && t.status.confirmed && (HEX64.test(String(t.status.block_hash)) || Number.isInteger(t.status.block_height)));
+  return spends && inBlock;
+}
+// The first input of a record transaction, from the wallet's own copy, else the explorer's;
+// null when neither has it.
+async function recordCoin(ctx, txid){
+  try { for (const t of (ctx.walletTxs ? ctx.walletTxs() : [])) if (t && t.txid === txid && t.hex) { const c = firstInput(t.hex); if (c) return c; } } catch {}
+  try { const hex = await text(ctx, `/tx/${txid}/hex`); return firstInput(hex); } catch { return null; }
+}
 
 // Where this wallet stands with pools, read from the chain and the mempool:
 //   'in-pool'  a record of this key is mined (`record`); `waiting` is set too
@@ -1023,7 +1173,17 @@ export async function sendLeave(ctx, built, plan){
 // `dropped` names a record of the note that the network dropped in this
 // reading: the page forgets it (ctx.forgetOwnTx), so nothing brings it back.
 // What the page says once is taken with takeNotice.
+// What one reading changed in the notes reaches the page whatever the reading ends as: every exit
+// of the reading goes through this one, which carries `withdrawn` (the records whose "did not go
+// through" this reading withdrew) on an answer and on "unknown" alike. A withdrawal made before a
+// later lookup failed is not made again by the next reading, so it must not be lost here.
 export async function stakingState(ctx){
+  const settled = { withdrawn: [] };
+  let r;
+  try { r = await readStakingState(ctx, settled); } catch { r = { state: 'unknown' }; }
+  return settled.withdrawn.length ? { ...r, withdrawn: [...settled.withdrawn] } : r;
+}
+async function readStakingState(ctx, settled){
   let tip, live, waiting;
   try {
     tip = await chainTip(ctx);
@@ -1038,55 +1198,29 @@ export async function stakingState(ctx){
   } else if (waiting.length){
     out = { state: 'waiting', record: null, waiting: waiting[0] };
   } else out = { state: 'none', record: null, waiting: null };
-  // The note: a record this wallet sent waits, whatever the readings show, until
-  // the chain says it is mined, or the last block it could be mined in is on the
-  // chain and the chain does not know it.
-  const note = readNote(ctx);
-  if (note){
-    // Asked of the chain directly: mined (even if moved or left since), waiting, or unknown to it.
-    let st;
-    try { st = await json(ctx, `/tx/${note.txid}/status`); } catch { return { state: 'unknown' }; }
-    // Gone, and so no longer guarded: past the last block it could be mined in,
-    // unknown to the chain, and one of: nodes drop it there (the statements rule
-    // binds by then); the note has reached the kit's ceiling; the coin it spends
-    // is spent by another transaction that is in a block (a fact of the chain,
-    // which a lagging or partial reading can only fail to show); or its
-    // broadcast was never attempted and that coin reads unspent. Before the rule
-    // binds a record does not expire, and one answer that its coin is unspent
-    // does not show that no node holds a record that may have been sent.
-    let gone = false;
-    const last = noteLastHeight(note, tip);
+  // The notes: a record this wallet sent waits, whatever the readings show, until the chain
+  // ends it (settleNote). The newest one still waiting is what the page shows; every one still
+  // waiting keeps a second step from being offered.
+  let shown = null;
+  for (const n of readNotes(ctx)){
+    let r;
+    try { r = await settleNote(ctx, n, tip, out, settled); } catch { return { state: 'unknown' }; }
+    if (r && !shown) shown = r;
+  }
+  if (shown && (out.state === 'none' || (out.state === 'in-pool' && !out.waiting))){
+    const { note, st, last } = shown;
+    const w = { txid: note.txid, signer: note.signer, expiry: note.expiry != null ? last : null, kind: note.kind, unseen: true };
+    // Past its last block, not in a block, and the network the wallet reads does not show it,
+    // whether it was never seen there or was seen and is gone: this wallet cannot tell whether
+    // the network still has it. It waits until the ceiling (`until`), unless a fact of the chain
+    // ends it first. A note that does not name the coin its record spends (`noCoin`, written by an
+    // earlier version, its record unreadable) can only be ended by its record or the ceiling.
     if (!st && tip >= last){
-      if (ruleBindsAt(ctx, last + 1) || tip >= Number(note.at) + RECORD_MAX_EXPIRY_BLOCKS) gone = true;
-      else if (note.spends){
-        let os;
-        try { os = await json(ctx, `/tx/${note.spends.txid}/outspend/${note.spends.vout}`); } catch { return { state: 'unknown' }; }
-        if (!os) return { state: 'unknown' };
-        const otherInBlock = os.spent && os.txid !== note.txid && !!(os.status && os.status.confirmed);
-        gone = otherInBlock || (!os.spent && note.tried === false);
-      }
+      w.unsure = true;
+      w.until = Number(note.at) + RECORD_MAX_EXPIRY_BLOCKS;
+      if (!note.spends) w.noCoin = true;
     }
-    if (st && st.confirmed) clearNote(ctx, note);
-    else if (!gone){
-      // Seen in the network: from now on it is known to have been sent.
-      if (st && !note.sent) markSent(ctx, note.txid);
-      if (out.state === 'none' || (out.state === 'in-pool' && !out.waiting)){
-        const w = { txid: note.txid, signer: note.signer, expiry: note.expiry != null ? noteLastHeight(note, tip) : null,
-                    kind: note.kind, unseen: true };
-        // Past its last block, its broadcast tried and the record never seen in the network or in
-        // a block: this wallet cannot tell whether it was sent. It waits until the ceiling
-        // (`until`), unless a fact of the chain ends it first.
-        if (!st && tip >= last && note.tried !== false && !note.sent){
-          w.unsure = true;
-          w.until = Number(note.at) + RECORD_MAX_EXPIRY_BLOCKS;
-        }
-        out = out.state === 'none' ? { state: 'waiting', record: null, waiting: w } : { ...out, waiting: w };
-      }
-    } else if (clearNote(ctx, note)){
-      addNotice(ctx, note.sent ? { kind: 'dropped', txid: note.txid } : { kind: 'failed', txid: note.txid });
-      try { if (ctx.forgetOwnTx) ctx.forgetOwnTx(note.txid); } catch {}
-      out.dropped = note.txid;
-    }
+    out = out.state === 'none' ? { ...out, state: 'waiting', record: null, waiting: w } : { ...out, waiting: w };
   }
   // A join an earlier version kept: discarded for good once its record is seen
   // mined, kept unsaid while it waits, ready to be said once the chain does not

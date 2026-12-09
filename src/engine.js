@@ -797,12 +797,18 @@ let knownRecords = () => [];
 export function setKnownRecords(fn) { knownRecords = fn; }   // the membership in force (src/staking.js)
 const _recordTxCache = new Map();
 let _recordTxCacheKey = null;
+// The wallet's own transactions as the staking module reads them: [{ txid, hex, height }].
+export function walletTxList() {
+  const txs = [];
+  if (!wollet) return txs;
+  try { for (const t of wollet.transactions()) { try { txs.push({ txid: t.txid().toString(), hex: t.tx().toString(), height: t.height() ?? null }); } catch {} } } catch {}
+  return txs;
+}
 export function stakeTxKinds() {
   if (!wollet || !signer) return new Map();
   let mine; try { mine = signer.stakerPublicKey(); } catch { return new Map(); }
   if (_recordTxCacheKey !== mine) { _recordTxCache.clear(); _recordTxCacheKey = mine; }
-  const txs = [];
-  try { for (const t of wollet.transactions()) { try { txs.push({ txid: t.txid().toString(), hex: t.tx().toString(), height: t.height() ?? null }); } catch {} } } catch {}
+  const txs = walletTxList();
   let known = []; try { known = knownRecords() || []; } catch {}
   return recordTxids({ findDelegationRecords }, mine, txs, known, _recordTxCache);
 }

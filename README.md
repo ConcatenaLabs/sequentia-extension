@@ -341,18 +341,26 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   the network goes through, or the network drops it, and the card says by about
   when only where this network's nodes drop it at its expiry. If the network
   refuses a membership after its payment went, the review says so at once. The
-  one note the wallet keeps is the last membership it sent and its expiry, so a
-  step its explorer does not show yet still reads as waiting through the last
-  block it could be mined in; after that, where nodes drop it there, the card
-  says once that the step did not go through. Where they do not yet, a step
-  whose sending was tried and that was never seen stays waiting, and the card
-  says the wallet could not confirm it was sent, with the date pool steps wait
-  until at the latest; under a join's, **Send all tSEQ to my address** opens the
-  Send review of a payment of all the wallet's tSEQ to its own address in the
-  clear, which spends the join's coin: once that payment is in a block the join
-  can no longer go through, and the card says so once. The same button is
-  offered under the sentence that says a join's tSEQ is held in confidential
-  coins. Removing a wallet removes its note.
+  wallet keeps a note of the last membership it sent, its expiry and the coin it
+  spends, so a step its explorer does not show yet still reads as waiting through
+  the last block it could be mined in; after that, where nodes drop it there, the
+  card says once that the step did not go through. Where they do not yet, a step
+  that is not in a block and that the network the wallet reads does not show
+  stays waiting, and the card says the wallet cannot tell whether the network
+  still has it, with the date pool steps wait until at the latest. Under a join's,
+  **Send all my tSEQ to myself** opens the Send review of a payment of all the
+  wallet's tSEQ to its own address in the clear, which spends the join's coin:
+  once that payment is in a block the join can no longer go through, and the card
+  says so once. A note an earlier version wrote without its coin takes the coin
+  from its record; when that cannot be read, the card says the wait lasts until
+  the date unless the step is mined, and offers no such payment. A move in that
+  state can be done again, or the pool left: both spend the same membership. The
+  same button is offered under the sentence that says a join's tSEQ is held in
+  confidential coins. A note ended by the chain (its record mined, or its coin
+  spent in a block) is kept, with up to 16 earlier ones, and read again: a block
+  replaced on this network, which follows Bitcoin's, can undo that ending, and the
+  note then guards again; a "did not go through" said for it is withdrawn, and
+  said again once at a later ending. Removing a wallet removes its notes.
 - **Coins at the staking address are the wallet's.** The wallet is built with
   its staking key, so a coin at its staking address (a join that did not
   finish, a pool's payout, anyone's payment) is in the balance and spent like

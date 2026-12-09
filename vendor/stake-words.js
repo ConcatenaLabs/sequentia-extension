@@ -131,14 +131,26 @@ export const STAKE_WORDS = Object.freeze({
   // only where it is true (stake-records.js blocksUntilDropped), else none.
   waitingStep: (kind, by) => `${kind === 'move' ? 'Moving' : 'Joining'}: waiting for the network. It goes through, or the network `
     + `drops it${by ? ` by about ${by}` : ''}, and then you can try again. Nothing more is paid.`,
-  // A step of this wallet past its last block whose broadcast was tried and whose record was never
-  // seen in the network or in a block (stake-records.js stakingState, `waiting.unsure`): what is
-  // known, and the date of the kit's ceiling. For a join, the way out: a payment that spends the
-  // coin the join would have used, which ends the wait once it is in a block.
-  unsureStep: (kind, pool, date) => `This wallet could not confirm that its ${kind === 'move' ? 'move' : 'join'} to ${pool} was sent. `
-    + `Pool steps wait until that is known, or until about ${date} at the latest.`,
-  unsureWayOut: 'To end the wait sooner, send all of your tSEQ from the Send tab to your usual address, the one on the Receive '
-    + 'tab: once that payment is in a block, this join can no longer go through and the wait ends.',
+  // A step of this wallet past its last block that is not in a block and that the network the
+  // wallet reads does not show, before nodes drop such a step (stake-records.js stakingState,
+  // `waiting.unsure`): what is known, and the date of the kit's ceiling. For a join, the way out,
+  // under it with its button: a payment that spends the coin the join would use, which ends the
+  // wait once it is in a block.
+  unsureStep: (kind, pool, date) => `Your ${kind === 'move' ? 'move' : 'join'} to ${pool} is not in a block, and this wallet cannot `
+    + `tell whether the network still has it: pool steps wait until that is known, or until about ${date} at the latest.`,
+  // The same, for a note that does not name the coin its record spends (written by an earlier
+  // version, its record unreadable): only its record or the date ends the wait, so no way out.
+  unsureStepNoCoin: (kind, pool, date) => `Your ${kind === 'move' ? 'move' : 'join'} to ${pool} is not in a block, and this wallet cannot `
+    + `tell whether the network still has it: pool steps wait until about ${date}, unless it is mined before then.`,
+  unsureWayOut: 'To end the wait now, send all of your tSEQ to yourself: once that payment is in a block, this join can no '
+    + 'longer go through.',
+  // For a move in that state, beside the membership it would move (stake-records.js mayRedo): the
+  // ordinary Move and Leave are offered again.
+  unsureRedo: 'You can do this step again, or leave the pool: both spend the same membership, so at most one step can go through.',
+  // The one action under unsureWayOut and joinCoinsConfidential (index.html sendAllTseqToSelf): all of
+  // the wallet's tSEQ to its own address in the clear, through the Send tab's review.
+  sendAllToSelf: 'Send all my tSEQ to myself',
+  sendAllNoFee: 'This needs its fee paid in tSEQ, which this wallet cannot do just now. Nothing was sent.',
   leavingNow: 'Leaving: waiting for the network. Until it is taken, your stake makes blocks through this pool as before.',
   stepGone: 'Something changed since this was shown, and that step cannot be offered now. Nothing was sent.',
   couldNotRead: 'Could not read whether this wallet is in a pool just now, so nothing about pools is offered. Try again in a moment.',
@@ -160,11 +172,9 @@ export const STAKE_WORDS = Object.freeze({
   // A join's payment spends confirmed, explicit tSEQ only: when the wallet holds the rest on the
   // chain but not yet in such coins, where it is, and what to do.
   joinCoinsArriving: 'Some of the tSEQ this join needs is not in a block yet: try again once it is, in about a minute.',
-  // All of it, once all of it is in a block: a payment spends every tSEQ coin, those not in a block
-  // yet included, and returns its change confidential.
-  joinCoinsConfidential: 'Some of the tSEQ this join needs is held in confidential coins, which a join cannot spend: once all of '
-    + 'your tSEQ is in a block, send all of it to your usual address, the one on the Receive tab, and try again once that payment '
-    + 'is in a block.',
+  // The way out, with its button under it (sendAllToSelf): all of the tSEQ in one coin in the clear.
+  joinCoinsConfidential: 'Some of the tSEQ this join needs is in confidential coins, which a join cannot spend. Send all of your '
+    + 'tSEQ to yourself, then try again once that payment is in a block.',
   // The wallet does not hold what the join and its fee need, on the chain or anywhere it can move it
   // from. The figure is the kit's, which leaves out the payment's own fee while the coins do not
   // cover what it pays: a floor, so "at least".
