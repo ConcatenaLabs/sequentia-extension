@@ -454,7 +454,11 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   one are refused by the mempool and in a block wherever the rule binds
   (`test/regtest/block-verdict.mjs` judges a block with them added). It covers a
   join whose record was refused, a stored join past its statement's expiry, a
-  coin a forgotten join left at the staking key, and the relay floor rate.
+  coin a forgotten join left at the staking key, and the relay floor rate. It
+  also replaces blocks (`invalidateblock`, `reconsiderblock`) under a note ended
+  by the chain, its record or its coin's spender, and checks that the note guards
+  again and its "did not go through" is withdrawn and said again once; the
+  esplora stand-in follows a replaced block as esplora does.
   `SEQUENTIAD=/path/to/sequentiad node test/regtest/stake-unbond.mjs` bonds a
   stake under each lock, lists both, sees an early unbond refused by the wallet
   and by the node, moves the chain's clock and height past both locks, unbonds
