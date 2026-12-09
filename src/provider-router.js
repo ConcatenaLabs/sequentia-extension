@@ -24,6 +24,7 @@ import * as leafResting from './leaf-resting.js';
 import * as siteTrade from './site-trade.js';
 import { ORDER_FEATURES } from './market-plan.js';
 import { requestApproval } from './approvals.js';
+import { approvalLines } from './psetscope.js';
 
 // ---- pending approvals (src/approvals.js) ----
 export { pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed, originGone } from './approvals.js';
@@ -94,7 +95,9 @@ export async function handleDappRequest(origin, method, params = {}) {
         // What this build can do beyond the method names, for sites that have
         // to know before they build something: 'pset-site-built' means
         // signPset fills in this wallet's key origins itself, so a PSET a site
-        // composed (with only the outputs it spends) can be signed here.
+        // composed (with only the outputs it spends) can be signed here; 'pset-sighash'
+        // that signPset takes `allowSighash` and signs a declared single or anyonecanpay
+        // type, showing only what the signature covers (src/psetscope.js).
         // 'contract-spend' means signContractSpend runs the kit's contract engine.
         // 'leaves' means the leaf methods (getLeafBalances, getLeafAddress,
         // requestLeafReceive, sendLeaves, boardLeaves, exitLeaf) and their events are
@@ -111,7 +114,7 @@ export async function handleDappRequest(origin, method, params = {}) {
         // getBalances answers `total` and `arriving` (and `by_place` in developer mode).
         // ORDER_FEATURES name placeOrder's limit options (post only, rest: false, min_fill,
         // take_back_after), served in either mode.
-        features: ['pset-site-built', 'contract-spend', 'leaves', 'leaf-orders', 'leaf-swaps', 'resting-orders', 'orders', 'balances-total', ...ORDER_FEATURES],
+        features: ['pset-site-built', 'pset-sighash', 'contract-spend', 'leaves', 'leaf-orders', 'leaf-swaps', 'resting-orders', 'orders', 'balances-total', ...ORDER_FEATURES],
         events: ['accountsChanged', 'disconnect', 'modeChanged', 'leafArrived', 'leafSyncDue', 'leafTake', 'dexProgress', 'dexJobDone'],
       };
 
@@ -450,20 +453,30 @@ export async function handleDappRequest(origin, method, params = {}) {
     }
 
     case 'signPset': {
+      // What the approval shows is what every one of the wallet's signatures commits
+      // to, read by the kit from the transaction it will sign and the wallet's own
+      // records (`Wollet.signingScope`): a hash type other than "all" only when the
+      // request declares it (`allowSighash`), "none" never, and anything the wallet
+      // does not sign refused, all before any prompt.
       await requireConnected(origin);
       const psetB64 = String(params.pset ?? '');
       if (!psetB64) throw new Error('pset is required');
-      const effect = engine.describePset(psetB64);
-      const display = { text: origin + ' asks you to sign a Sequentia transaction (PSET).', pset: psetB64.slice(0, 120) + '…' };
-      if (effect && effect.deltas) {
-        display.deltas = Object.entries(effect.deltas).map(([h, v]) => ({
-          ticker: A.assetMeta(h).ticker, atoms: v, precision: A.assetMeta(h).precision || 0,
-        }));
-        if (effect.fee != null) display.fee = effect.fee;
-      } else {
-        display.warning = 'The wallet could not fully decode this PSET; only sign it if you trust this site.';
+      const allowSighash = params.allowSighash ?? null;
+      if (!(await sessionMnemonic())) {
+        // Locked: the wallet cannot read the transaction until it is unlocked.
+        await requestApproval(origin, 'unlock', { text: 'Unlock your wallet to see the transaction ' + origin + ' asks you to sign.' }, async () => { await ensureOpenOrThrow(); return true; });
       }
-      return requestApproval(origin, 'signPset', display, async () => { await ensureOpenOrThrow(); return { pset: await engine.signPset(psetB64) }; });
+      await ensureOpenOrThrow();
+      const scope = engine.describeSitePset(psetB64, allowSighash);
+      const display = { text: origin + ' asks you to sign a transaction it built.', rows: approvalLines(scope, { amount: A.assetAmount, address: engine.scriptAddress, ticker: A.assetName }) };
+      if ((await leaves.mode()) === 'developer') display.pset = psetB64.slice(0, 120) + '\u2026';
+      // The approval page hands this back as what it showed; the kit signs only if the
+      // transaction still reads as this scope.
+      display.digest = scope.digest;
+      return requestApproval(origin, 'signPset', display, async (shown) => {
+        await ensureOpenOrThrow();
+        return { pset: await engine.signSitePset(psetB64, allowSighash, shown) };
+      });
     }
 
     case 'getContractKey': {

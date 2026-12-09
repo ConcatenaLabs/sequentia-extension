@@ -11,7 +11,7 @@
 //  - Fee-rate units are the fee asset's OWN units per vByte, never "sat/vB".
 
 import { REGISTRY_URL, PRICES_URL, FEERATES_URL, DEFAULT_ASSETS, DEFAULT_FEERATE, EXCHANGE_RATE_SCALE } from './config.js';
-import { stGet, stSet } from './util.js';
+import { stGet, stSet, fmtAtoms } from './util.js';
 
 let POLICY_HEX = '';
 export function setPolicyHex(hex) { POLICY_HEX = hex; }
@@ -61,15 +61,32 @@ export async function saveLabel(hex, info) {
 }
 
 export function assetMeta(hex) {
-  if (!hex) return { ticker: '—', name: 'Asset', precision: 0 };
+  // Every answer below that is not read from a record (the labels, the registry, the defaults, a
+  // restricted asset's policy record) is made up for display and marked as having no name.
+  if (!hex) return { ticker: '—', name: 'Asset', precision: 0, unnamed: true };
   if (hex === 'BTC') return { ticker: 'BTC', name: 'Bitcoin testnet4', precision: 8 };
   if (hex.startsWith('oamp:')) {
     const m = oampAssetsGetter()[hex.slice(5)];
-    return m ? { ticker: m.ticker || '?', name: m.name || 'Restricted asset', precision: m.precision || 0 }
-             : { ticker: '?', name: 'Restricted asset', precision: 0 };
+    return m ? { ticker: m.ticker || '?', name: m.name || 'Restricted asset', precision: m.precision || 0, ...(m.ticker ? {} : { unnamed: true }) }
+             : { ticker: '?', name: 'Restricted asset', precision: 0, unnamed: true };
   }
   if (hex === POLICY_HEX) return { ticker: 'tSEQ', name: 'Sequence', precision: 8 };
-  return LABELS[hex] || REGISTRY_ASSETS[hex] || DEFAULT_ASSETS[hex] || { ticker: hex.slice(0, 8) + '…', name: 'Asset', precision: 0 };
+  // No record of the asset: shown by the start of its id, and marked as having no name.
+  return LABELS[hex] || REGISTRY_ASSETS[hex] || DEFAULT_ASSETS[hex] || { ticker: hex.slice(0, 8) + '…', name: 'Asset', precision: 0, unnamed: true };
+}
+
+// The asset's name from the wallet's record, or null when assetMeta made one up (unnamed): what a
+// site's signing approval passes to the shared words (src/psetscope.js).
+export function assetName(hex) {
+  const m = assetMeta(hex);
+  return m.unnamed ? null : m.ticker;
+}
+// An amount as the site approval writes it: the asset's precision and its name from the record, or
+// the start of its id when assetMeta made the name up.
+export function assetAmount(atoms, hex) {
+  const m = assetMeta(hex);
+  const t = !m.unnamed && m.ticker ? m.ticker : String(hex).slice(0, 12) + '\u2026';
+  return fmtAtoms(BigInt(atoms), m.precision || 0) + ' ' + t;
 }
 
 // Trust signals: verified (registry-vouched), registered (known at all), or

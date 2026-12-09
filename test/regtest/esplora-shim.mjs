@@ -196,20 +196,15 @@ export function startEsploraShim({ rpc, port, pools = null }) {
         if (sp && await live(sp.txid)) return json({ spent: true, txid: sp.txid, vin: sp.vin, status: status(sp.txid) });
         return json({ spent: false });
       }
-      // An address's history, paged as esplora pages it (as the scripthash's below): the kit reads
-      // the staking address this way, and a long history asks for the next page.
-      if ((m = p.match(/^\/address\/([^/]+)\/txs$/))) {
+      // By address as by script hash, paged as esplora pages (the kit asks for the next page once
+      // a page holds 25 confirmed transactions).
+      if ((m = p.match(/^\/address\/([^/]+)\/txs(?:\/chain\/([0-9a-f]{64}))?$/))) {
         const v = await call('validateaddress', [decodeURIComponent(m[1])]);
         if (!v.isvalid) return send(400, 'invalid address');
         const all = await history(sha(v.scriptPubKey));
-        return json([...all.filter((t) => !t.status.confirmed), ...all.filter((t) => t.status.confirmed).slice(0, 25)]);
-      }
-      if ((m = p.match(/^\/address\/([^/]+)\/txs\/chain\/([0-9a-f]{64})$/))) {
-        const v = await call('validateaddress', [decodeURIComponent(m[1])]);
-        if (!v.isvalid) return send(400, 'invalid address');
-        const conf = (await history(sha(v.scriptPubKey))).filter((t) => t.status.confirmed);
-        const at = conf.findIndex((t) => t.txid === m[2]);
-        return json(at < 0 ? [] : conf.slice(at + 1, at + 26));
+        const conf = all.filter((t) => t.status.confirmed);
+        if (m[2]) { const at = conf.findIndex((t) => t.txid === m[2]); return json(at < 0 ? [] : conf.slice(at + 1, at + 26)); }
+        return json([...all.filter((t) => !t.status.confirmed), ...conf.slice(0, 25)]);
       }
       // Paged as esplora pages: unconfirmed plus the newest 25 confirmed, then
       // 25 confirmed at a time after the last one seen.
