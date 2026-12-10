@@ -147,10 +147,11 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   button in developer mode. A coin received out of round is refreshed at the next round by
   itself in default mode, wherever the operator can fund it; it still pays meanwhile.
   A Sequentia transaction the wallet sends counts at once, before a scan shows it: the coins
-  it spent leave the balance and its change joins it. A send the explorer has not had at two
-  reads a minute apart (evicted, or replaced by another device with the same phrase) is said
-  in History as dropped by the network, and its coins count again from the next scan that
-  brings anything new.
+  it spent leave the balance and its change joins it. A send replaced by another transaction
+  spending the same coins (another device with the same phrase) stops counting at the scan that
+  shows the replacement, and History says it was replaced. One the explorer has not had at two
+  reads a minute apart is said in History as dropped by the network, and its coins count again
+  from the next scan that brings anything new.
 - **Lightning** — send and receive BTC and fee-priced Sequentia assets over
   the hosted SeqLN rail (Tier-2: keyless hosted nodes, this device co-signs
   everything; the LSP can route but never move funds), plus non-custodial
@@ -555,8 +556,8 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
 - Sends held at once, on a private chain:
   `SEQUENTIAD=… PORT_BASE=… node test/regtest/send-held.mjs [case …]`. The Send screen,
   a plain send, Speed up, a send confirmed during a scan, a transaction broadcast as hex,
-  the maker-credit sweep and a send replaced by another device, each read before any scan
-  has applied. Every Sequentia broadcast of the wallet's goes through `broadcastOwn` in
+  the maker-credit sweep, a send replaced by another device and a send the explorer stops
+  showing, each read before any scan has applied. Every Sequentia broadcast of the wallet's goes through `broadcastOwn` in
   `src/engine.js`, which extracts the transaction before anything is sent and then holds it:
   `confirmSend` (the Send screen), `sendToAddress`, `sweepCredit` (in both the wallet and the
   maker credits), Speed up, `broadcastRaw` (a PSET or hex: a site's transaction, a contract

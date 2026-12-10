@@ -11,8 +11,9 @@
 //  - the explorer no longer has it: `/tx/<txid>` answers 404 at two reads at least a minute
 //    apart (one miss can be an explorer that has not caught up). `/tx/<txid>/status` cannot say
 //    this: it answers 200 `{"confirmed":false}` for any id, known or not.
-//  - a scan shows one of its inputs spent by a different transaction: the list's own
-//    `dropBeaten(wollet, ring, toTx)`, once the vendored file offers it.
+//  - a scan shows one of its inputs spent by a different transaction the wallet holds (in a block,
+//    or not one of the list's own): `dropBeaten(wollet, ring, toTx)`, the vendored list's once it
+//    offers one, the host's until then.
 
 export const MISS_GAP_MS = 60_000;
 
@@ -42,12 +43,62 @@ export function createMissBook({ gapMs = MISS_GAP_MS } = {}) {
   };
 }
 
-// The list's entries a scan shows beaten (an input spent by a different transaction the wallet
-// holds), removed from `ring` in place: [{ txid, by }]. Empty while the vendored list does not offer
-// `dropBeaten`: the misses above then find such a send, a minute or two later.
+// The inputs of an Elements transaction, from its hex: ["txid:vout"], coinbase inputs left out.
+export function inputsOf(hex) {
+  const h = String(hex || '');
+  const b = new Uint8Array(h.length / 2);
+  for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16);
+  let o = 4 + 1;                                   // version, then the witness flag Elements always writes
+  const vi = () => { const x = b[o++]; if (x < 0xfd) return x; if (x === 0xfd) { const v = b[o] | (b[o + 1] << 8); o += 2; return v; } const v = (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 2 ** 24; o += 4; return v; };
+  const u32 = () => { const v = (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 2 ** 24; o += 4; return v; };
+  const conf = () => { const p = b[o]; o += p === 0 ? 1 : p === 1 ? 9 : 33; };
+  const out = [];
+  for (let n = vi(); n > 0; n--) {
+    const id = Array.from(b.subarray(o, o + 32)).reverse().map((x) => x.toString(16).padStart(2, '0')).join('');
+    o += 32;
+    const index = u32();
+    const scriptLen = vi(); o += scriptLen;        // scriptSig (vi moves o past its own length first)
+    o += 4;                                        // sequence
+    if (index !== 0xffffffff && index >= 0x80000000) { o += 64; conf(); conf(); }   // an issuance
+    if (!/^0{64}$/.test(id) || index !== 0xffffffff) out.push(`${id}:${index === 0xffffffff ? index : index & 0x3fffffff}`);
+  }
+  return out;
+}
+
+// The list's entries a scan shows beaten, removed from `ring` in place: [{ txid, by }]. An entry is
+// beaten when one of its inputs is spent by another transaction the wallet holds that is in a block,
+// or that is not one of the list's own (the scan returned it: another device's, a maker's). Two
+// sends of the list's own that conflict, neither in a block, are left to the misses above.
+// This is the interface the vendored list offers as `dropBeaten(wollet, ring, toTx)`: the
+// vendored one is used once it does.
+export function hostDropBeaten(w, ring, toTx) {
+  const ids = ring.map((e) => { try { return toTx(e.hex).txid().toString(); } catch { return null; } });
+  const own = new Set(ids.filter(Boolean));
+  const spentBy = new Map();
+  let txs = [];
+  try { txs = w.transactions(); } catch { return []; }
+  for (const t of txs) {
+    let id, hex;
+    try { id = t.txid().toString(); hex = t.tx().toString(); } catch { continue; }
+    const counts = t.height() != null || !own.has(id);
+    if (!counts) continue;
+    try { for (const i of inputsOf(hex)) spentBy.set(i, id); } catch {}
+  }
+  const out = [];
+  for (let k = ring.length - 1; k >= 0; k--) {
+    const id = ids[k];
+    if (!id) continue;
+    let by = null;
+    try { by = inputsOf(ring[k].hex).map((i) => spentBy.get(i)).find((x) => x && x !== id) || null; } catch {}
+    if (by) { ring.splice(k, 1); if (!out.some((d) => d.txid === id)) out.push({ txid: id, by }); }
+  }
+  return out;
+}
+
+// The vendored list's `dropBeaten` when it offers one, else the host's: [{ txid, by }].
 export function dropBeatenFrom(ownTxs, w, ring, toTx) {
-  if (!ownTxs || typeof ownTxs.dropBeaten !== 'function') return [];
-  try { return (ownTxs.dropBeaten(w, ring, toTx) || []).filter((d) => d && typeof d.txid === 'string'); } catch { return []; }
+  const f = ownTxs && typeof ownTxs.dropBeaten === 'function' ? ownTxs.dropBeaten : hostDropBeaten;
+  try { return (f(w, ring, toTx) || []).filter((d) => d && typeof d.txid === 'string'); } catch { return []; }
 }
 
 // The record of a dropped send, kept so that History says what happened to it. At most `keep`,

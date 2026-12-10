@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as ownTxs from '../vendor/own-txs.js';
-import { createMissBook, dropBeatenFrom, keepDropped, MISS_GAP_MS, DROPPED_WORDS } from '../src/own-sends.js';
+import { createMissBook, dropBeatenFrom, hostDropBeaten, inputsOf, keepDropped, MISS_GAP_MS, DROPPED_WORDS } from '../src/own-sends.js';
 
 const read = (f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 const T = 'aa'.repeat(32);
@@ -44,21 +44,55 @@ function standIn() {
     },
   };
 }
-test('a send a scan shows beaten leaves the list through the vendored dropBeaten; until it offers one, nothing does', () => {
+test('a send a scan shows beaten leaves the list through the vendored dropBeaten once it offers one', () => {
   const toTx = (hex) => JSON.parse(hex);
   const mine = { txid: 'first', inputs: ['c:0'] };
   const ring = [{ hex: JSON.stringify(mine), at: 0 }, { hex: JSON.stringify({ txid: 'other', inputs: ['d:0'] }), at: 0 }];
   const w = { transactions: () => [{ txid: 'by', inputs: ['c:0'] }] };
-  // The vendored list as it is: without dropBeaten nothing leaves the list; with it, it takes the
-  // three arguments the host passes (its work on a real wallet: test/regtest/send-held.mjs beaten).
-  if (typeof ownTxs.dropBeaten !== 'function') {
-    const r = ring.map((e) => ({ ...e }));
-    assert.deepEqual(dropBeatenFrom(ownTxs, w, r, toTx), []); assert.equal(r.length, 2);
-  } else assert.equal(ownTxs.dropBeaten.length, 3, 'dropBeaten(wollet, ring, toTx)');
+  // The vendored list as it is: with dropBeaten, it takes the three arguments the host passes;
+  // without, the host's own is used (above, and test/regtest/send-held.mjs beaten on a real wallet).
+  if (typeof ownTxs.dropBeaten === 'function') assert.equal(ownTxs.dropBeaten.length, 3, 'dropBeaten(wollet, ring, toTx)');
   assert.equal(ring.length, 2);
   assert.deepEqual(dropBeatenFrom(standIn(), w, ring, toTx), [{ txid: 'first', by: 'by' }]);
   assert.deepEqual(ring.map((e) => toTx(e.hex).txid), ['other'], 'only the beaten one leaves');
   assert.deepEqual(dropBeatenFrom({ dropBeaten() { throw new Error('x'); } }, w, ring, toTx), [], 'a failure of it leaves the list as it was');
+});
+
+// An Elements transaction's hex with these inputs and no outputs (inputsOf reads the inputs alone).
+const le32 = (n) => [0, 8, 16, 24].map((k) => ((n >>> k) & 0xff).toString(16).padStart(2, '0')).join('');
+const inHex = (txid, vout, issuance = false) => txid.match(/../g).reverse().join('') + le32(issuance ? (vout | 0x80000000) >>> 0 : vout) + '00' + 'ffffffff'
+  + (issuance ? '00'.repeat(64) + '01' + '00'.repeat(8) + '00' : '');
+const txHex = (...ins) => '02000000' + '00' + ins.length.toString(16).padStart(2, '0') + ins.join('') + '00' + '00000000';
+const A1 = '11'.repeat(31) + 'a1', B1 = '22'.repeat(31) + 'b1', C1 = '33'.repeat(31) + 'c1';
+
+test('the inputs of a transaction are read from its bytes, an issuance and a coinbase included', () => {
+  assert.deepEqual(inputsOf(txHex(inHex(A1, 0), inHex(B1, 7))), [`${A1}:0`, `${B1}:7`]);
+  assert.deepEqual(inputsOf(txHex(inHex(A1, 2, true), inHex(C1, 1))), [`${A1}:2`, `${C1}:1`], 'an issuance input: its outpoint, and the next one read after its fields');
+  assert.deepEqual(inputsOf(txHex('00'.repeat(32) + 'ffffffff' + '00' + 'ffffffff')), [], 'a coinbase input is no coin');
+});
+
+test('the host\'s dropBeaten: an own send a held transaction in a block, or not of the list, spends from under it leaves at once', () => {
+  const ids = new Map();
+  const mk = (id, ...ins) => { const hex = txHex(...ins); ids.set(hex, id); return hex; };
+  const first = mk('first', inHex(A1, 0)), mine2 = mk('mine2', inHex(A1, 0), inHex(C1, 5)), other = mk('other', inHex(C1, 0));
+  const by = mk('by', inHex(A1, 0), inHex(B1, 0));
+  const toTx = (hex) => ({ txid: () => ({ toString: () => ids.get(hex) }) });
+  const held = (id, hex, height) => ({ txid: () => ({ toString: () => id }), height: () => height, tx: () => ({ toString: () => hex }) });
+  // Another device's replacement, in the mempool: not one of the list's own.
+  let ring = [{ hex: first }, { hex: other }];
+  assert.deepEqual(hostDropBeaten({ transactions: () => [held('first', first, undefined), held('by', by, undefined)] }, ring, toTx), [{ txid: 'first', by: 'by' }]);
+  assert.deepEqual(ring.map((e) => ids.get(e.hex)), ['other']);
+  // Two sends of the list's own that conflict, neither in a block: left to the misses.
+  ring = [{ hex: first }, { hex: mine2 }];
+  assert.deepEqual(hostDropBeaten({ transactions: () => [held('first', first, undefined), held('mine2', mine2, undefined)] }, ring, toTx), []);
+  // One of them in a block: the other is beaten.
+  assert.deepEqual(hostDropBeaten({ transactions: () => [held('first', first, undefined), held('mine2', mine2, 74)] }, ring, toTx), [{ txid: 'first', by: 'mine2' }]);
+  assert.deepEqual(ring.map((e) => ids.get(e.hex)), ['mine2'], 'the one in a block stays');
+  // Its own spend never beats it; a wallet that cannot be read drops nothing.
+  ring = [{ hex: first }];
+  assert.deepEqual(hostDropBeaten({ transactions: () => [held('first', first, 74)] }, ring, toTx), []);
+  assert.deepEqual(hostDropBeaten({ transactions: () => { throw new Error('x'); } }, ring, toTx), []);
+  assert.equal(ring.length, 1);
 });
 
 test('dropped sends are kept for History: newest first, at most 20, none over a week old', () => {
