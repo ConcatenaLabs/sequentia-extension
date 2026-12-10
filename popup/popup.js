@@ -14,6 +14,7 @@ import { receiveView, nameShown } from '../src/receive-view.js';
 import { makeReceiveWatch } from '../vendor/receive-watch.js';
 import { LNADDR_DOMAIN } from '../src/config.js';
 import { SPEED_WORDS } from '../vendor/speed-up.js';
+import { DROPPED_WORDS } from '../src/own-sends.js';
 import { FAUCET_WORDS, faucetLabel } from '../vendor/faucet-wallet.js';
 import { createEngine as createUserTrade } from '../vendor/user-trade.js';
 import { mountUserComposer } from '../vendor/user-composer.js';
@@ -764,6 +765,13 @@ function renderHistList() {
     const mid = el('div', 'grow');
     const a = el('a', null, t.txid.slice(0, 18) + '…'); a.href = base + t.txid; a.target = '_blank'; a.rel = 'noopener';
     const d1 = el('div'); d1.appendChild(a); mid.appendChild(d1);
+    if (t.dropped) {
+      // A send of the wallet's the network no longer has (src/own-sends.js): said, never offered a speed-up.
+      mid.appendChild(el('div', 'sub', DROPPED_WORDS[t.dropped] || DROPPED_WORDS.gone));
+      item.appendChild(mid);
+      list.appendChild(item);
+      continue;
+    }
     mid.appendChild(el('div', 'sub', t.height ? (t.timestamp ? new Date(t.timestamp * 1000).toLocaleString() : 'block ' + t.height) : 'unconfirmed'));
     if (!t.height && !dev && sped.has(t.txid)) mid.appendChild(el('div', 'sub', SPEED_WORDS.spedUp));
     if (!t.height && dev && kids[t.txid]) mid.appendChild(el('div', 'sub', 'Speeds up ' + kids[t.txid].slice(0, 8) + '…'));

@@ -28,10 +28,19 @@ const atoms = (v) => Math.round(Number(v) * 1e8);
 // Test controls: `pools` is served as the pool board; `failNextPost(n)`
 // refuses the n-th broadcast from now as the node would refuse an invalid
 // one; `failTipHeight(true)` makes the tip height unreadable; `setRpc`
-// follows a node restarted on another port.
+// follows a node restarted on another port; `holdScans()` keeps every answer to a wallet's
+// scan (an address's or a script hash's transactions) waiting until its `release()` (`arrived` resolves at the first one held), so a
+// test can act in the middle of a wallet's scan; `hideTx(txid, on)` makes the explorer not
+// know a transaction the node holds, as an explorer behind its node does.
+//
+// As the explorer answers: `/tx/<txid>/status` is 200 `{"confirmed":false}` for any id it does
+// not have in a block, known or not; `/tx/<txid>` is 404 for a transaction no node it reads
+// holds (never seen, evicted or replaced).
 export function startEsploraShim({ rpc, port, pools = null }) {
   const call = (m, p) => rpcCall(rpc, m, p);
   let postsUntilFailure = 0, tipHeightFails = false;
+  let hold = null;                        // { arrived, release, ... } while scans are held
+  const hidden = new Set();               // txids the explorer does not show
   let indexed = -1;
   const blockOf = new Map();              // txid -> { height, hash }
   const funding = new Map();              // scripthash -> [{ txid, vout, value, asset }]
@@ -111,6 +120,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
   // Only what is still on chain or in the mempool: a mempool tx that was
   // evicted (replaced, or refused at a fork) is forgotten here.
   async function live(txid) {
+    if (hidden.has(txid)) return false;
     if (blockOf.has(txid)) return true;
     try { await call('getmempoolentry', [txid]); return true; } catch { return false; }
   }
@@ -147,6 +157,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       const p = new URL(req.url, 'http://x').pathname.replace(/^\/api/, '');
       log.push(`${req.method} ${p}`);
       let m;
+      if (hold && /^\/(?:scripthash|address)\/[^/]+\/txs/.test(p)) { hold.seen(); await hold.gate; }
       if (p === '/pools/pools.json' && pools) return json(pools);
       // The box's anchor lookup: the Bitcoin height a Sequentia block is anchored to.
       if ((m = p.match(/^\/anchor\/([0-9a-f]{64})$/))) return json({ anchorheight: (await call('getblockheader', [m[1]])).anchorheight });
@@ -178,6 +189,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       }
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/hex$/))) return send(200, await call('getrawtransaction', [m[1], 0]));
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/status$/))) return json(status(m[1]));
+      if ((m = p.match(/^\/tx\/([0-9a-f]{64})$/)) && !(await live(m[1]))) return send(404, 'Transaction not found');
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})$/))) return json({ ...(txJson.get(m[1]) || jsonOf(await call('getrawtransaction', [m[1], true]))), status: status(m[1]) });
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/))) {
         const sp = spentBy.get(`${m[1]}:${m[2]}`);
@@ -218,6 +230,14 @@ export function startEsploraShim({ rpc, port, pools = null }) {
     setRpc: (r) => { rpc = r; },
     failNextPost: (n = 1) => { postsUntilFailure = n; },
     failTipHeight: (on) => { tipHeightFails = !!on; },
+    holdScans: () => {
+      let seen, open;
+      const arrived = new Promise((r) => { seen = r; });
+      const gate = new Promise((r) => { open = r; });
+      hold = { seen, gate };
+      return { arrived, release: () => { hold = null; open(); } };
+    },
+    hideTx: (txid, on = true) => { if (on) hidden.add(txid); else hidden.delete(txid); },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
   })));
 }
