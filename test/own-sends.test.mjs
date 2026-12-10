@@ -78,7 +78,8 @@ test('the engine: a scan and its apply are one job; the list goes to both wallet
   assert.match(sync, /await scanInto\(wollet\);/); assert.match(sync, /await scanInto\(creditWollet\(\)\);/);
   assert.doesNotMatch(sync, /client\.fullScan/, 'no scan outside scanInto');
   assert.doesNotMatch(eng + read('src/dex.js'), /client\.broadcast\(|applyTransaction\(finalized\)|noteOwn(?:Tx)?\(finalized\)/, 'every own send goes through broadcastOwn');
-  const raw = eng.slice(eng.indexOf('export async function broadcastRaw('), eng.indexOf('// ---- misc accessors'));
+  const at = eng.indexOf('export async function broadcastRaw(');
+  const raw = eng.slice(at, eng.indexOf('\n}\n', at));
   assert.equal((raw.match(/broadcastOwn\(/g) || []).length, 2, 'both of broadcastRaw\'s Sequentia paths hold what they send');
   assert.match(eng, /seqHistory\(60\)\.filter\(\(t\) => !t\.height && !t\.dropped/, 'a dropped send is never sped up');
 });
