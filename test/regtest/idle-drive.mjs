@@ -175,7 +175,7 @@ await import(pathToFileURL(path.join(ROOT, 'background.js')).href);
 const staking = await import(pathToFileURL(path.join(ROOT, 'src/staking.js')).href);
 const ui = globalThis.__sw.ui;   // the harness's own service worker, for E's other wallet
 const { IDLE_WORDS: W } = await import(pathToFileURL(path.join(ROOT, 'vendor/idle-stake.js')).href);
-const { STAKE_WORDS: SW } = await import(pathToFileURL(path.join(ROOT, 'vendor/stake-words.js')).href);
+const { STAKE_WORDS: SW, poolName } = await import(pathToFileURL(path.join(ROOT, 'vendor/stake-words.js')).href);
 const { forbiddenIn } = await import(pathToFileURL(path.join(ROOT, 'vendor/user-trade.js')).href);
 
 // Four wallets; their phrases stay in the work directory (a private chain, removed at the end).
@@ -252,6 +252,10 @@ const rewrite = (file, from, to) => {
 rewrite('src/engine.js', 'network = Network.sequentiaTestnet();',
   `network = Network.regtestWithGenesis(new AssetId(${JSON.stringify(policyAsset)}), ${JSON.stringify(genesisHash)});`);
 rewrite('src/config.js', 'export const UNBOND_ANCHOR_DEPTH = 2016;', `export const UNBOND_ANCHOR_DEPTH = ${DEPTH};`);
+// This chain's nodes require a record's statement, and drop a record at its expiry, from block 1:
+// the extension's copy is told so, as the testnet's build is told its own height.
+if (KNOWS_AUTH) rewrite('src/staking.js', 'export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: null });',
+  'export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: 1 });');
 
 const key = path.join(WORK, 'box.key'), crt = path.join(WORK, 'box.crt');
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2',
@@ -363,6 +367,10 @@ async function notAskedAgain(page, what) {
   check(`${what}: not asked again`, !(await page.eval("!!document.querySelector('#idleStakeQ')")));
 }
 const mempool = () => seq.call('getrawmempool');
+// The pool card's buttons as the page shows them, in its order: the row's own, then Join or Move,
+// then Leave; hidden ones left out.
+const cardButtons = (page) => page.eval(`[...document.querySelectorAll('#stakeNext button'), document.querySelector('#btnDelegate'), document.querySelector('#btnLeavePool')]
+  .filter((b) => b && !b.classList.contains('hide') && b.offsetParent !== null && !b.closest('.hide')).map((b) => b.textContent)`);
 // A due step: a notice first, with nothing built or sent; its button opens the step's review.
 async function dueNotice(page, what, title) {
   await page.waitFor("!!document.querySelector('#stakeStepNotice')", 120000);
@@ -413,8 +421,7 @@ async function main() {
     const spent = before - (await seqBalance(w));
     note(`     A: the join cost the wallet ${spent} atoms (0.001 tSEQ record + fees)`);
     await notAskedAgain(page, 'A');
-    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.inPool)}
-      && (document.querySelector('#stakeWaiting')||{}).textContent.startsWith(${JSON.stringify('Pool ' + P.slice(0, 8))})`, 120000);
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.inPoolRow(poolName(P)))}`, 120000);
     await shot(page, 'A3-delegated');
     await close();
   }
@@ -452,7 +459,7 @@ async function main() {
     await shot(page, 'D1-question');
     await page.click('#idleLater');
     await notAskedAgain(page, 'D');
-    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(W.statusIdle)}`, 60000);
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.notInPool)}`, 60000);
     // The coin an earlier join left at the staking address is money in the balance like any coin:
     // the pool card says nothing about it.
     const lines = await page.eval("(document.querySelector('#stakeWaiting')||{}).textContent || ''");
@@ -476,8 +483,8 @@ async function main() {
     const mp = await until('D\'s join in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
     // Waiting for the network: the card says so, and offers no pool step.
     await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
-    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.waitingStep('join', null))}`, 60000);
-    check('D: joining, waiting for the network: no pool step offered', await page.eval("document.querySelector('#btnDelegate').disabled && document.querySelector('#btnLeavePool').classList.contains('hide')"));
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.joinHeld(poolName(P)))}`, 60000);
+    check('D: joining, waiting for a block: no pool step offered', JSON.stringify(await cardButtons(page)) === '[]', await cardButtons(page));
     await shot(page, 'D3b-joining');
     check('D: the join is one transaction, spending the coin at the staking address', mp.length === 1
       && (await seq.call('getrawtransaction', [mp[0], 1])).vin.map((i) => i.txid).join() === w.lostJoin, mp);
@@ -488,9 +495,9 @@ async function main() {
     { const coin = 100750n;   // what the earlier join paid to the staking address (the setup above)
       const after = await seqBalance(w);
       check('D: nothing more is paid: the balance falls by the coin the membership now holds', before - after === coin, { before: String(before), after: String(after), coin: String(coin) }); }
-    await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool)})`, 120000).catch(() => {});
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.inPoolRow(poolName(P)))}`, 120000).catch(() => {});
     await page.click('[data-tab=stake]');
-    await page.waitFor(`document.querySelector('#stakeStatus').textContent.startsWith(${JSON.stringify(SW.inPool)})`, 120000);
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.inPoolRow(poolName(P)))}`, 120000);
     await shot(page, 'D4-delegated');
     await close();
   }
@@ -639,15 +646,16 @@ async function main() {
     shim.failTipHeight(true);
     await page.click('[data-tab=stake]');
     await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.couldNotRead)}`, 120000);
-    check('F: could not read: nothing about pools offered, and never "not in a pool"',
-      await page.eval("document.querySelector('#btnDelegate').disabled && document.querySelector('#btnLeavePool').classList.contains('hide') && !!document.querySelector('#stakeReadAgain')"));
+    check('F: could not read: Reload alone, nothing about pools, and never "not in a pool"', JSON.stringify(await cardButtons(page)) === JSON.stringify([SW.reload]), await cardButtons(page));
     await shot(page, 'F1-could-not-read');
     shim.failTipHeight(false);
     // The card is drawn again as the stakes are read: Try again is pressed once it has settled.
     await sleep(3000);
+    const eSigner = await delegationOf(w.key);
+    const eIn = SW.inPoolRow(poolName(eSigner));
     for (let i = 0; ; i++) {
-      await page.click('#stakeReadAgain').catch(() => {});
-      const ok = await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.inPool)}`, 40000).then(() => true, () => false);
+      await page.click('#stakeReload').catch(() => {});
+      const ok = await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(eIn)}`, 40000).then(() => true, () => false);
       if (ok) break;
       if (i >= 2) throw new Error('F: Try again did not read the state again');
     }
@@ -657,8 +665,8 @@ async function main() {
     await page.click('#btnSpendConfirm');
     await until('F\'s leave in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
     await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]');
-    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.leavingNow)}`, 60000);
-    check('F: leaving, waiting for the network: no pool step offered', await page.eval("document.querySelector('#btnDelegate').disabled && document.querySelector('#btnLeavePool').disabled"));
+    await page.waitFor(`document.querySelector('#stakeStatus').textContent === ${JSON.stringify(SW.stepHeld('leave', poolName(eSigner)))}`, 60000);
+    check('F: leaving, waiting for a block: no pool step offered', JSON.stringify(await cardButtons(page)) === '[]', await cardButtons(page));
     await shot(page, 'F2-leaving');
     await mined(await mempool(), 'F: the leave');
     check('F: left', (await delegationOf(w.key)) == null);
@@ -712,14 +720,11 @@ async function main() {
     await close();
   }
 
-  // ---- wallet H: a join this wallet could not confirm was sent, then the way out ------------------
-  // The payment reaches the network and the record's broadcast does not. Past the record's last block
-  // (the page knows no statement rule here, as on the testnet today), the card says the join could
-  // not be confirmed as sent and until when pool steps wait, with the way out under it: all of the
-  // wallet's tSEQ to its own address spends the join's coin; once that is in a block, "did not go
-  // through", once.
+  // ---- wallet H: each row of the rule's R4, in the popup ------------------------------------------
+  // Words and buttons read from the page; the rows printed in the table's order at the end.
   {
-    note('== H: a join not confirmed as sent, and the way out');
+    note('== H: the pool card, row by row (the rule\'s R4)');
+    const rows = {};
     const h = { phrase: await engine.randomMnemonic(12) };
     await engine.openFromPhrase(h.phrase);
     const hClear = engine.currentAddress(false).address;
@@ -730,54 +735,99 @@ async function main() {
     const page = await launch('H');
     await importWallet(page, h);
     await page.click('[data-tab=stake]');
+    const statusIs = (want) => page.waitFor(`(document.querySelector('#stakeStatus')||{}).textContent === ${JSON.stringify(want)}`, 120000);
+    const reread = async () => { await page.click('[data-tab=balance]'); await page.click('[data-tab=stake]'); };
+    const seen = async (n, want, buttons, extra = null) => {
+      await statusIs(want).catch(() => {});
+      const status = await page.text('#stakeStatus');
+      const got = await cardButtons(page);
+      const lines = await page.text('#stakeWaiting');
+      rows[n] = { status, buttons: got, lines };
+      check(`H: row ${n}: "${want}"`, status === want, status);
+      check(`H: row ${n}: buttons ${JSON.stringify(buttons)}`, JSON.stringify(got) === JSON.stringify(buttons), got);
+      if (extra) check(`H: row ${n}: ${extra[0]}`, lines.includes(extra[1]), lines);
+      await shot(page, `H-row${n}`);
+    };
+    const pick = async (signer) => { await page.set('stakeSigner', signer); };
+    const confirmJoin = async () => { await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 60000); await page.click('#btnJoinConfirm'); };
+    const closeModal = async () => { await page.eval("for (const m of document.querySelectorAll('.modal')) m.remove(); true"); };
+    // Row 10.
     await page.waitFor("!!document.querySelector('#stakeSigner') && !document.querySelector('#btnDelegate').disabled", 120000);
-    await page.set('stakeSigner', P);
-    await page.click('#btnDelegate');
-    await page.waitFor("!!document.querySelector('#btnJoinConfirm')", 60000);
-    shim.failNextPost(2, 'transient');   // the payment goes; the record's broadcast does not reach the network
-    await page.click('#btnJoinConfirm');
+    await seen(10, SW.notInPool, [SW.joinButton]);
+    // Row 9: the payment refused, nothing of the join shown; the answer's sentence beside it.
+    shim.failNextPost(1);
+    await pick(P); await page.click('#btnDelegate'); await confirmJoin();
     await page.waitFor("(document.querySelector('#joinStatus')||{}).className && document.querySelector('#joinStatus').className.includes('err')", 120000);
-    const mp = await mempool();
-    check('H: the payment only reached the network', mp.length === 1, mp);
-    const coin = mp[0];
-    await mined(mp, 'H: the payment');
-    const tip0 = await seq.call('getblockcount');
-    while ((await seq.call('getblockcount')) < tip0 + 150) await produce();
-    await reopen(page);
-    await page.click('[data-tab=stake]');
-    const head = SW.unsureStep('join', '\u0000', '\u0001').split('\u0000')[0];
-    const status = await page.waitFor(`(() => { const t = (document.querySelector('#stakeStatus')||{}).textContent || ''; return t.startsWith(${JSON.stringify(head)}) ? t : ''; })()`, 120000);
-    // The shared sentence around its pool and its date, as the words give it.
-    const [, mid] = SW.unsureStep('join', '\u0000', '\u0001').split(/\u0000|\u0001/);
-    check('H: the card says the wallet cannot tell whether the network has the join, with the pool and until when', status.startsWith(head + 'Pool ' + P.slice(0, 8)) && status.includes(mid), status);
-    check('H: the way out, a button under the status', await page.eval("!!document.querySelector('#stakeWayOut:not(.hide) #btnSendAllHome')"));
-    check('H: no pool step offered', await page.eval("document.querySelector('#btnDelegate').disabled"));
-    await shot(page, 'H1-join-not-confirmed-sent');
-    // The way out, under the status: all of the wallet's tSEQ to its own address, through the Send review.
-    await page.click('#btnSendAllHome');
-    await page.waitFor("!!document.querySelector('.modal button.primary')", 60000);
-    const title = await page.text('.modal');
-    check('H: the Send review of all its tSEQ', /Send [0-9.,]+ tSEQ/.test(title), title.slice(0, 200));
-    await shot(page, 'H2-send-all-review');
-    await page.click('.modal button.primary');
-    const out = await until('H\'s Max in the mempool', async () => { const m = await mempool(); return m.length === 1 ? m[0] : null; }, 120000);
-    const t = await seq.call('getrawtransaction', [out, 1]);
-    check('H: it spends the join\'s coin', t.vin.some((v) => v.txid === coin), t.vin.map((v) => v.txid));
-    const outs = payingOutputs(t.vout);
-    await engine.openFromPhrase(h.phrase);
-    const hAddrs = Array.from({ length: 10 }, (_, i) => engine.getWollet().address(i).address().toUnconfidential().toString());
-    check('H: one explicit output to its own address in the clear, nothing left', outs.length === 1 && hAddrs.includes(outs[0].scriptPubKey.address) && !outs[0].valuecommitment, outs);
-    await mined([out], 'H: all tSEQ to the usual address');
-    await page.click('[data-tab=stake]');
-    const said = await page.waitFor(`(() => { const t = (document.querySelector('#stakeWaiting')||{}).textContent || ''; return t.includes(${JSON.stringify(SW.noticeFailed)}) ? t : ''; })()`, 120000).catch(() => '');
-    check('H: once that is in a block, "did not go through"', !!said, said);
-    check('H: and pool steps are offered again', await page.waitFor("!document.querySelector('#btnDelegate').disabled", 60000).catch(() => false));
-    await shot(page, 'H3-join-did-not-go-through');
-    await reopen(page);
-    await page.click('[data-tab=stake]');
-    await page.waitFor("(document.querySelector('#stakeStatus')||{}).textContent && document.querySelector('#stakeStatus').textContent !== '…'", 120000);
-    const again = await page.text('#stakeWaiting');
-    check('H: said once', !again.includes(SW.noticeFailed), again);
+    await closeModal(); await reread();
+    await seen(9, SW.joinUnseen, [SW.joinAgain, SW.chooseAnother, SW.sendAllToSelf], ['the answer\'s sentence', SW.notTaken('join', SW.reasonRule)]);
+    // Row 8: a block later, Join again; its payment taken, its record refused.
+    await produce();
+    shim.failNextPost(2);
+    await page.click('#stakeJoinAgain'); await confirmJoin();
+    await page.waitFor("(document.querySelector('#joinStatus')||{}).className && document.querySelector('#joinStatus').className.includes('err')", 120000);
+    await closeModal(); await reread();
+    await seen(8, SW.joinPayHeld, [SW.joinAgain, SW.chooseAnother, SW.sendAllToSelf]);
+    // Row 7: that payment in a block.
+    await mined(await mempool(), 'H: the payment');
+    await reread();
+    await seen(7, SW.joinPaid, [SW.joinAgain, SW.chooseAnother, SW.sendAllToSelf]);
+    // Row 6: where the rule binds, past the join's last block.
+    if (KNOWS_AUTH) {
+      const t0 = await seq.call('getblockcount');
+      while ((await seq.call('getblockcount')) < t0 + 146) await produce();
+      await reread();
+      await seen(6, SW.joinLate, [SW.joinAgain, SW.chooseAnother, SW.sendAllToSelf]);
+    }
+    // Choose another pool: the list's Join shown beside them.
+    await page.click('#stakeChooseAnother');
+    await page.waitFor("!document.querySelector('#btnDelegate').classList.contains('hide')", 30000);
+    check('H: Choose another pool shows the list\'s Join', (await cardButtons(page)).includes(SW.joinButton), await cardButtons(page));
+    // Row 5: Join again, from the family's coin; its record waits for a block.
+    await page.click('#stakeJoinAgain'); await confirmJoin();
+    await until('H\'s join again in the mempool', async () => { const m = await mempool(); return m.length ? m : null; }, 120000);
+    await closeModal(); await reread();
+    await seen(5, SW.joinHeld(poolName(P)), []);
+    // Row 4.
+    await mined(await mempool(), 'H: the join again');
+    await reread();
+    await seen(4, SW.inPoolRow(poolName(P)), [SW.moveButton, SW.leaveButton]);
+    // Row 3, a move: sent, held at the node, not shown by the explorer.
+    let hidden = null;
+    const hideNext = async () => { const m = await until('H: a step in the mempool', async () => { const x = await mempool(); return x.length ? x : null; }, 120000); hidden = m[0]; shim.hideTx(hidden); };
+    await pick(M); await page.click('#btnDelegate');
+    await page.waitFor("!!document.querySelector('#btnSpendConfirm')", 60000); await page.click('#btnSpendConfirm');
+    await hideNext(); await closeModal(); await reread();
+    await seen(3, SW.stepUnseen('move') + ' ' + SW.stepAgain, [SW.moveAgain, SW.leaveButton]);
+    rows['3 (move)'] = rows[3];
+    // Row 2, moving: the explorer shows it.
+    shim.hideTx(hidden, false); await reread();
+    await seen(2, SW.stepHeld('move', poolName(M)), []);
+    rows['2 (move)'] = rows[2];
+    await mined([hidden], 'H: the move');
+    await reread();
+    await statusIs(SW.inPoolRow(poolName(M)));
+    // Row 3, a leave; then row 2, leaving.
+    await page.click('#btnLeavePool');
+    await page.waitFor("!!document.querySelector('#btnSpendConfirm')", 60000); await page.click('#btnSpendConfirm');
+    await hideNext(); await closeModal(); await reread();
+    await seen(3, SW.stepUnseen('leave') + ' ' + SW.stepAgain, [SW.leaveAgain, SW.moveButton]);
+    rows['3 (leave)'] = rows[3];
+    shim.hideTx(hidden, false); await reread();
+    await seen(2, SW.stepHeld('leave', poolName(M)), []);
+    rows['2 (leave)'] = rows[2];
+    await mined([hidden], 'H: the leave');
+    await reread();
+    await statusIs(SW.notInPool);
+    // Row 1: could not read.
+    shim.failTipHeight(true);
+    await reread();
+    await seen(1, SW.couldNotRead, [SW.reload]);
+    shim.failTipHeight(false);
+    // In the table's order.
+    const order = ['1', '2 (move)', '2 (leave)', '3 (move)', '3 (leave)', '4', '5', '6', '7', '8', '9', '10'];
+    note('     R4, as the popup shows each row:');
+    for (const k of order) if (rows[k]) note(`     row ${k}: "${rows[k].status}" [${rows[k].buttons.join(' | ')}]${rows[k].lines ? ' / ' + rows[k].lines.slice(0, 120) : ''}`);
+    fs.writeFileSync(path.join(OUT, 'r4-rows.json'), JSON.stringify(Object.fromEntries(order.filter((k) => rows[k]).map((k) => [k, rows[k]])), null, 1));
     await close();
   }
 }
