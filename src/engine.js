@@ -25,7 +25,8 @@ import { ESPLORA, T4_API, DEFAULT_FEERATE, BTC_FEERATE } from './config.js';
 import { parseAtoms, fmtAtoms, stGet, stSet } from './util.js';
 import { stripBip32 } from './psetbytes.js';
 import { allowList, refusalWords, kitRefusal, UNREADABLE } from './psetscope.js';
-import { reapplyUnseen } from '../vendor/own-txs.js';
+import * as ownTxs from '../vendor/own-txs.js';
+import { createMissBook, dropBeatenFrom, keepDropped } from './own-sends.js';
 import { recordTxids } from '../vendor/stake-records.js';
 import { drainPays } from './drain-shape.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
@@ -54,53 +55,53 @@ export function withWollet(fn) {
 
 // ---- own-tx ring: re-apply recent own broadcasts after every scan Update ----
 const _ownTxRing = [];
-// `finalized`: a transaction, or a finalized PSET (whose text is base64, not the transaction): the
-// transaction is kept, as its bytes.
-function noteOwnTx(finalized) {
+// The wallet holds a transaction it has just sent at once, before a scan shows it: the coins it
+// spent leave the wallet's view and its change joins it. The kit takes a Transaction, never a
+// PSET. A failure is said, never hidden: the wallet's view is then wrong until a scan.
+export function holdOwnSend(w, tx) {
+  try { w.applyTransaction(tx); } catch (e) { console.warn('[own send] not held before the next scan:', (e && e.message) || e); }
+}
+// `tx`: a kit Transaction (its text is its hex), kept for the replay below.
+function noteOwnTx(tx) {
   try {
-    const tx = finalized && typeof finalized.extractTx === 'function' ? finalized.extractTx() : finalized;
     const hex = tx && tx.toString ? String(tx.toString()) : null;
     if (!hex || !/^[0-9a-f]+$/i.test(hex)) return;
     _ownTxRing.push({ hex, at: Date.now() });
     while (_ownTxRing.length > 32) _ownTxRing.shift();
   } catch {}
 }
+// Sends a transaction of the wallet's and holds it at once in `holders` (the wallets whose coins it
+// spends or pays). The transaction is extracted before anything is sent, so nothing after the
+// broadcast can throw: a send that went out is never reported failed.
+export async function broadcastOwn(tx, holders = [wollet]) {
+  const txid = await client.broadcastTx(tx);
+  for (const w of holders) if (w) holdOwnSend(w, tx);
+  noteOwnTx(tx);
+  return txid;
+}
+const toTx = (hex) => new Transaction(hex);
 // Only those the scan has not returned: given a transaction the wollet already holds, the kit
 // makes spendable again a change output the leaf wallet or another device spent since
-// (vendor/own-txs.js).
-function reapplyOwnTxs() { return reapplyUnseen(wollet, _ownTxRing, (hex) => new Transaction(hex)); }
+// (vendor/own-txs.js). Those a scan shows beaten leave the list first (src/own-sends.js).
+function reapplyOwnTxsTo(w) {
+  for (const d of dropBeatenFrom(ownTxs, w, _ownTxRing, toTx)) recordDropped(d.txid, 'replaced', null);
+  ownTxs.reapplyUnseen(w, _ownTxRing, toTx);
+}
+function reapplyOwnTxs() { reapplyOwnTxsTo(wollet); }
+function ownTxids() {
+  const out = [];
+  for (const e of _ownTxRing) { try { const id = toTx(e.hex).txid().toString(); if (!out.includes(id)) out.push(id); } catch {} }
+  return out;
+}
 // The transactions a live staking note names (src/staking.js: stake-records.js liveNoteTxids): a node
-// may still mine them, whatever the explorer shows, so they stay in the replay.
+// may still mine them, whatever the explorer shows, so they stay in the list.
 let keptTxids = () => [];
 export function setKeptTxids(fn) { keptTxids = fn; }
-// An own transaction the explorer has not had at two scans running is taken as gone (dropped,
-// replaced, or never taken): it leaves the replay, so the coins it spent, and the change it made, read
-// as the explorer shows them, unless a live staking note names it. One miss is not enough: an
-// explorer that has not caught up yet misses once. A node that does still hold it refuses a later
-// send of those coins as a conflict, unless that send pays enough more to replace it. -> how many left.
-async function pruneOwnTxs() {
-  const replayed = _ownTxRing.map((e) => { try { return new Transaction(e.hex).txid().toString(); } catch { return null; } }).filter(Boolean);
-  if (!replayed.length) return 0;
-  let kept = [];
-  try { kept = keptTxids() || []; } catch { kept = []; }
-  let gone = 0;
-  for (const txid of replayed) {
-    const e = _ownTxRing.find((x) => { try { return new Transaction(x.hex).txid().toString() === txid; } catch { return false; } });
-    if (!e) continue;
-    let status = null;
-    try { const r = await fetch(`${ESPLORA}/tx/${txid}/status`, { cache: 'no-store' }); status = r.status; } catch { status = null; }
-    if (status === 404) e.misses = (e.misses || 0) + 1;
-    else if (status === 200) e.misses = 0;
-    if ((e.misses || 0) >= 2 && !kept.includes(txid)) gone += forgetOwnTx(txid);
-  }
-  return gone;
-}
-// Stop re-applying one of them: the network dropped it (a pool step's record past its expiry), so
-// the wallet must stop counting its spends (stake-records.js stakingState, ctx.forgetOwnTx).
+// Takes `txid` out of the list; -> how many entries left.
 export function forgetOwnTx(txid) {
   let n = 0;
   for (let i = _ownTxRing.length - 1; i >= 0; i--) {
-    try { if (new Transaction(_ownTxRing[i].hex).txid().toString() === txid) { _ownTxRing.splice(i, 1); n++; } } catch {}
+    try { if (toTx(_ownTxRing[i].hex).txid().toString() === txid) { _ownTxRing.splice(i, 1); n++; } } catch {}
   }
   return n;
 }
@@ -121,6 +122,45 @@ export async function withOwnTxsFreed(txids, f) {
     _ownTxRing.push(...keep);
     try { reapplyOwnTxs(); } catch {}
   }
+}
+
+// ---- own sends the network no longer has (src/own-sends.js) ----
+const _misses = createMissBook();
+let _dropped = [];   // [{ txid, at, why, type, deltas }], newest first: History says what became of them
+const droppedKey = () => { try { return 'ext.droppedSends:' + tagOf(wollet.descriptor().toString()); } catch { return 'ext.droppedSends'; } };
+function recordDropped(txid, why, row) {
+  _dropped = keepDropped(_dropped, { txid, at: Date.now(), why, type: (row && row.type) || 'outgoing', deltas: (row && row.deltas) || {} });
+  stSet('local', droppedKey(), _dropped).catch(() => {});
+}
+async function restoreDropped() {
+  try { const v = await stGet('local', droppedKey()); _dropped = Array.isArray(v) ? v : []; } catch { _dropped = []; }
+}
+// Reads `/tx/<txid>` for each own send not in a block, at most once a minute each; a send gone at
+// two reads a minute apart leaves the list and is recorded. -> the txids that left.
+async function checkOwnSends() {
+  const inBlock = new Set();
+  try { for (const t of wollet.transactions()) if (t.height() != null) inBlock.add(t.txid().toString()); } catch {}
+  let kept = [];
+  try { kept = keptTxids() || []; } catch { kept = []; }
+  const gone = [];
+  for (const txid of ownTxids()) {
+    // A transaction a live staking note names stays, whatever the explorer shows.
+    if (inBlock.has(txid) || kept.includes(txid) || !_misses.due(txid)) continue;
+    let status = null;
+    try { status = (await fetch(`${ESPLORA}/tx/${txid}`, { cache: 'no-store' })).status; } catch {}
+    if (_misses.note(txid, status)) gone.push(txid);
+  }
+  for (const txid of gone) {
+    let row = null;
+    try { row = seqHistory(200).find((r) => r.txid === txid) || null; } catch {}
+    forgetOwnTx(txid);
+    _misses.forget(txid);
+    // History says it only for a send the wallet held: one touching none of its coins (a contract's
+    // spend broadcast for a site) never showed there.
+    if (row) recordDropped(txid, 'gone', row);
+    console.warn('[own send] the network no longer has', txid, '- its coins are spendable again');
+  }
+  return gone;
 }
 
 // ---- IndexedDB scan-state cache (instant cold start) ----
@@ -240,6 +280,7 @@ export async function openFromPhrase(phrase) {
   scannedOnce = false;
   _cacheRestored = false; _cachePersisted = false;
   await restoreWolletState();
+  await restoreDropped();
   // Restore the receive index across service-worker restarts: a fresh worker
   // otherwise serves addresses from the (possibly stale) restored scan view
   // and can hand out an already-used address before the first sync.
@@ -265,30 +306,36 @@ export function closeWallet() {
   creditW = null; creditsOn = false;
   addrIndex = null; scannedOnce = false;
   _ownTxRing.length = 0;
+  _dropped = [];
 }
 
 // ---- sync ----
+// A scan and its apply are one job on the wallet: a send between the two would change the
+// wallet's status, and the kit then refuses the update ("Update created on a wallet with status …").
+// A send pressed during a scan waits for it, as it already waited for the scan itself.
+// The wallet's own sends not returned yet are applied again to the wallet scanned.
+function scanInto(w) {
+  return withWollet(async () => {
+    const u = await client.fullScan(w);
+    if (u) w.applyUpdate(u);
+    reapplyOwnTxsTo(w);
+  });
+}
 let _syncing = null;
 export async function sync() {
   if (!wollet) throw new Error('wallet is locked');
   if (_syncing) return _syncing;   // coalesce concurrent callers into one pass
   _syncing = (async () => {
     try {
-      const upd = await withWollet(() => client.fullScan(wollet));
-      if (upd) {
-        await withWollet(async () => { wollet.applyUpdate(upd); reapplyOwnTxs(); });
-      }
-      // Those the explorer no longer has leave the replay; the wallet is then read again without them.
-      if (await pruneOwnTxs()) {
-        const again = await withWollet(() => client.fullScan(wollet));
-        if (again) await withWollet(async () => { wollet.applyUpdate(again); reapplyOwnTxs(); });
-      }
+      await scanInto(wollet);
       if (creditsOn) {
-        try {
-          const cw = creditWollet();
-          const cu = await withWollet(() => client.fullScan(cw));
-          if (cu) await withWollet(async () => { cw.applyUpdate(cu); });
-        } catch (e) { console.warn('[engine] maker credits not scanned:', (e && e.message) || e); }
+        try { await scanInto(creditWollet()); }
+        catch (e) { console.warn('[engine] maker credits not scanned:', (e && e.message) || e); }
+      }
+      // Own sends the network no longer has leave the list, and the wallet is read again without them.
+      if ((await checkOwnSends()).length) {
+        await scanInto(wollet);
+        if (creditsOn) { try { await scanInto(creditWollet()); } catch {} }
       }
       try { btcScanState = await btcScanRaw(); } catch {}
       refreshScanCacheBase();   // off-path; no-op once a base exists
@@ -468,7 +515,8 @@ export function isConfidentialAddress(text) {
 }
 
 // Track a self-broadcast tx from another module (the DEX fill path).
-export function noteOwn(finalized) { noteOwnTx(finalized); }
+// `tx`: a kit Transaction.
+export function noteOwn(tx) { noteOwnTx(tx); }
 
 // ---- fee application (any-asset fees, open fee market) ----
 function applyFee(b, feeHex) {
@@ -761,14 +809,7 @@ export async function confirmSend(id) {
   if (e.kind === 'seq') {
     const txid = await withWollet(async () => {
       const signed = signer.sign(e.pset);
-      const finalized = wollet.finalize(signed);
-      const t = await client.broadcast(finalized);
-      // The wallet holds what it sent at once, and the replay keeps it: both take the transaction
-      // (finalize answers a PSET).
-      const tx = finalized.extractTx();
-      try { wollet.applyTransaction(tx); } catch {}
-      noteOwnTx(tx);
-      return t;
+      return broadcastOwn(wollet.finalize(signed).extractTx());
     });
     sync().catch(() => {});
     return { txid: txid.toString(), chain: 'sequentia' };
@@ -800,11 +841,7 @@ export async function sendToAddress({ chain, asset, amount, address }) {
   return withWollet(async () => {
     const pset = b.finish(wollet);
     const signed = signer.sign(pset);
-    const finalized = wollet.finalize(signed);
-    const txid = await client.broadcast(finalized);
-    const tx = finalized.extractTx();
-    try { wollet.applyTransaction(tx); } catch {}
-    noteOwnTx(tx);
+    const txid = await broadcastOwn(wollet.finalize(signed).extractTx());
     return { txid: txid.toString() };
   });
 }
@@ -826,12 +863,8 @@ export async function sweepCredit(asset, amount) {
   return withWollet(async () => {
     const pset = b.finish(cw);
     const signed = signer.sign(pset);
-    const finalized = cw.finalize(signed);
-    const txid = await client.broadcast(finalized);
-    const tx = finalized.extractTx();
-    try { cw.applyTransaction(tx); } catch {}
-    try { wollet.applyTransaction(tx); } catch {}
-    noteOwnTx(tx);
+    // The sweep spends the credits' coins and pays the wallet's own: both wallets hold it.
+    const txid = await broadcastOwn(cw.finalize(signed).extractTx(), [cw, wollet]);
     return { txid: txid.toString() };
   });
 }
@@ -914,11 +947,7 @@ async function speedUpSeq(txid, targetKvb) {
     const rate = wollet.cpfpSuggestedFeerate(new Txid(txid), targetKvb);
     let b = wollet.cpfpOf(new Txid(txid));
     b = hex === POLICY_HEX ? b.feeRate(rate) : b.feeRate(rate).feeAsset(new AssetId(hex), A.feeRateFor(hex));
-    const finalized = wollet.finalize(signer.sign(b.finish(wollet)));
-    const child = (await client.broadcast(finalized)).toString();
-    const tx = finalized.extractTx();
-    try { wollet.applyTransaction(tx); } catch {}
-    noteOwnTx(tx);
+    const child = (await broadcastOwn(wollet.finalize(signer.sign(b.finish(wollet))).extractTx())).toString();
     return { child, feeAsset: hex };
   });
 }
@@ -985,7 +1014,7 @@ export async function autoSpeedUp() {
   let seqTip = 0; try { seqTip = wollet.tip().height(); } catch {}
   if (seqTip > 0) {
     const steps = stakeTxIds();
-    const waiting = seqHistory(60).filter((t) => !t.height && !s.children[t.txid] && t.type !== 'unknown' && !steps.has(t.txid)).map((t) => t.txid);
+    const waiting = seqHistory(60).filter((t) => !t.height && !t.dropped && !s.children[t.txid] && t.type !== 'unknown' && !steps.has(t.txid)).map((t) => t.txid);
     for (const id of dueNow(s.seq, waiting, seqTip)) {
       try { const r = await speedUpSeq(id, raiseRate(DEFAULT_FEERATE, s.seq[id].raises)); s.children[r.child] = id; done.push({ chain: 'seq', txid: id, child: r.child }); }
       catch (e) { console.warn('[speed up]', id, (e && e.message) || e); }
@@ -1028,7 +1057,14 @@ export function seqHistory(limit = 60) {
     // A pool step's transaction (or a payment one stands on): its row offers nothing, and says so.
     out.push({ txid, height: t.height() ?? null, timestamp: t.timestamp() ?? null, type, deltas, ...(steps.has(txid) ? { stakeStep: true } : {}) });
   }
-  return out;
+  // Own sends the network no longer has, first, as History says them (`dropped`: why). One the
+  // wallet still holds unconfirmed (the kit lets it go at the next scan that brings anything new) is
+  // said dropped all the same; one in a block was not dropped after all.
+  const inBlock = new Set(out.filter((r) => r.height != null).map((r) => r.txid));
+  const isDropped = new Set(_dropped.map((d) => d.txid));
+  const gone = _dropped.filter((d) => !inBlock.has(d.txid))
+    .map((d) => ({ txid: d.txid, height: null, timestamp: Math.floor(Number(d.at) / 1000), type: d.type || 'outgoing', deltas: d.deltas || {}, dropped: d.why || 'gone' }));
+  return [...gone, ...out.filter((r) => !(isDropped.has(r.txid) && r.height == null))].slice(0, limit);
 }
 
 // Bitcoin testnet4: esplora address txs over the scanned window, deduped,
@@ -1237,19 +1273,14 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
   if (chain === 'bitcoin') return { txid: String(await btcW.broadcast(hex)) };
   if (psetB64) {
     return withWollet(async () => {
-      const finalized = wollet.finalize(new Pset(psetB64));
-      const txid = await client.broadcast(finalized);
-      // The wallet holds what it sent at once, and the own-tx ring keeps it: both
-      // take the transaction (finalize answers a PSET).
-      const tx = finalized.extractTx();
-      try { wollet.applyTransaction(tx); } catch {}
-      noteOwnTx(tx);
+      const txid = await broadcastOwn(wollet.finalize(new Pset(psetB64)).extractTx());
       return { txid: txid.toString() };
     });
   }
+  // As hex (a site's transaction the wallet signed, a contract spend, a staking step): held like
+  // any send. One that touches none of the wallet's coins changes nothing in it.
   return withWollet(async () => {
-    const tx = new Transaction(hex);
-    const txid = await client.broadcastTx(tx);
+    const txid = await broadcastOwn(new Transaction(hex));
     return { txid: txid.toString() };
   });
 }
@@ -1259,13 +1290,7 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
 /// applied to the wallet when it is sent, as a PSET broadcast is, so the next
 /// build does not choose the coins it spent.
 export async function broadcastOwnHex(hex) {
-  return withWollet(async () => {
-    const tx = new Transaction(hex);
-    const txid = await client.broadcastTx(tx);
-    try { wollet.applyTransaction(tx); } catch {}
-    noteOwnTx(tx);
-    return { txid: txid.toString() };
-  });
+  return withWollet(async () => ({ txid: (await broadcastOwn(new Transaction(hex))).toString() }));
 }
 
 // ---- misc accessors for other modules ----

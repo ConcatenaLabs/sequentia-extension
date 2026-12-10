@@ -363,8 +363,9 @@ const drainChecks = (what, x, addr) => {
   results.runs['a stranger\'s input'] = { joint, figure: fig, max: m.atoms, maxInputs: t.vin.length };
   log('a stranger\'s input', JSON.stringify(results.runs['a stranger\'s input']));
 }
-// An own payment a node holds while the explorer lags behind it. After two scans without it the
-// wallet drops it from the replay of its own sends, and its coins read as the explorer shows them. A
+// An own payment a node holds while the explorer lags behind it. Once the explorer has not had it at
+// two reads a minute apart, the wallet drops it from its list of own sends, and from the next scan
+// that brings anything new its coins read as the explorer shows them. A
 // later send of those coins is refused by the node that holds the first (a conflict): nothing is sent,
 // the person reads the refusal, and once the explorer shows the first payment the wallet reads it
 // again. Nothing is lost: the first payment stands, and the balance is what it would have been.
@@ -377,9 +378,17 @@ const drainChecks = (what, x, addr) => {
   await engine.syncFresh();   // the scan the send starts by itself, done while the explorer shows it
   shim.hideTx(held);
   await engine.syncFresh();
-  assert.equal(engine.seqTxHeld(held), true, 'one scan without it: still held (one miss is not enough)');
+  assert.equal(engine.seqTxHeld(held), true, 'one read without it: still held (one miss is not enough)');
   await engine.syncFresh();
-  assert.equal(engine.seqTxHeld(held), false, 'two scans without it: out of the replay');
+  assert.equal(engine.seqTxHeld(held), true, 'a second read within the minute: still held');
+  await new Promise((r) => setTimeout(r, 61_000));
+  await engine.syncFresh();                           // a second read a minute later: out of the list
+  // The next scan that brings anything new (a payment arriving) lets it go.
+  await payer.sync();
+  const tip = engine.getNetwork().txBuilder().addExplicitRecipient(new lwk.Address(own), BigInt(COIN) / 2n, new lwk.AssetId(policyAsset)).feeRate(2000).finish(payer.w);
+  await payer.c.broadcast(payer.w.finalize(payer.s.sign(tip)));
+  await engine.syncFresh();
+  assert.equal(engine.seqTxHeld(held), false, 'two reads a minute apart, then a scan with something new: out of the list');
   const m = await ui('sendMax', { asset: policyAsset, addr: own });
   const prep = await ui('prepareSend', { rows: [{ addr: own, amtS: m.amtS, asset: policyAsset, drain: true }] });
   const sent = await attempt(() => ui('confirmSend', { id: prep.id, kind: prep.kind }));
@@ -392,7 +401,7 @@ const drainChecks = (what, x, addr) => {
   await engine.syncFresh();
   const after = BigInt(((await engine.balances()).seq || {})[policyAsset] || '0');
   const fee = (await seq.call('getrawtransaction', [held, 1])).vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((n, o) => n + BigInt(Math.round(o.value * COIN)), 0n);
-  assert.equal(before - after, 2n * BigInt(COIN) + fee, 'the first payment stands; nothing else left the wallet');
+  assert.equal(before - after, 2n * BigInt(COIN) + fee - BigInt(COIN) / 2n, 'the first payment stands; nothing else left the wallet (and the half tSEQ arrived)');
   results.runs['an own payment the explorer lags behind'] = { held, refusal: sent.err, paid: String(before - after) };
 }
 // An asset that is not the fee's: its balance, the fee paid in tSEQ.

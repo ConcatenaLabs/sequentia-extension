@@ -151,9 +151,9 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   wallet accepts exactly that one, never counts it as a payment and never shows it
   (`src/drain-shape.js`). Of an asset other than the fee's, Max is its
   balance. A payment the wallet sends counts at once, before a scan shows it; one
-  the explorer has not had at two scans running is no longer counted, and its
-  coins read as the explorer shows them again, except a pool step that a staking
-  note still names, which a node may still mine. A node that still holds such a
+  the explorer has not had at two reads a minute apart is no longer counted, and its
+  coins read as the explorer shows them again from the next scan that brings anything
+  new, except a pool step that a staking note still names, which a node may still mine. A node that still holds such a
   payment refuses a later send of the same coins as a conflict, unless that send
   pays enough more to replace it. Send's figure for an asset counts on the chain what Max counts, so the
   two cannot differ; someone else's payment not in a block yet is said under it
@@ -166,6 +166,11 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   and the payment a waiting join spends) is never sped up, and its row says so: it goes
   through, or the network drops it. A waiting leave can be sped up like any payment. A coin received out of round is refreshed at the next round by
   itself in default mode, wherever the operator can fund it; it still pays meanwhile.
+  A Sequentia transaction the wallet sends counts at once, before a scan shows it: the coins
+  it spent leave the balance and its change joins it. A send the explorer has not had at two
+  reads a minute apart (evicted, or replaced by another device with the same phrase) is said
+  in History as dropped by the network, and its coins count again from the next scan that
+  brings anything new.
 - **Lightning** — send and receive BTC and fee-priced Sequentia assets over
   the hosted SeqLN rail (Tier-2: keyless hosted nodes, this device co-signs
   everything; the LSP can route but never move funds), plus non-custodial
@@ -688,6 +693,17 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   receive address, so one phrase is one wallet in every Sequentia wallet); the
   faucet card reads which assets the wallet has received, says so on their buttons,
   and shows a refusal in the faucet's own words.
+- Sends held at once, on a private chain:
+  `SEQUENTIAD=… PORT_BASE=… node test/regtest/send-held.mjs [case …]`. The Send screen,
+  a plain send, Speed up, a send confirmed during a scan, a transaction broadcast as hex,
+  the maker-credit sweep and a send replaced by another device, each read before any scan
+  has applied. Every Sequentia broadcast of the wallet's goes through `broadcastOwn` in
+  `src/engine.js`, which extracts the transaction before anything is sent and then holds it:
+  `confirmSend` (the Send screen), `sendToAddress`, `sweepCredit` (in both the wallet and the
+  maker credits), Speed up, `broadcastRaw` (a PSET or hex: a site's transaction, a contract
+  spend, a staking step) and a same-chain DEX fill (`src/dex.js`); covenant fills and refunds
+  hold theirs in `vendor/covenant-fill-host.js`. The DEX fill is also read before any scan in
+  `test/regtest/interactive-maker.mjs honest`.
 - Icons: `node scripts/gen-icons.mjs`
 - Rebuild the SWK wasm (needs the SWK checkout + clang):
   ```sh

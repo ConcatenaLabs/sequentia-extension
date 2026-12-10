@@ -1330,8 +1330,10 @@ if (MODE === 'block-one') {
       const card = await stateNow();
       assert.equal(card.row, 9, 'the card: the network has not shown this join (row ' + card.row + ')');
       assert.ok(engine.seqTxHeld(pay), 'a transaction a live note names stays in the replay: a node may still hold it');
-      await engine.syncFresh(); await engine.syncFresh();
-      assert.ok(engine.seqTxHeld(pay), 'even after two scans without it at the explorer: a live note names it');
+      await engine.syncFresh();
+      await new Promise((r) => setTimeout(r, 61_000));
+      await engine.syncFresh();
+      assert.ok(engine.seqTxHeld(pay), 'even after two reads a minute apart without it at the explorer: a live note names it');
       // Join again, pressed in the same block: its payment is planned and signed from the explorer's
       // view (the family out of the replay for that alone), and it is that step, sent again.
       const again = await joinVia(P);

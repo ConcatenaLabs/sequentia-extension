@@ -313,21 +313,11 @@ test('a join again is planned from the family\'s coins, never from the replay of
   assert.match(popup, /el\('button', 'ghost tiny', SW\.sendAllToSelf\)/, 'the way out says the shared words');
 });
 
-test('an own transaction the explorer has lost twice leaves the replay, unless a live staking note names it', () => {
+test('an own send the explorer has not had at two reads a minute apart leaves the list, unless a live staking note names it', () => {
   const eng = read('src/engine.js');
-  const prune = fn(eng, 'async function pruneOwnTxs(');
-  assert.match(prune, /if \(status === 404\) e\.misses = \(e\.misses \|\| 0\) \+ 1;\n\s*else if \(status === 200\) e\.misses = 0;/, 'one miss is not enough');
-  assert.match(prune, /if \(\(e\.misses \|\| 0\) >= 2 && !kept\.includes\(txid\)\) gone \+= forgetOwnTx\(txid\);/);
-  assert.match(fn(eng, 'export async function sync('), /if \(await pruneOwnTxs\(\)\) \{\n\s*const again = await withWollet\(\(\) => client\.fullScan\(wollet\)\);/, 'read again without them at once');
-  assert.match(prune, /const replayed = _ownTxRing\.map/, 'every replayed send, at every scan');
+  const check = fn(eng, 'async function checkOwnSends(');
+  assert.match(check, /fetch\(`\$\{ESPLORA\}\/tx\/\$\{txid\}`/, 'read at /tx/<txid>, never /status');
+  assert.match(check, /if \(inBlock\.has\(txid\) \|\| kept\.includes\(txid\) \|\| !_misses\.due\(txid\)\) continue;/, 'a live note\'s transaction stays');
   assert.match(staking, /setKeptTxids\(\(\) => \{ try \{ return stakeRecords\.liveNoteTxids\(stakeCtx\(\)\); \} catch \{ return \[\]; \} \}\);/);
 });
 
-test('a send of the Send screen joins the replay of the wallet\'s own sends, as its transaction', () => {
-  const eng = read('src/engine.js');
-  const note = fn(eng, 'function noteOwnTx(');
-  assert.match(note, /const tx = finalized && typeof finalized\.extractTx === 'function' \? finalized\.extractTx\(\) : finalized;/, 'a finalized PSET is kept as its transaction');
-  // Held at once and kept, as the transaction: the kit takes a transaction, not the PSET finalize answers.
-  assert.match(fn(eng, 'export async function confirmSend('), /const tx = finalized\.extractTx\(\);\n\s*try \{ wollet\.applyTransaction\(tx\); \} catch \{\}\n\s*noteOwnTx\(tx\);/);
-  assert.doesNotMatch(eng + read('src/dex.js'), /applyTransaction\(finalized\)/, 'no send hands the kit the PSET');
-});

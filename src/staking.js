@@ -330,8 +330,8 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
 // The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js recordTxids).
 let lastInForce = null;
 setKnownRecords(() => (lastInForce ? [lastInForce] : []));
-// The transactions live notes name stay in the replay of the wallet's own sends while the explorer
-// does not show them: a node may still mine them (engine.pruneOwnTxs).
+// The transactions live notes name stay in the list of the wallet's own sends while the explorer
+// does not show them: a node may still mine them (engine.checkOwnSends).
 setKeptTxids(() => { try { return stakeRecords.liveNoteTxids(stakeCtx()); } catch { return []; } });
 // For the regtest suite: the coins a join's payment may spend, as this wallet reads them.
 export const __test__ = { paymentChoices: async () => stakeRecords.paymentCoins(joinCoins(), getPolicyHex()).map((c) => c.txid + ':' + c.vout) };

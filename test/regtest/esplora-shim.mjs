@@ -32,10 +32,18 @@ const atoms = (v) => Math.round(Number(v) * 1e8);
 // refused); `failTipHeight(true)` makes the tip height unreadable; `failPaths(re)` makes every
 // request whose path matches `re` unavailable (null: none); `hideTx(txid)` makes the explorer lose a
 // transaction the node still holds (its status, histories and the spend of its coins); `setRpc`
-// follows a node restarted on another port.
+// follows a node restarted on another port; `holdScans()` keeps every answer to a wallet's
+// scan (an address's or a script hash's transactions) waiting until its `release()` (`arrived`
+// resolves at the first one held), so a test can act in the middle of a wallet's scan.
+//
+// `/tx/<txid>` is 404 for a transaction no node it reads holds (never seen, evicted, replaced or
+// hidden), as the explorer answers. `/tx/<txid>/status` is 404 here for one too, where the
+// explorer answers 200 `{"confirmed":false}` for any id it does not have in a block: the staking
+// module (vendor/stake-records.js) reads a transaction's existence there until its next copy.
 export function startEsploraShim({ rpc, port, pools = null }) {
   const call = (m, p) => rpcCall(rpc, m, p);
   let postsUntilFailure = 0, failKind = 'refused', tipHeightFails = false, feeRatesFail = false, failingPaths = null;
+  let hold = null;            // { seen, gate } while scans are held
   const hidden = new Set();   // transactions the explorer has lost while the node still holds them
   let indexed = -1;
   const blockOf = new Map();              // txid -> { height, hash }
@@ -166,6 +174,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       log.push(`${req.method} ${p}`);
       if (failingPaths && failingPaths.test(p)) return send(503, 'unavailable');
       let m;
+      if (hold && /^\/(?:scripthash|address)\/[^/]+\/txs/.test(p)) { hold.seen(); await hold.gate; }
       if (p === '/pools/pools.json' && pools) return json(pools);
       // The box's fee exchange rates: the node's own (getfeeexchangerates), tSEQ keyed "bitcoin".
       if (p === '/feerates') return feeRatesFail ? send(503, 'unavailable') : json(await call('getfeeexchangerates'));
@@ -246,6 +255,13 @@ export function startEsploraShim({ rpc, port, pools = null }) {
     failTipHeight: (on) => { tipHeightFails = !!on; },
     failFeeRates: (on) => { feeRatesFail = !!on; },
     failPaths: (re) => { failingPaths = re || null; },
+    holdScans: () => {
+      let seen, open;
+      const arrived = new Promise((r) => { seen = r; });
+      const gate = new Promise((r) => { open = r; });
+      hold = { seen, gate };
+      return { arrived, release: () => { hold = null; open(); } };
+    },
     hideTx: (txid, on = true) => { if (on) hidden.add(txid); else hidden.delete(txid); },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
   })));
