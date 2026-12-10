@@ -174,10 +174,12 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       if (req.method === 'POST' && p === '/tx') {
         if (postsUntilFailure > 0 && --postsUntilFailure === 0) {
           if (failKind === 'transient') return send(503, 'the explorer is unavailable');
-          return send(400, 'sendrawtransaction RPC error: {"code":-26,"message":"refused by the regtest shim on request"}');
+          return send(400, 'bad-txns-refused-by-the-regtest-stand-in');
         }
+        // As this network's explorer answers a refusal: the last line of the node's own error, with
+        // no code (its server sends through the node's client).
         try { return send(200, await call('sendrawtransaction', [body.trim()])); }
-        catch (e) { return send(400, 'sendrawtransaction RPC error: ' + JSON.stringify({ code: e.code, message: e.message })); }
+        catch (e) { return send(400, String((e && e.message) || e).trim().split('\n').pop()); }
       }
       if (p === '/blocks/tip/hash') return send(200, await call('getbestblockhash'));
       if (p === '/blocks/tip/height' && tipHeightFails) return send(503, 'unavailable');

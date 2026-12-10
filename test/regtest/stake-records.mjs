@@ -310,7 +310,6 @@ async function spendVia(rotateTo) {
 }
 const setRate = async (r) => { await seq.call('setfeeexchangerates', [{ [policyAsset]: r }]); };
 // The shared module's own words for a step that ends (never an explorer's error).
-const STEP_WORDS = () => [SR.JOIN_HALF, SR.REFUSED_OTHER, SR.REFUSED_FEE, SR.STEP_WAITS, SR.STEP_CHANGED];
 const attempt = async (f) => { try { return { ok: await f() }; } catch (e) { return { err: String(e && e.message || e) }; } };
 
 // ---- overview before ---------------------------------------------------------
@@ -378,26 +377,29 @@ if (MODE === 'block-one') {
   }
 
   // ---- a join whose record the network refuses after its payment went ---------
-  // Said at once (JOIN_HALF), nothing is kept to send later, and the coin is in the balance: the
-  // next join spends it with one transaction. Where the released join left its payment at the
-  // staking address, that coin funds this join (its only broadcast is the record).
+  // Said at once in the rule's words (R4: "The network did not take this join: …"), until a reading
+  // at a later block; the note is kept (an answer never changes a note's life). The card reads the
+  // payment waiting (row 8), then in a block (row 7), and Join again spends that payment's coin with
+  // one transaction (R3: the family's record coin).
   const o0 = await ui('stakingOverview');
-  assert.equal(o0.staking.state, 'none');
-  // A coin at the staking address funds a join only when it holds a full join and its fee
-  // (keyCoinFor): the released join's 100,520 does not, so this join pays (and may spend it).
-  const fromKey = false;
+  assert.equal(o0.staking.row, 10);
   shim.failNextPost(2);   // the record, refused as the node refuses
   const half = await attempt(() => joinVia(P));
-  assert.equal(half.err, fromKey ? SR.REFUSED_OTHER : SR.JOIN_HALF, 'said at once, in plain words');
-  assert.equal(activeNote(), null, 'nothing is kept: the note goes with the refusal');
+  assert.ok(String(half.err).startsWith(SW.notTaken('join', '\u0000').split('\u0000')[0]), 'said at once, in the rule\'s words: ' + half.err);
+  assert.equal(activeNote() && activeNote().kind, 'join', 'the note is kept');
   const paidNow = await mempoolNow();
-  assert.equal(paidNow.length, fromKey ? 0 : 1, 'the payment only: ' + JSON.stringify(paidNow));
-  if (paidNow.length) await mined(paidNow, 'the refused join\'s payment');
-  assert.equal((await stateNow()).state, 'none', 'not in a pool, nothing waiting');
+  assert.equal(paidNow.length, 1, 'the payment only: ' + JSON.stringify(paidNow));
+  const r8 = await stateNow();
+  assert.equal(r8.row, 8, 'its payment waits, the join itself shown nowhere');
+  assert.equal(r8.answer, half.err, 'the answer\'s sentence, on the card');
+  await mined(paidNow, 'the refused join\'s payment');
+  const r7 = await stateNow();
+  assert.equal(r7.row, 7, 'its payment in a block, the join itself nowhere');
+  assert.equal(r7.answer, null, 'the answer\'s sentence goes at a later block');
   results.refusals.recordRefusedAfterPayment = half.err;
   const coinTx = paidNow[0];
   const r = await joinVia(P);
-  assert.equal(r.keyCoin, true, 'the next join spends the coin at the staking address');
+  assert.equal(r.keyCoin, true, 'Join again spends the family\'s coin at the staking address');
   assert.equal(r.authorizationTxid, coinTx);
   const create = await measure(r.txid, 'join record');
   assert.deepEqual(create.vin.map((i) => i.txid), [coinTx]);
@@ -405,8 +407,7 @@ if (MODE === 'block-one') {
   const blk = await mined([r.txid], 'join (again, from the same coin, one transaction)');
   results.txs.join = { authorization: coinTx, record: r.txid, block: blk.height, fromKeyCoin: true };
   joinBlock = blk.height;
-  assert.equal((await stateNow()).state, 'in-pool');
-  assert.ok(endedByRecord(r.txid), 'once the record is mined the note is ended by it, and kept');
+  assert.equal((await stateNow()).row, 4);
 } else {
   const r = await joinVia(P);
   await measure(r.authorizationTxid, 'join payment');
@@ -553,12 +554,12 @@ if (MODE === 'block-one') {
     await leave('leave 2');
   }
 
-  // ---- a record left past its expiry: dropped where the rule binds, joined again from its coin ----
+  // ---- a record left past its last block: the rule's rows 5, then 6 (where the rule binds) ----
   // The payment is mined and the record kept out of blocks (prioritised down, as a record no
-  // producer takes). Where nodes drop records at expiry, it is gone once the chain passes it: the
-  // wallet reads "none", says once that the step did not go through, and the next join spends the
-  // same coin with one transaction. Where the rule is not active nothing drops it: it reads as
-  // waiting with no time promised, and is mined once producers take it.
+  // producer takes): the card reads "Joining POOL: waiting for a block." (row 5). Where nodes drop
+  // records at their expiry, it is gone once the chain passes it: "This join was not included in
+  // time." (row 6), and Join again spends the same coin with one transaction. Where the rule is not
+  // active nothing drops it: it reads as waiting, and is mined once producers take it.
   {
     const short = ctxWith({ statementBlocks: 3 });
     const p = await SR.prepareJoin(short, Q);
@@ -568,12 +569,7 @@ if (MODE === 'block-one') {
     const b = await produce();
     assert.ok(b.txids.includes(p.authTxid) && !b.txids.includes(p.createTxid), 'the payment is mined, the record waits');
     const w = await stateNow();
-    assert.equal(w.state, 'waiting'); assert.equal(w.waiting.txid, p.createTxid);
-    assert.equal(w.waiting.expiry, p.expiry, 'the expiry read from the record itself');
-    const binds = await ruleBinds();
-    assert.equal(w.waiting.droppedIn, binds ? p.expiry - b.height : null, 'a drop time only where it is true');
-    const offered = (await ui('stakingOverview')).staking;
-    assert.ok(offered.state === 'waiting', 'no pool step while it waits');
+    assert.equal(w.row, 5, 'joining, waiting for a block'); assert.equal(w.waiting.txid, p.createTxid);
     // Its value is counted beside the balance while it waits (its coin left the balance when the
     // record spent it), and nothing else is added: coins at the staking address are in the balance.
     const sumW = await staking.stakedSum({ maxAgeMs: 0 });
@@ -584,34 +580,26 @@ if (MODE === 'block-one') {
     assert.equal(sped.err, engine.RECORD_NOT_SPED, 'not sped up: ' + sped.err);
     assert.ok(!(await engine.autoSpeedUp()).some((d) => d.txid === p.createTxid), 'nor by default mode');
     results.runs.recordNotSped = sped.err;
+    const binds = await ruleBinds();
     for (let n = 0; n <= 6 && (await mempoolNow()).includes(p.createTxid) && (await seq.call('getblockcount')) <= p.expiry + 1; n++) await produce();
     const coinVout = (await seq.call('getrawtransaction', [p.authTxid, 1])).vout.findIndex((o) => o.scriptPubKey.hex === staking.stakerScript(controller));
     if (binds) {
       assert.ok(!(await mempoolNow()).includes(p.createTxid), 'the network dropped the record at its expiry');
-      // The note guards while the tip is below the last block the record could be mined in (its expiry).
-      while ((await seq.call('getblockcount')) < p.expiry) {
-        assert.equal((await stateNow()).state, 'waiting', 'still waiting below its expiry');
-        await produce();
-      }
+      while ((await seq.call('getblockcount')) < p.expiry) await produce();
       await mempoolRefuses(p.createHex, /^bad-record-auth-expired$/, 'a record past its expiry, sent again');
-      const after = await stateNow();
-      assert.equal(after.state, 'none');
-      assert.deepEqual(after.notices.map((n) => n.kind), ['dropped'], 'said once that the step did not go through');
-      assert.deepEqual((await stateNow()).notices, [], 'and only once');
-      // Its note is deleted (the rule ended it for good); an earlier one ended by the chain may stay.
-      assert.equal(activeNote(), null);
-      assert.ok(!SR.keptNoteTxids(ctxWith({})).includes(p.createTxid), 'the dropped record\'s note is gone');
+      const late = await stateNow();
+      assert.equal(late.row, 6, 'not included in time, Join again: row ' + late.row);
+      assert.ok(activeNote() && activeNote().txid === p.createTxid, 'its note is kept: only a block ends it');
       assert.equal((await staking.stakedSum({ maxAgeMs: 0 })).waiting, '0', 'nothing waiting is counted once it is dropped');
       const again = await joinVia(Q);
       assert.equal(again.keyCoin, true, 'the same coin, one transaction');
       const t = await measure(again.txid, 'join record, from the dropped join\'s coin');
       assert.deepEqual(t.vin.map((i) => [i.txid, i.vout]), [[p.authTxid, coinVout]]);
       await mined([again.txid], 'join again from the same coin');
-      results.runs.droppedAtExpiry = { payment: p.authTxid, record: p.createTxid, expiry: p.expiry, again: again.txid };
+      results.runs.joinLate = { payment: p.authTxid, record: p.createTxid, expiry: p.expiry, again: again.txid };
     } else {
       const still = await stateNow();
-      assert.equal(still.state, 'waiting', 'nothing drops it where the rule is not active');
-      assert.equal(still.waiting.droppedIn, null, 'and no time is promised');
+      assert.equal(still.row, 5, 'nothing drops it where the rule is not active: still joining');
       await seq.call('prioritisetransaction', [p.createTxid, 0, 100_000_000]);
       await mined([p.createTxid], 'the waiting record, mined once producers take it');
       results.runs.notDropped = { record: p.createTxid, expiry: p.expiry, minedAt: await seq.call('getblockcount') };
@@ -633,165 +621,53 @@ if (MODE === 'block-one') {
   }
 
   // ---- the worker stopped between the payment and the record ----------------------
-  // The payment reaches the network, the record never does. Nothing was kept to send it: a
-  // restarted worker reads "waiting" from the note alone until the record's expiry (no second
-  // payment is invited), then says once that it did not go through; the coin is in the balance,
-  // and the next join spends it with one transaction.
+  // The payment reaches the network, the record's answer never comes: the card says this wallet
+  // cannot tell yet, and reads the payment waiting (row 8). A restarted worker reads the note alone:
+  // the payment in a block, the join shown nowhere (row 7), Join again offered at once; the join
+  // again spends that payment's coin with one transaction.
   {
     shim.failNextPost(2, 'transient');
     const r = await attempt(() => joinVia(R));
-    assert.ok(r.err && !STEP_WORDS().includes(r.err), 'the explorer did not answer: ' + r.err);
+    assert.equal(r.err, SW.noAnswer, 'no answer: this wallet cannot tell yet whether the step went out');
     const note = lastRecord();
     const mp = await mempoolNow();
     assert.equal(mp.length, 1, 'the payment only');
+    assert.equal((await stateNow()).row, 8, 'its payment waits, the join shown nowhere');
     await mined(mp, 'the payment, before the worker stopped');
     const w2 = await import(pathToFileURL(path.join(ROOT, 'src/staking.js')).href + '?worker=2');
     w2.setStatementRuleHeight(KNOWS_AUTH ? AUTH_HEIGHT : null);
     const seen = await w2.stakingStateNow();
-    assert.equal(seen.state, 'waiting', 'read as waiting from the note: no pool step');
-    assert.ok(seen.waiting.unseen && seen.waiting.txid === note.txid);
-    const tip0 = await seq.call('getblockcount');
-    assert.equal(seen.waiting.droppedIn, (await ruleBinds()) ? note.expiry - tip0 : null);
-    while ((await seq.call('getblockcount')) <= note.expiry) await produce();
-    if (await ruleBinds()) {
-      // The balance, the question and the due steps read the state first: none takes the notice.
-      const past = await w2.stakingStateNow();
-      assert.equal(past.state, 'none'); assert.deepEqual(past.notices, [], 'a reader other than the card takes nothing');
-      await staking.stakedSum({ maxAgeMs: 0 }); await staking.idleQuestion().catch(() => null); await staking.withdrawDue().catch(() => []);
-      // Its record never reached the network: "did not go through", not "dropped", said by the card, once.
-      assert.deepEqual((await stateNow()).notices.map((n) => n.kind), ['failed'], 'the card says it, whatever read first');
-      assert.deepEqual((await stateNow()).notices, [], 'once');
-    } else {
-      // Before the rule binds a record does not expire, and its broadcast was attempted: whether it
-      // was sent is not known. The card says so, with the date pool steps wait until, and the way
-      // out: all of the wallet's tSEQ to its own address spends the join's coin, and once that is in
-      // a block the join can no longer go through, said once.
-      const past = await stateNow();
-      assert.ok(past.state === 'waiting' && past.waiting.unsure && past.waiting.txid === note.txid,
-        'past its expiry, tried and never seen: waiting, unsure: ' + JSON.stringify(past.waiting));
-      assert.equal(past.waiting.until, note.at + SR.RECORD_MAX_EXPIRY_BLOCKS, 'until the kit\'s ceiling');
-      const coin = mp[0];
-      // The way out: all of the wallet's tSEQ to its own address, through the mode's Send review.
-      const home = await ui('sendAllHome', {});
-      let out;
-      if (home.mode === 'user') { await ui('default.confirmSend', { id: home.plan.id }); out = (await mempoolNow())[0]; }
-      else out = (await ui('confirmSend', { id: home.prep.id, kind: home.prep.kind })).txid;
-      const t = await seq.call('getrawtransaction', [out, 1]);
-      assert.ok(t.vin.some((v) => v.txid === coin), 'the drain spends the join\'s coin');
-      assert.equal(payingOutputs(t.vout).length, 1, 'one output, no change');
-      assert.equal((await stateNow()).state, 'waiting', 'still waiting while that payment is not in a block');
-      await mined([out], 'all tSEQ to its own address, spending the join\'s coin');
-      await engine.syncFresh();
-      const ended = await stateNow();
-      assert.equal(ended.state, 'none');
-      assert.deepEqual(ended.notices.map((n) => n.kind), ['failed'], 'did not go through, said once');
-      assert.deepEqual((await stateNow()).notices, [], 'once');
-      results.runs.unsureWayOut = { payment: coin, note: note.txid, expiry: note.expiry, until: past.waiting.until, max: out, inputs: t.vin.length };
-    }
+    assert.equal(seen.row, 7, 'a restarted worker, from the note: the payment in a block, Join again');
+    assert.equal(seen.family.signer, R);
     const coin = mp[0];
     const again = await joinVia(R);
-    if (await ruleBinds()) { assert.equal(again.keyCoin, true); assert.equal(again.authorizationTxid, coin); }
+    assert.equal(again.keyCoin, true); assert.equal(again.authorizationTxid, coin);
     await mined([again.txid], 'join again');
     assert.equal(await delegationOf(), R);
+    assert.equal((await stateNow()).row, 4);
     results.runs.workerStopped = { payment: coin, note: note.txid, expiry: note.expiry, again: again.txid };
     await leave('leave 4');
   }
 
-  // ---- before the rule binds: the explorer loses a waiting record ----------------------------
-  // A record of this wallet waits (no producer takes it here). The explorer then loses it: no status,
-  // no history, and its coin reads unspent. One such reading is not a fact of the chain: the wallet
-  // keeps "waiting", offers no join beside it, and once the record is mined the note ends.
-  if (!(await ruleBinds())) {
-    await engine.syncFresh();
-    const rv = await staking.prepareJoinReview(Q);
-    const r = await staking.confirmRecordReview(rv.id, shownOf(rv));
-    await seq.call('prioritisetransaction', [r.txid, 0, -100_000_000]);
-    await mined(r.keyCoin ? [] : [r.authorizationTxid], 'the payment; the record waits');
-    shim.hideTx(r.txid);
-    const os = await (await fetch(`${config.ESPLORA}/tx/${lastRecord().spends.txid}/outspend/${lastRecord().spends.vout}`)).json();
-    assert.equal(os.spent, false, 'the explorer answers that its coin is unspent');
-    const st = await stateNow();
-    assert.equal(st.state, 'waiting', 'still waiting on one answer that its coin is unspent');
-    const j = await attempt(() => ui('stakeJoinReview', { signer: P }));
-    assert.equal(j.err, SR.STEP_WAITS, 'no join beside it');
-    shim.hideTx(r.txid, false);
-    await seq.call('prioritisetransaction', [r.txid, 0, 100_000_000]);
-    await mined([r.txid], 'the waiting record, mined');
-    assert.equal((await stateNow()).state, 'in-pool');
-    assert.ok(endedByRecord(r.txid), 'the note ended on the record mined');
-    results.runs.oneUnspentAnswer = { record: r.txid, kept: st.state, join: j.err };
-    await leave('leave after the lost record');
-  }
-
-  // ---- before the rule binds: two devices join, and the explorer loses this one's record --------
-  // The other device's record is mined and this wallet's waits; the explorer then loses it while the
-  // node still holds it. The card keeps "in a pool, a join waiting" and refuses a leave; once the
-  // other membership is left, this wallet's record is mined and its note ends.
-  if (!(await ruleBinds())) {
-    const memStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
-    await engine.syncFresh();
-    const rv = await staking.prepareJoinReview(P);
-    const mine = await staking.confirmRecordReview(rv.id, shownOf(rv));
-    await seq.call('prioritisetransaction', [mine.txid, 0, -100_000_000]);
-    // The other device: its own store, its own coin at the staking address, a record sent at once.
-    const pset = await engine.withWollet(async () => engine.getNetwork().txBuilder()
-      .addRecordAuthorization(controller, 150_000n).feeRate(2000).finish(engine.getWollet()).toString());
-    const paid = (await engine.broadcastRaw({ psetB64: await engine.signPset(pset) })).txid;
-    await mined(mine.keyCoin ? [paid] : [paid, mine.authorizationTxid], 'the other device\'s coin');
-    const vout = (await seq.call('getrawtransaction', [paid, 1])).vout.findIndex((o) => o.scriptPubKey.hex === staking.stakerScript(controller));
-    const B = ctxWith({ store: memStore(), hints: () => [[P, Q], []] });
-    const other = await SR.prepareJoin(B, Q, { keyCoin: { txid: paid, vout, atoms: 150_000n, confirmed: true } });
-    await engine.broadcastRaw({ hex: other.createHex });
-    const blk = await produce();
-    assert.ok(blk.txids.includes(other.createTxid) && !blk.txids.includes(mine.txid), 'the other device\'s record is mined; this one waits');
-    shim.hideTx(mine.txid);
-    const st = await stateNow();
-    assert.ok(st.state === 'in-pool' && st.record.signer === Q && st.waiting && st.waiting.txid === mine.txid,
-      'the card keeps "in a pool, a join waiting": ' + JSON.stringify({ state: st.state, waiting: st.waiting && st.waiting.txid }));
-    const lv = await attempt(() => ui('stakeSpendReview', { rotateTo: null }));
-    assert.equal(lv.err, SR.STEP_WAITS, 'and a leave is refused');
-    // The other device leaves; this wallet's record is then mined, and its note ends.
-    shim.hideTx(mine.txid, false);
-    await seq.call('prioritisetransaction', [mine.txid, 0, 100_000_000]);
-    const d = await SR.findDelegation(B, {});
-    const left = await SR.buildLeave(B, d, engine.currentAddress(false).address);
-    await engine.broadcastRaw({ hex: left.rawHex });
-    for (let k = 0; k < 4 && (await delegationOf()) !== P; k++) await produce();
-    assert.equal(await delegationOf(), P, 'once the other membership is left, this wallet\'s record is mined');
-    const after = await stateNow();
-    assert.ok(after.state === 'in-pool' && after.record.signer === P && !after.waiting && endedByRecord(mine.txid), 'the note ended on the record mined');
-    results.runs.explorerLostRecord = { mine: mine.txid, other: other.createTxid, card: 'in a pool, a join waiting', leave: lv.err };
-    await leave('leave after the two devices');
-  }
-
   // ---- a note an earlier build wrote (no `spends`) ------------------------------------------
-  // Where nodes drop records at expiry it ends there; where they do not yet, it holds the wallet in
-  // "waiting" (no second payment is invited) until a reading or the kit's ceiling ends it.
+  // It names no coin, so nothing can be checked against it: it is dropped, and the card reads where
+  // the wallet stands without it.
   {
     const tip = await seq.call('getblockcount');
     const fake = 'ab'.repeat(32);
     const key = `${SR.LAST_RECORD_KEY}.${controller}`;
     globalThis.localStorage.setItem(key, JSON.stringify({ txid: fake, expiry: tip + 2, at: tip, kind: 'join', signer: P, sent: true }));
-    while ((await seq.call('getblockcount')) <= tip + 3) await produce();
     const st = await stateNow();
-    if (await ruleBinds()) {
-      assert.equal(st.state, 'none', 'past its expiry where the rule binds: ended');
-      assert.deepEqual(st.notices.map((n) => n.kind), ['dropped']);
-    } else {
-      assert.equal(st.state, 'waiting', 'before the rule binds: still guarded, no new join offered');
-      assert.ok(st.waiting && st.waiting.unseen && st.waiting.txid === fake);
-      assert.ok(st.waiting.unsure && st.waiting.noCoin === true, 'its record unreadable: no coin, so no way out');
-      globalThis.localStorage.removeItem(key);
-    }
-    results.runs.oldNote = st.state;
+    assert.equal(st.row, 10, 'not in a pool: the note naming no coin is dropped');
+    assert.ok(!lastRecord() || lastRecord().txid !== fake, 'it is gone (an earlier note, ended by a block, may be the newest now)');
+    results.runs.oldNote = st.row;
   }
 
   // ---- two wallets of one phrase join at once ----------------------------------------
   // Each with its own store, each from its own coin at the staking address, both passing their
-  // reading before either record is sent. One record is mined; the other waits, and both read
-  // "in a pool, a join of this key also waiting" with no pool step offered. Where the rule binds it
-  // is dropped at its own expiry and its coin is free again; where it does not, it is mined once the
-  // winner leaves.
+  // reading before either record is sent (the rule's stated limit: a device knows only what it reads
+  // and notes). One record is mined: both read "In POOL." Where the rule binds the other is dropped at
+  // its own expiry and its coin is free again; where it does not, it is mined once the winner leaves.
   {
     const memStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
     // Both coins in one payment: coins at the staking address are ordinary coins now, so a second
@@ -806,8 +682,10 @@ if (MODE === 'block-one') {
     const a = { txid: two, vout: outs[0][1], atoms: 150_000n, confirmed: true };
     const bC = { txid: two, vout: outs[1][1], atoms: 150_000n, confirmed: true };
     const ruleH = KNOWS_AUTH ? AUTH_HEIGHT : null;
-    const A = ctxWith({ statementBlocks: 5, store: memStore(), statementRuleHeight: ruleH, hints: () => [[P, Q], []] });
-    const B = ctxWith({ statementBlocks: 5, store: memStore(), statementRuleHeight: ruleH, hints: () => [[P, Q], []] });
+    // Each the other device: it sends through the network, not through this wallet's own sends.
+    const viaNode = async (h) => seq.call('sendrawtransaction', [h]);
+    const A = ctxWith({ statementBlocks: 5, store: memStore(), statementRuleHeight: ruleH, hints: () => [[P, Q], []], broadcast: viaNode });
+    const B = ctxWith({ statementBlocks: 5, store: memStore(), statementRuleHeight: ruleH, hints: () => [[P, Q], []], broadcast: viaNode });
     const ja = await SR.prepareJoin(A, P, { keyCoin: a });
     const jb = await SR.prepareJoin(B, Q, { keyCoin: bC });
     let release; const paused = new Promise((ok) => { release = ok; });
@@ -825,15 +703,14 @@ if (MODE === 'block-one') {
     if (!aErr) {
       for (const X of [winC, loseC]) {
         const st = await SR.stakingState(X);
-        assert.ok(st.state === 'in-pool' && st.record.txid === winJ.createTxid && st.waiting && st.waiting.txid === loseJ.createTxid,
-          'in a pool, and a join of this key also waiting');
+        assert.ok(st.row === 4 && st.record.txid === winJ.createTxid, 'in the winner\'s pool (row 4): row ' + st.row);
       }
       if (await ruleBinds()) {
         for (let n = 0; (await mempoolNow()).includes(loseJ.createTxid); n++) { assert.ok(n < 10, 'dropped at its expiry'); await produce(); }
         // The wallet that sent it guards through the last block it could be mined in (its expiry).
         while ((await seq.call('getblockcount')) <= loseJ.expiry) await produce();
         const ls = await SR.stakingState(loseC);
-        assert.ok(ls.state === 'in-pool' && !ls.waiting, 'the other then reads: in a pool, nothing waiting');
+        assert.ok(ls.row === 4, 'the other then reads: in a pool');
         await engine.syncFresh();
         const free = await staking.stakeCtx().keyCoins();
         const lc = loseJ === ja ? a : bC;
@@ -943,25 +820,28 @@ if (MODE === 'block-one') {
 
   // ---- each through the worker, the node's answer as evidence ----
   const OTHER = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
-  // A coin at the staking address that is not confirmed (it may be anyone's payment, replaced at
-  // will) never funds a join: the join pays.
+  // The wallet's own payment to its staking address, not in a block and named by no note, spending
+  // only its own coins (a second device's join, or this one's before a reinstall): taken for a noted
+  // join (the rule's R7), so the card reads its payment waiting (row 8), and a join spends that
+  // payment's coin and pays nothing more. Once it is in a block and no note names it, it is a coin
+  // at the staking address like any other (row 10), and funds the next join.
   {
     const pset = await engine.withWollet(async () => engine.getNetwork().txBuilder()
       .addRecordAuthorization(controller, 150_000n).feeRate(2000).finish(engine.getWollet()).toString());
     const { txid } = await engine.broadcastRaw({ psetB64: await engine.signPset(pset) });
     await engine.syncFresh();
-    // The payment spent the wallet's confirmed tSEQ too, so the join either says its coins are still
-    // arriving, or pays from confirmed ones; never from the unconfirmed coin at the staking address.
-    const r0 = await attempt(() => ui('stakeJoinReview', { signer: P }));
-    const rv = r0.ok || { fromKey: null };
-    assert.ok(r0.err === SW.joinCoinsArriving || rv.fromKey === false, 'the unconfirmed coin is not used: ' + (r0.err || ''));
-    if (r0.ok) await ui('stakeRecordDrop', { id: rv.id }).catch(() => {});
+    assert.equal((await stateNow()).row, 8, 'its own payment, not in a block: taken for a noted join (R7)');
+    const rv = await ui('stakeJoinReview', { signer: P });
+    assert.equal(rv.fromKey, true, 'a join spends that payment\'s coin');
+    assert.ok(rv.coin.startsWith(txid + ':'), 'that coin');
+    await ui('stakeRecordDrop', { id: rv.id }).catch(() => {});
     await mined([txid], 'the coin, confirmed');
     await engine.syncFresh();
+    assert.equal((await stateNow()).row, 10);
     const rv2 = await ui('stakeJoinReview', { signer: P });
     assert.equal(rv2.fromKey, true, 'once confirmed it funds the join');
     await ui('stakeRecordDrop', { id: rv2.id }).catch(() => {});
-    results.runs.unconfirmedKeyCoin = { unconfirmed: r0.err || rv.fromKey, confirmed: rv2.fromKey };
+    results.runs.ownUnconfirmedKeyCoin = { row: 8, joinFromIt: rv.coin, confirmed: rv2.fromKey };
   }
   // A join's payment spends only confirmed, explicit coins of the Sequence token: neither a stranger's
   // unconfirmed payment to the staking address nor the wallet's own unconfirmed one. With only
@@ -1126,14 +1006,28 @@ if (MODE === 'block-one') {
     assert.deepEqual(await mempoolNow(), []);
     results.runs.noRates = { review: review.err, state };
   }
-  // A join the network refuses says so in plain words, with nothing kept.
+  // A join the network refuses says so in the rule's words; its note is kept (an answer never
+  // changes a note's life), and the card offers Join again (row 9), which spends the same coins.
   {
     shim.failNextPost(1);                                  // the first broadcast, refused as the node refuses
     const r = await attempt(() => joinVia(P));
-    assert.equal(r.err, SR.REFUSED_OTHER);
-    assert.equal(activeNote(), null, 'nothing noted');
+    assert.equal(r.err, SW.notTaken('join', SW.reasonRule));
+    assert.ok(activeNote() && activeNote().kind === 'join', 'its note is kept');
     assert.deepEqual(await mempoolNow(), []);
+    const st = await stateNow();
+    assert.equal(st.row, 9, 'the network has not shown this join: Join again');
+    assert.equal(st.answer, r.err, 'the answer\'s sentence on the card');
+    const pay = activeNote().payIns.map((c) => `${c.txid}:${c.vout}`);
+    // A join made again in the same block is the earlier one, byte for byte, which the shared module
+    // refuses as not spending the family's coins (reported; SA5i_evidence/probe-join-again-same-block.txt):
+    // pressed a block later, it is built anew from the same coins.
+    await produce();
+    const again = await joinVia(P);
+    const ins = (await seq.call('getrawtransaction', [again.authorizationTxid, 1])).vin.map((v) => `${v.txid}:${v.vout}`);
+    assert.ok(pay.every((k) => ins.includes(k)), 'Join again spends the noted payment\'s coins');
+    await mined([again.authorizationTxid, again.txid], 'the join made again, mined');
     results.runs.refused = r.err;
+    await leave('leave after the refused join');
   }
 
   // A move and a leave whose worker stops between the review and the confirm: the restarted
@@ -1278,196 +1172,394 @@ if (MODE === 'block-one') {
     results.runs.confidentialTseq = { answer: r.err, path: back.txid, explicitAfter: left(true).toString(), confidentialAfter: left(false).toString(), joined: j.txid };
   }
 
-  // ---- a note's ending by the chain survives a replaced block ----------------------------------
-  // On this network every block follows a Bitcoin block, so a replaced block is an ordinary event.
-  // A note ended by its record mined, or by its coin spent in a block, is kept and read again: once
-  // that block is replaced, the note guards again, the card's "did not go through" for it is
-  // withdrawn, and a later ending says it again, once. Read through the worker and its card.
+  // ---- the one rule (the specification's §5): a stale step is ended by a coin it shares ------------
+  // Every join here is built by the extension's own context (staking.stakeCtx: its payment planned
+  // with `must` coins first and alone, its `spendsOnlyOwn`, its rule height); the worker's own Join
+  // again (prepareJoinReview: the family out of the replay, a rescan, the family's coins) is run
+  // where the case presses it. Each refusal is forced into a block and its reason asserted.
   {
-    if (await delegationOf()) { await ui('stakingOverview'); await leave('leave before the replaced blocks'); }
+    if (await delegationOf()) { await ui('stakingOverview'); await leave('leave before the one rule'); }
     await chrome.storage.local.set({ 'seq.staking.signerHints': [P, Q] });
-    const reorg = results.runs.reorgNotes = {};
-    let otherRecord = null;   // a transaction in a block that spends another coin (case 1's record)
-    const noteNow = lastRecord;
-    const earlierNotes = () => JSON.parse(globalThis.localStorage.getItem(`${SR.EARLIER_RECORDS_KEY}.${controller}`) || '[]');
-    const best = () => seq.call('getbestblockhash');
-    const rctx = (o = {}) => ctxWith({ statementBlocks: 3, hints: () => [[P, Q], []], ...o });
-    // A block at a height whose block was replaced: a member that signed the one replaced signs a
-    // rival there only after a round.
-    const minedAgain = async (ids, what) => {
-      for (let i = 0; ; i++) {
-        try { return await mined(ids, what); }
-        catch (e) { if (i > 30 || !/signs no other block there|block not accepted|no block/i.test(String(e && e.message))) throw e; await sleep(1000); }
-      }
+    const one = results.runs.oneRule = {};
+    const RULE = KNOWS_AUTH ? AUTH_HEIGHT : null;
+    const asset = new lwk.AssetId(policyAsset);
+    const memStore = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+    const at = (store, over = {}) => ctxWith({ store, statementRuleHeight: RULE, hints: () => [[P, Q], []], ...over });
+    // Taken by a node the explorer does not follow: the wallet applies it, this node never sees it.
+    const elsewhere = (c) => ({ ...c, broadcast: async (h) => {
+      const tx = new lwk.Transaction(h);
+      await engine.withWollet(async () => { try { engine.getWollet().applyTransaction(tx); } catch {} });
+      engine.noteOwn(tx);
+      return tx.txid().toString();
+    } });
+    const lost = (c) => ({ ...c, broadcast: async () => { throw new TypeError('Failed to fetch'); } });
+    const sendTx = async (pset) => (await engine.broadcastRaw({ psetB64: await engine.signPset(pset.toString()) })).txid;
+    const finish = (b) => engine.withWollet(async () => b.finish(engine.getWollet()));
+    const pool = () => mempoolNow();
+    const own = () => engine.currentAddress(false).address;
+    const tip = () => seq.call('getblockcount');
+    const coinsHeld = () => engine.spendableCoins().map((u) => { const x = u.unblinded(), o = u.outpoint();
+      return { txid: o.txid().toString(), vout: o.vout(), asset: x.asset().toString(), explicit: !x.isExplicit || x.isExplicit(), height: u.height() ?? null, atoms: BigInt(x.value()) }; });
+    // Confirmed coins of these amounts at this wallet's address, made in one transaction.
+    const coinsOf = async (...amounts) => {
+      await engine.syncFresh();
+      let b = engine.getNetwork().txBuilder();
+      for (const atoms of amounts) b = b.addExplicitRecipient(new lwk.Address(own()), atoms, asset);
+      const txid = await sendTx(await finish(b.feeRate(2000)));
+      await mined([txid], `coins of ${amounts.join(', ')}`);
+      await engine.syncFresh();
+      const outs = (await seq.call('getrawtransaction', [txid, 1])).vout.map((o, n) => [Math.round(o.value * COIN), n]);
+      return amounts.map((atoms) => { const k = outs.findIndex(([v]) => BigInt(v) === atoms); const n = outs[k][1]; outs.splice(k, 1); return { txid, vout: n }; });
     };
-    // A second join is refused by the worker, and nothing is sent.
-    const refusedJoin = async (what) => {
-      const before = JSON.stringify(await mempoolNow());
-      const j = await attempt(() => ui('stakeJoinReview', { signer: Q }));
-      assert.equal(j.err, SR.STEP_WAITS, `${what}: a second join is refused`);
-      assert.equal(JSON.stringify(await mempoolNow()), before, `${what}: nothing sent`);
+    const coinOf = async (atoms) => (await coinsOf(atoms))[0];
+    // After invalidateblock the next block, with nothing new to hold, is the replaced one again: a
+    // small payment to itself makes it another.
+    const nudge = async () => {
+      await engine.syncFresh();
+      const t = await tip();
+      const mine = coinsHeld().filter((x) => x.explicit && x.asset === policyAsset).sort((x, y) => (y.atoms > x.atoms ? 1 : -1));
+      const coin = mine.find((x) => x.height != null && x.height <= t) || mine[0];
+      await sendTx(await finish(engine.getNetwork().txBuilder().setWalletUtxos([new lwk.OutPoint(`${coin.txid}:${coin.vout}`)])
+        .addExplicitRecipient(new lwk.Address(own()), 1000n, asset).feeRate(2000)));
     };
-    // The way out as the card offers it: all of the wallet's tSEQ to itself, through the mode's review.
-    const sendAllToSelf = async () => {
+    // A join paying from exactly `coins` (more only if they do not cover it): the extension's own
+    // planned payment with `must`, signed, not sent.
+    const joinFrom = async (c, signer, coins) => SR.executeJoin(c, await SR.planJoin({ ...c, planAuthorization: (k, a) => c.planAuthorization(k, a, { must: coins }) }, signer));
+    // A join made again as the worker's review makes it: read now, the family out of the replay, a
+    // fresh scan, then planned from the family's coins.
+    const joinAgain = async (c, signer) => {
+      const st = await SR.stakingState(c);
+      assert.ok(st.row >= 6 && st.row <= 9, `Join again offered (row ${st.row})`);
+      for (const t of st.family.txids) engine.forgetOwnTx(t);
+      await engine.syncFresh();
+      return SR.executeJoin(c, await SR.planJoin(c, signer, { family: st.family }));
+    };
+    const insOf = (hex) => SR.parseTx(hex).inputs.map((x) => `${x.txid}:${x.vout}`);
+    const spendsAll = (hex, coins) => coins.every((k) => insOf(hex).includes(k));
+    // The way out as the card offers it: all of the wallet's tSEQ to itself, through the mode's own
+    // Send review (the worker's sendAllHome); answers the payment's txid, or throws the node's answer.
+    const wayOut = async () => {
       await engine.syncFresh();
       const home = await ui('sendAllHome', {});
-      if (home.mode === 'user') { const was = new Set(await mempoolNow()); await ui('default.confirmSend', { id: home.plan.id }); return (await mempoolNow()).find((t) => !was.has(t)); }
+      if (home.mode === 'user') { const was = new Set(await pool()); const r = await ui('default.confirmSend', { id: home.plan.id }); const t = (await pool()).find((x) => !was.has(x)); if (!t) throw new Error(r && r.text || 'not sent'); return t; }
       return (await ui('confirmSend', { id: home.prep.id, kind: home.prep.kind })).txid;
     };
-    // A join whose record never leaves the page: its payment goes, the record's broadcast fails.
-    const joinNotSent = async (signer) => {
-      await engine.syncFresh();
-      const p = await SR.prepareJoin(rctx(), signer);
-      try { await SR.sendJoin(rctx({ broadcast: async (h) => { if (h === p.createHex) throw new TypeError('Failed to fetch'); return (await engine.broadcastRaw({ hex: h })).txid; } }), p); } catch {}
-      return p;
+    // Another wallet, a stranger, pays this wallet's staking address; not in a block.
+    const stranger = await (async () => {
+      const net = engine.getNetwork();
+      const sg = new lwk.Signer(new lwk.Mnemonic('zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong'), net);
+      const w = new lwk.Wollet(net, sg.wpkhSlip77Descriptor());
+      const cl = new lwk.EsploraClient(net, config.ESPLORA, false, 1, false);
+      const fund = await sendTx(await finish(engine.getNetwork().txBuilder().addExplicitRecipient(new lwk.Address(w.address(0).address().toUnconfidential().toString()), 5n * BigInt(COIN), asset).feeRate(2000)));
+      await mined([fund], 'a stranger funded');
+      return { sg, w, cl };
+    })();
+    const strangerPaysKey = async (atoms) => {
+      const u = await stranger.cl.fullScan(stranger.w); if (u) stranger.w.applyUpdate(u);
+      const pset = engine.getNetwork().txBuilder().addRecordAuthorization(controller, atoms).feeRate(2000).finish(stranger.w);
+      const tx = stranger.w.finalize(stranger.sg.sign(pset)).extractTx();
+      const hex = tx.toString();
+      await seq.call('sendrawtransaction', [hex]);
+      return { hex, txid: tx.txid().toString() };
+    };
+    const row = async (c, want, what) => { const st = await SR.stakingState(c); assert.equal(st.row, want, `row ${want}: ${what} (row ${st.row})`); log(`  row ${want}: ${what}`); return st; };
+    const minedAgain = async (ids, what) => {
+      for (let n = 0; ; n++) { try { return await mined(ids, what); } catch (e) { if (n > 30 || !/signs no other block there|no block/i.test(String(e && e.message))) throw e; await sleep(1000); } }
     };
 
-    // 1. A join's record mined, then its block replaced.
-    {
-      await engine.syncFresh();
-      const j1 = await joinVia(P);
-      await mined(j1.keyCoin ? [j1.txid] : [j1.authorizationTxid, j1.txid], 'a join, mined');
-      let st = await stateNow();
-      assert.ok(st.state === 'in-pool' && noteNow() && noteNow().ended && noteNow().ended.by === 'record', 'its note is ended by its record, and kept');
-      const h1 = await best();
-      await seq.call('invalidateblock', [h1]);
-      assert.ok((await mempoolNow()).includes(j1.txid), 'its block replaced: the record is back in the mempool');
-      st = await stateNow();
-      assert.ok(st.state !== 'none' && !noteNow().ended, `the card reads "${st.state}", the note guards again`);
-      await engine.syncFresh();
-      assert.equal(engine.seqTxHeld(j1.txid), true, 'the wallet still holds its record');
-      await refusedJoin('then');
-      await seq.call('reconsiderblock', [h1]);
-      st = await stateNow();
-      assert.ok(st.state === 'in-pool' && noteNow().ended && noteNow().ended.by === 'record', 'its block back: in a pool, the note ended again');
-      reorg.recordMinedThenReplaced = { record: j1.txid, replaced: st.state };
-      otherRecord = j1.txid;
-      await leave('left after case 1');
-    }
+    // Rows 10 and 1.
+    await row(at(memStore()), 10, 'not in a pool');
+    await row(at(memStore(), { esplora: async () => { throw new Error('down'); } }), 1, 'the explorer does not answer: could not read');
 
-    // 2. A join whose record never left the page; its coin spent by the way out in a block, that
-    //    block replaced, then back; then replaced again and the record mined in its place.
+    // 1. The answers lost; Join again at once; one record mined; the earlier one forced after a leave.
     {
-      const p2 = await joinNotSent(P);
-      await mined([p2.authTxid], 'a join whose record never left the page: its payment');
-      const drained = await sendAllToSelf();
-      await mined([drained], 'all of its tSEQ to itself, the join\'s coin among it');
-      let st = await stateNow();
-      assert.ok(st.state === 'none' && noteNow() && noteNow().ended && noteNow().ended.txid === drained, 'the note is ended by that payment, and kept');
-      assert.deepEqual(st.notices.map((n) => n.kind), ['failed'], 'the card takes "did not go through"');
-      const h2 = await best();
-      await seq.call('invalidateblock', [h2]);
-      // The first reading to see the ending undone is a join's review, which is refused; the card's
-      // reading after it is handed the withdrawal all the same.
-      await refusedJoin('that block replaced');
-      st = await stateNow();
-      assert.ok(st.state === 'waiting' && st.waiting.txid === p2.createTxid && !noteNow().ended && noteNow().tried === true, `the note waits again as it was (${st.state})`);
-      assert.ok(st.withdrawn.includes(p2.createTxid) && st.notices.length === 0, 'and the card is handed the withdrawal of the notice it took, though a review read it first');
-      await seq.call('reconsiderblock', [h2]);
-      st = await stateNow();
-      assert.ok(st.state === 'none' && noteNow().ended, 'that block back: ended again');
-      assert.deepEqual(st.notices.map((n) => n.kind), ['failed'], 'said again');
-      assert.deepEqual((await stateNow()).notices, [], 'once');
-      // The other order: replaced again, and the join's record mined in its place.
-      await seq.call('invalidateblock', [h2]);
-      st = await stateNow();
-      assert.ok(st.state === 'waiting' && st.withdrawn.includes(p2.createTxid), 'replaced again: waiting, the notice withdrawn');
-      await seq.call('prioritisetransaction', [drained, 0, -100_000_000]);
-      await engine.broadcastRaw({ hex: p2.createHex });
-      await minedAgain([p2.createTxid], 'the join\'s record mined instead');
-      st = await stateNow();
-      assert.ok(st.state === 'in-pool' && noteNow().ended && noteNow().ended.by === 'record' && st.notices.length === 0, 'in a pool, and no "did not go through" left behind');
-      reorg.spenderReplaced = { record: p2.createTxid, spender: drained };
-      await leave('left after case 2');
-    }
-
-    // 3. An explorer answer naming a spender that does not spend the note's coin: nothing ends.
-    {
-      const kept = noteNow();
-      const { ended, ...was } = kept; void ended;
-      const active = { ...was, expiry: (await seq.call('getblockcount')) + 50 };
-      globalThis.localStorage.setItem(`${SR.LAST_RECORD_KEY}.${controller}`, JSON.stringify(active));
-      const liar = rctx();
-      const base = liar.esplora;
-      const other = otherRecord;
-      assert.ok(other && other !== active.txid, 'a transaction in a block that spends another coin');
-      liar.esplora = async (pth) => (pth === `/tx/${active.spends.txid}/outspend/${active.spends.vout}`
-        ? { ok: true, status: 200, json: async () => ({ spent: true, txid: other, status: { confirmed: true } }), text: async () => '' }
-        : pth === `/tx/${active.txid}/status` ? { ok: false, status: 404, json: async () => null, text: async () => '' } : base(pth));
-      const s3 = await SR.stakingState(liar);
-      assert.ok(s3.state === 'unknown' && !noteNow().ended, `an answer naming a spender that does not spend its coin: "${s3.state}", nothing ends`);
-      globalThis.localStorage.setItem(`${SR.LAST_RECORD_KEY}.${controller}`, JSON.stringify(kept));
-      reorg.falseSpender = s3.state;
-    }
-
-    // 4. A note an earlier version wrote, without its coin: taken from its record when the wallet
-    //    holds it; otherwise it waits for its record or the date, with no way out.
-    for (const readable of [true, false]) {
-      const p4 = await joinNotSent(P);
-      await mined([p4.authTxid], `a join whose note names no coin, its record ${readable ? '' : 'not '}readable`);
-      const { spends, tried, ...old } = noteNow(); void tried;
-      globalThis.localStorage.setItem(`${SR.LAST_RECORD_KEY}.${controller}`, JSON.stringify(old));
-      // Readable: the wallet holds the record (engine.walletTxList, as for a record it sent), for as
-      // long as the note takes to read its coin from it; then the wallet forgets it again, so its
-      // coin is free for the way out.
-      if (readable) { engine.noteOwn(new lwk.Transaction(p4.createHex)); await engine.syncFresh(); }
-      let st = await stateNow();
-      if (readable) {
-        assert.ok(st.state === 'waiting' && JSON.stringify(noteNow().spends) === JSON.stringify(spends), 'its coin taken from its record, as for a new note');
-        engine.forgetOwnTx(p4.createTxid); await engine.syncFresh();
-        if (!(await ruleBinds())) {
-          while ((await seq.call('getblockcount')) < old.expiry + 1) await produce();
-          st = await stateNow();
-          assert.ok(st.waiting && st.waiting.unsure && !st.waiting.noCoin, 'past its last block: the way out is offered');
-        }
-        const d4 = await sendAllToSelf();
-        await mined([d4], 'all of its tSEQ to itself');
-        st = await stateNow();
-        assert.ok(st.state === 'none' && noteNow().ended, 'then the note ends');
-        reorg.olderNoteReadable = { record: p4.createTxid, spender: d4 };
-      } else {
-        assert.ok(st.state === 'waiting' && !noteNow().spends, 'its record unreadable: the note waits, naming no coin');
-        if (!(await ruleBinds())) {
-          while ((await seq.call('getblockcount')) < old.expiry + 1) await produce();
-          st = await stateNow();
-          assert.ok(st.waiting && st.waiting.unsure && st.waiting.noCoin === true, 'past its last block: no way out; it waits for its record or the date');
-        }
-        reorg.olderNoteUnreadable = { record: p4.createTxid, noCoin: !!(st.waiting && st.waiting.noCoin), state: st.state };
-        globalThis.localStorage.removeItem(`${SR.LAST_RECORD_KEY}.${controller}`);
+      const a = await coinOf(300_000n);
+      const c = at(memStore());
+      const j1 = await joinFrom(c, P, [a]);
+      for (const [hex, what] of [[j1.authHex, 'the payment'], [j1.createHex, 'the record']]) {
+        assert.ok(SR.parseTx(hex).inputs.every((x) => x.sequence < 0xfffffffe), `${what} the extension builds signals replacement`);
       }
+      await SR.sendJoin(elsewhere(c), j1);
+      assert.ok(!(await pool()).includes(j1.authTxid), 'taken by a node the explorer does not follow: this node never saw it');
+      await row(c, 9, 'at once: the network has not shown this join, Join again');
+      // The wallet's replay shows the noted payment's coin spent: planned from it, nothing builds.
+      await engine.syncFresh();
+      const fam = (await SR.stakingState(c)).family;
+      const stale = await attempt(() => SR.planJoin(c, Q, { family: fam }));
+      assert.ok(stale.err, 'planned from the replayed view, the family\'s coin reads spent: not built: ' + stale.err);
+      const j2 = await joinAgain(c, Q);
+      assert.ok(spendsAll(j2.authHex, [`${a.txid}:${a.vout}`]), 'the join again spends the noted payment\'s coin (R3)');
+      await SR.sendJoin(c, j2);
+      await mined([j2.authTxid, j2.createTxid], 'the join again, mined');
+      assert.equal(await delegationOf(), Q);
+      await row(c, 4, 'a record in a block wins over the ended family');
+      await leave('left after one-rule case 1');
+      await blockRefuses(j2.authTxid === j1.authTxid ? [j1.createHex] : [j1.authHex, j1.createHex], /bad-txns-inputs-missingorspent/, 'the earlier record, forced after the leave');
+      one.lostThenAgain = { first: j1.createTxid, again: j2.createTxid, samePayment: j2.authTxid === j1.authTxid };
     }
 
-    // 5. Two notes: join A ended by its coin's spender, join B sent, A's ending undone.
+    // 1b. The same through the worker, as the popup presses it: the earlier payment accepted by the
+    //     node, the explorer not showing it yet, Join again pressed. The family leaves the replay and
+    //     a rescan reads its coins unspent, so the join again is built and goes through.
     {
-      const pA = await joinNotSent(P);
-      await mined([pA.authTxid], 'join A, its record never sent');
-      const dA = await sendAllToSelf();
-      await mined([dA], 'A\'s coin spent in a block');
-      const hA = await best();
-      let st = await stateNow();
-      assert.equal(st.state, 'none', 'A ended: Join offered');
       await engine.syncFresh();
-      const pB = await SR.prepareJoin(rctx(), Q);
-      const jB = await SR.sendJoin(rctx(), pB);
-      const keptNow = SR.keptNoteTxids(rctx());
-      assert.ok(keptNow[0] === pB.createTxid && keptNow.includes(pA.createTxid), 'join B sent: both notes kept');
-      await seq.call('invalidateblock', [hA]);
-      st = await stateNow();
-      assert.ok(st.state === 'waiting' && st.waiting && st.waiting.signer === Q, `A's ending undone: both wait, the card shows B, the newer (${st.state})`);
-      await refusedJoin('then');
-      await seq.call('reconsiderblock', [hA]);
-      const pool5 = await mempoolNow();
-      st = await stateNow();
-      const a = earlierNotes().find((n) => n.txid === pA.createTxid);
-      assert.ok(st.state === 'waiting' && st.waiting.signer === Q && a && a.ended && !noteNow().ended, `A's spender back in a block: A ended again; B still waits (${st.state})`);
-      if (!pool5.includes(jB.createTxid)) await engine.broadcastRaw({ hex: pB.createHex });
-      await minedAgain([jB.createTxid, ...(pool5.includes(jB.authTxid) ? [jB.authTxid] : [])], 'B mined');
-      st = await stateNow();
-      assert.ok(st.state === 'in-pool' && st.record.signer === Q && !st.waiting, 'then each ends by its own facts: in pool Q, nothing waiting');
-      reorg.twoNotes = { A: pA.createTxid, B: pB.createTxid };
-      await leave('left after case 5');
+      shim.failNextPost(2, 'transient');
+      const first = await attempt(() => joinVia(P));
+      assert.equal(first.err, SW.noAnswer);
+      const pay = (await pool())[0];
+      assert.ok(pay, 'the earlier payment, accepted by the node');
+      shim.hideTx(pay);
+      await engine.syncFresh();
+      assert.ok(engine.seqTxHeld(pay), 'the wallet\'s replay of its own sends holds that payment: its coins read spent');
+      const card = await stateNow();
+      assert.equal(card.row, 9, 'the card: the network has not shown this join (row ' + card.row + ')');
+      assert.ok(!engine.seqTxHeld(pay), 'the card\'s reading took the family out of the replay: its coins read as the explorer shows them');
+      // Pressed a block later (the same block builds the earlier join byte for byte: reported).
+      await produce();
+      const again = await joinVia(P);
+      assert.ok(again.txid, 'Join again, pressed: built from the family\'s coins and sent');
+      shim.hideTx(pay, false);
+      // From the same coins at the same rate its payment is the earlier one (mined meanwhile); the
+      // record is new and spends its coin.
+      assert.equal(again.authorizationTxid, pay, 'the payment made again is the earlier one, from the same coins');
+      await mined([again.txid], 'the join again, mined');
+      assert.equal(await delegationOf(), P);
+      assert.equal((await stateNow()).row, 4);
+      one.workerJoinAgain = { payment: pay, again: again.txid, samePayment: again.authorizationTxid === pay };
+      await leave('left after one-rule case 1b');
+    }
+
+    // 2. A join again that adds a coin at a higher rate; that coin sent alone in a block; a join then
+    //    still spends the first coin.
+    {
+      const a = await coinOf(110_000n);
+      const c = at(memStore());
+      const j1 = await joinFrom(c, P, [a]);
+      assert.equal(insOf(j1.authHex).length, 1, 'the first payment spends one coin');
+      await SR.sendJoin(lost(c), j1).catch(() => {});
+      const hi = at(c.store, { feeRate: c.feeRate * 40 });
+      const st = await SR.stakingState(hi);
+      for (const t of st.family.txids) engine.forgetOwnTx(t);
+      await engine.syncFresh();
+      const j2 = await SR.executeJoin(hi, await SR.planJoin(hi, P, { family: st.family }));
+      const added = insOf(j2.authHex).filter((k) => k !== `${a.txid}:${a.vout}`);
+      assert.ok(spendsAll(j2.authHex, [`${a.txid}:${a.vout}`]) && added.length >= 1, `at 40 times the rate: the first coin, and ${added.length} added`);
+      await SR.sendJoin(lost(hi), j2).catch(() => {});
+      const [dt, dv] = added[0].split(':');
+      const solo = await sendTx(await finish(engine.getNetwork().txBuilder().setWalletUtxos([new lwk.OutPoint(`${dt}:${dv}`)])
+        .addExplicitRecipient(new lwk.Address(own()), 1000n, asset).feeRate(2000)));
+      await mined([solo], 'the added coin, sent alone');
+      const j3 = await joinAgain(c, Q);
+      assert.ok(spendsAll(j3.authHex, [`${a.txid}:${a.vout}`]), 'the next join still spends the first coin');
+      await SR.sendJoin(c, j3);
+      await mined([j3.authTxid, j3.createTxid], 'mined');
+      await leave('left after one-rule case 2');
+      await blockRefuses([j1.authHex, j1.createHex], /bad-txns-inputs-missingorspent/, 'the first payment and record, forced after the leave');
+      one.addedCoin = { first: j1.createTxid, added: added.length, then: j3.createTxid };
+    }
+
+    // 3. Three joins again in a row: each spends a coin every earlier record spends.
+    {
+      const [a, b, cc, d] = await coinsOf(60_000n, 61_000n, 62_000n, 63_000n);
+      const c = at(memStore());
+      const j1 = await joinFrom(c, P, [a, b]);
+      await SR.sendJoin(lost(c), j1).catch(() => {});
+      const j2 = await joinFrom(c, P, [b, cc]);
+      await SR.sendJoin(lost(c), j2).catch(() => {});
+      assert.equal((await SR.stakingState(c)).family.notes.length, 2, 'J2 {b, c} shares b with J1 {a, b}: one family');
+      const j3bad = await joinFrom(c, P, [cc, d]);
+      const before = (await pool()).length;
+      const bad = await attempt(() => SR.sendJoin(c, j3bad));
+      assert.equal(bad.err, SW.joinNotFamily, 'J3 {c, d} shares a coin with J2 only: not sent');
+      assert.equal((await pool()).length, before, 'nothing sent');
+      const j3 = await joinFrom(c, Q, [b, d]);
+      await SR.sendJoin(c, j3);
+      await mined([j3.authTxid, j3.createTxid], 'J3 {b, d}: a coin of both, sent and mined');
+      await leave('left after one-rule case 3');
+      await blockRefuses([j1.authHex, j1.createHex], /bad-txns-inputs-missingorspent/, 'J1 forced after the leave');
+      await blockRefuses([j2.authHex, j2.createHex], /bad-txns-inputs-missingorspent/, 'J2 forced after the leave');
+      one.threeJoins = { refused: bad.err };
+    }
+
+    // 4. A pool's payout in range at the staking address while a family is live; a stranger's payment.
+    {
+      const full = SR.joinRecordAtoms(ctxWith({})) + SR.feeFor(ctxWith({}), 'create');
+      const payout = await payKey(full + 1000n, 'a payout in range at the staking address');
+      const a = await coinOf(300_000n);
+      const c = at(memStore());
+      const j1 = await joinFrom(c, P, [a]);
+      await SR.sendJoin(lost(c), j1).catch(() => {});
+      const j2 = await joinAgain(c, Q);
+      assert.ok(!insOf(j2.createHex).some((k) => k.startsWith(payout.txid + ':')) && spendsAll(j2.authHex, [`${a.txid}:${a.vout}`]),
+        'the join again spends the family\'s coin, never the payout');
+      await SR.sendJoin(c, j2);
+      await mined([j2.authTxid, j2.createTxid], 'mined');
+      await leave('left after one-rule case 4');
+      // A stranger's payment to the staking address, not in a block: never taken for a step (R7).
+      const strangerPay = await strangerPaysKey(full + 2000n);
+      await engine.syncFresh();
+      await row(at(memStore()), 10, 'a stranger\'s payment to the staking address is not taken for a noted join (R7)');
+      const vout = SR.parseTx(strangerPay.hex).outputs.findIndex((o) => o.value === full + 2000n);
+      const rec = SR.__test__.buildCreate(ctxWith({}), { coinTxHex: strangerPay.hex, coinVout: vout, coinAtoms: full + 2000n, signer: P, tip: await tip(), fee: SR.feeFor(ctxWith({}), 'create') });
+      const before = (await pool()).length;
+      const sent = await attempt(() => SR.sendJoin(at(memStore()), { signer: P, authHex: null, authTxid: strangerPay.txid, coinVout: vout, createHex: rec.rawHex, createTxid: rec.txid, expiry: rec.expiryHeight, keyCoin: true }));
+      assert.equal(sent.err, SW.joinNotFamily, 'a record spending it is not sent');
+      assert.equal((await pool()).length, before, 'nothing sent');
+      await mined([strangerPay.txid], '(the stranger\'s payment, mined)');
+      one.payoutAndStranger = { payout: payout.txid, stranger: strangerPay.txid };
+    }
+
+    // 5. Past its last block where the rule binds; the tip taken back under it.
+    if (await ruleBinds()) {
+      const a = await coinOf(300_000n);
+      const c = at(memStore(), { statementBlocks: 6 });
+      const t0 = await tip();
+      const j1 = await joinFrom(c, P, [a]);
+      await SR.sendJoin(elsewhere(c), j1);
+      while ((await tip()) <= j1.expiry) await produce();
+      await row(c, 6, `past its expiry ${j1.expiry}: not included in time, Join again`);
+      await seq.call('invalidateblock', [await seq.call('getblockhash', [t0 + 1])]);
+      assert.equal(await tip(), t0, 'the tip taken back under its expiry');
+      await nudge();
+      await row(c, 9, 'the family is live again');
+      const j2 = await joinAgain(c, Q);
+      assert.ok(spendsAll(j2.authHex, [`${a.txid}:${a.vout}`]), 'the join again spends the same coin: it conflicts');
+      await blockRefuses([j1.authHex, j1.createHex, j2.authHex], /bad-txns-inputs-missingorspent|conflict|duplicate/, 'the earlier join and the join again in one block');
+      await SR.sendJoin(c, j2);
+      await minedAgain([j2.authTxid, j2.createTxid], 'the join again, mined');
+      await leave('left after one-rule case 5');
+      await blockRefuses([j1.authHex, j1.createHex], /bad-txns-inputs-missingorspent/, 'the earlier join forced, within its expiry');
+      one.pastExpiryThenBack = { first: j1.createTxid, expiry: j1.expiry, again: j2.createTxid };
+    } else log('  (the rule does not bind at this tip: the expiry case runs with the rule from block 1)');
+
+    // 6. The way out in a block ends the family; that block replaced: live again. While a step is held
+    //    where the wallet cannot see it, the way out is refused as a conflict (R5's sentence).
+    {
+      const a = await coinOf(300_000n);
+      const c = at(memStore());
+      const j1 = await joinFrom(c, P, [a]);
+      await SR.sendJoin(lost(c), j1).catch(() => {});
+      await engine.syncFresh();
+      const drain = await wayOut();
+      const blk = await mined([drain], 'all tSEQ to this wallet\'s own address (the way out)');
+      await row(c, 10, 'the family ended by the way out');
+      assert.deepEqual(SR.takeNotice(c).map((n) => n.kind), ['used'], 'said once: its coins were used by another payment');
+      await seq.call('invalidateblock', [await seq.call('getblockhash', [blk.height])]);
+      const st = await row(c, 9, 'that block replaced: live again');
+      assert.ok((st.withdrawn || []).includes(st.family.id) && SR.takeWithdrawn(c).includes(st.family.id), 'its sentence withdrawn');
+      await nudge(); await produce(); await engine.syncFresh();
+      await row(c, 10, 'the way out mined again');
+      // Held at this node, its answer lost, the explorer not showing it: the way out spends its coin.
+      const b = await coinOf(300_000n);
+      const c2 = at(memStore());
+      const j2 = await joinFrom(c2, P, [b]);
+      shim.hideTx(j2.authTxid);
+      await SR.sendJoin({ ...c2, broadcast: async (h) => { await seq.call('sendrawtransaction', [h]).catch(() => {}); throw new TypeError('Failed to fetch'); } }, j2).catch(() => {});
+      assert.ok((await pool()).includes(j2.authTxid), 'its payment held at this node, the explorer not showing it');
+      await row(c2, 9, 'the network has not shown this join');
+      await engine.syncFresh();
+      const refused = await attempt(() => wayOut());
+      log('  the node\'s answer to the way out: ' + refused.err);
+      const { explorerWords } = await import(pathToFileURL(path.join(ROOT, 'src/stake-texts.js')).href);
+      assert.equal(SR.answerClass(new Error(explorerWords(refused.err))).kind, 'conflict', 'the way out is refused as a conflict: R5\'s sentence on the popup');
+      shim.hideTx(j2.authTxid, false);
+      await mined([j2.authTxid], '(the held payment, mined)');
+      await row(c2, 7, 'its payment in a block, its record nowhere');
+      await engine.syncFresh();
+      const out = await wayOut();
+      await mined([out], 'all tSEQ to itself');
+      await row(c2, 10, 'that family ended by it');
+      one.wayOut = { drain, refused: refused.err, out };
+    }
+
+    // 7 and 8. A join again while the earlier record is held at this node, not shown by the explorer.
+    {
+      const a = await coinOf(300_000n);
+      const c = at(memStore());
+      const j1 = await joinFrom(c, P, [a]);
+      await SR.sendJoin(c, j1);
+      shim.hideTx(j1.authTxid); shim.hideTx(j1.createTxid);
+      await row(c, 9, 'accepted, not shown by the explorer: the network has not shown this join');
+      const j2 = await joinAgain(c, Q);
+      const e = await attempt(() => SR.sendJoin(c, j2));
+      assert.equal(e.err, SW.earlierHeld, 'refused: R5\'s sentence');
+      assert.equal((await SR.stakingState(c)).answer, SW.earlierHeld, 'said on the card until the next block');
+      shim.hideTx(j1.authTxid, false); shim.hideTx(j1.createTxid, false);
+      await row(c, 5, 'once the explorer shows it: joining, waiting for a block');
+      await mined([j1.authTxid, j1.createTxid], 'the earlier one, mined');
+      await row(c, 4, 'in the pool');
+      await blockRefuses(j2.authTxid === j1.authTxid ? [j2.createHex] : [j2.authHex, j2.createHex], /bad-txns-inputs-missingorspent/, 'the join again, forced');
+      await leave('left after one-rule case 7');
+      one.heldThenAgain = { answer: e.err };
+    }
+
+    // 10. A second device that sees the first one's payment in the mempool joins by spending its coin.
+    {
+      const a = await coinOf(300_000n);
+      const c1 = at(memStore());
+      const j1 = await joinFrom(c1, P, [a]);
+      await engine.broadcastOwnHex(j1.authHex);
+      await row(c1, 8, 'this device: its payment waits, its record shown nowhere');
+      const c2 = at(memStore());
+      const st = await SR.stakingState(c2);
+      assert.ok(st.row === 8 && st.family.source.coin && st.family.source.coin.txid === j1.authTxid, 'the other device: taken for a noted join (R7), row ' + st.row);
+      const j2 = await SR.executeJoin(c2, await SR.planJoin(c2, Q, { family: st.family }));
+      assert.ok(insOf(j2.createHex)[0] === `${j1.authTxid}:${st.family.source.coin.vout}` && !j2.authHex, 'it joins by spending that payment\'s coin, paying nothing more');
+      await SR.sendJoin(c2, j2);
+      await mined([j1.authTxid, j2.createTxid], 'mined');
+      await leave('left after one-rule case 10');
+      await blockRefuses([j1.createHex], /bad-txns-inputs-missingorspent/, 'the first device\'s record, forced');
+      one.secondDevice = { payment: j1.authTxid, record: j2.createTxid };
+    }
+
+    // 11. R1: nothing is sent unless its note is written and matches the signed bytes.
+    {
+      const a = await coinOf(300_000n);
+      const j = await joinFrom(at(memStore()), P, [a]);
+      const before = (await pool()).length;
+      const differs = await attempt(() => SR.sendJoin(at(memStore()), { ...j, createTxid: j.authTxid }));
+      assert.equal(differs.err, SW.signedDiffers, 'a record whose id is not its bytes\'');
+      const broken = memStore(); broken.setItem = () => { throw new Error('quota'); };
+      const noted = await attempt(() => SR.sendJoin(at(broken), j));
+      assert.equal(noted.err, SW.noteFailed, 'a note that cannot be written');
+      assert.equal((await pool()).length, before, 'nothing sent');
+      one.noteChecks = { differs: differs.err, noted: noted.err };
+    }
+
+    // 12. A move again and a leave again: the loser forced after the winner.
+    {
+      const c = at(memStore());
+      const j = await SR.prepareJoin(c, P);
+      await SR.sendJoin(c, j);
+      await mined([j.authTxid, j.createTxid], 'in pool P');
+      let st = await row(c, 4, 'in pool P');
+      const mp = SR.planMove(c, st.record, Q), m1 = await SR.executeMove(c, mp, st.record);
+      assert.ok(SR.parseTx(m1.rawHex).inputs.every((x) => x.sequence < 0xfffffffe), 'a move the extension builds signals replacement');
+      await SR.sendMove(elsewhere(c), m1, mp);
+      st = await row(c, 3, 'a move taken elsewhere, shown nowhere: Move again, Leave');
+      await produce();
+      const mp2 = SR.planMove(c, st.record, Q), m2 = await SR.executeMove(c, mp2, st.record);
+      assert.notEqual(m2.txid, m1.txid, 'the move again, built a block later');
+      await SR.sendMove(c, m2, mp2);
+      await mined([m2.txid], 'the move again, mined');
+      await blockRefuses([m1.rawHex], /bad-txns-inputs-missingorspent/, 'the first move, forced after');
+      st = await row(c, 4, 'in pool Q');
+      const lp = SR.planLeave(c, st.record), l1 = await SR.executeLeave(c, lp, st.record, own());
+      assert.ok(SR.parseTx(l1.rawHex).inputs.every((x) => x.sequence < 0xfffffffe), 'a leave the extension builds signals replacement');
+      await SR.sendLeave(elsewhere(c), l1, lp);
+      st = await row(c, 3, 'a leave taken elsewhere, shown nowhere: Leave again, Move');
+      await produce();
+      const lp2 = SR.planLeave(c, st.record), l2 = await SR.executeLeave(c, lp2, st.record, own());
+      await SR.sendLeave(c, l2, lp2);
+      await row(c, 2, 'the leave again in the mempool: leaving, waiting for a block');
+      await mined([l2.txid], 'the leave again, mined');
+      await blockRefuses([l1.rawHex], /bad-txns-inputs-missingorspent/, 'the first leave, forced after');
+      engine.forgetOwnTx(l1.txid); engine.forgetOwnTx(m1.txid); await engine.syncFresh();
+      await row(c, 10, 'not in a pool');
+      one.moveLeaveAgain = { move: m2.txid, leave: l2.txid };
     }
   }
+
 }
 
 console.log(JSON.stringify(results, (k, v) => (typeof v === 'bigint' ? v.toString() : v), 2));

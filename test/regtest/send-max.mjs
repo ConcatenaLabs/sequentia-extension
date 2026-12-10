@@ -319,6 +319,49 @@ const drainChecks = (what, x, addr) => {
   results.runs['a payment arriving'] = { arriving, max: m.atoms, inBlock: sum.toString(), figure: fig, drain: m.drain, inputs: t.vin.length, txid };
   log('a payment arriving', JSON.stringify(results.runs['a payment arriving']));
 }
+// A coin from a transaction with one input of someone else's, not in a block: not the wallet's own
+// change (the other side can still replace it), so Send's figure, Max and the staking module's
+// spendsOnlyOwn leave it out; a payment of the wallet's own coins alone is counted at once.
+{
+  await engine.syncFresh(); await payer.sync();
+  const mine = engine.getWollet().utxos().find((u) => u.height() != null && u.unblinded().asset().toString() === policyAsset);
+  const theirs = payer.w.utxos().find((u) => u.height() != null && u.unblinded().asset().toString() === policyAsset);
+  assert.ok(mine && theirs, 'a coin of each, in a block');
+  const v = BigInt(mine.unblinded().value()) + BigInt(theirs.unblinded().value());
+  const to = engine.newAddress(false).address;
+  const fee = 2000n;
+  const b64 = await seq.call('createpsbt', [[
+    { txid: mine.outpoint().txid().toString(), vout: mine.outpoint().vout() },
+    { txid: theirs.outpoint().txid().toString(), vout: theirs.outpoint().vout() }],
+    [{ [to]: Number(v - fee) / COIN }, { fee: Number(fee) / COIN }]]);
+  // The coins' outputs from the chain (witness utxo), so each signer recognises its own input.
+  const filled = await seq.call('utxoupdatepsbt', [b64]);
+  const mineDetailed = new lwk.Pset(filled);
+  await engine.withWollet(async () => mineDetailed.addDetails(engine.getWollet()));
+  // Signed by a plain signer of this wallet's phrase: making the joint payment is the test's, not the
+  // wallet's own signing path, which is not what this case is about.
+  const ours = new lwk.Signer(new lwk.Mnemonic(MNEMONIC), engine.getNetwork()).sign(mineDetailed);
+  const other = new lwk.Pset(filled); other.addDetails(payer.w);
+  ours.combine(payer.s.sign(other));
+  let hex;
+  try { hex = engine.getWollet().finalize(ours).extractTx().toString(); }
+  catch { hex = (await seq.call('finalizepsbt', [ours.toString()])).hex; }
+  const joint = await seq.call('sendrawtransaction', [hex]);
+  await engine.syncFresh();
+  const out = engine.spendableCoins().find((u) => u.outpoint().txid().toString() === joint);
+  assert.ok(out && out.height() == null, 'the wallet holds its coin, not in a block');
+  assert.equal(engine.ownUnconfirmed()(joint), false, 'not the wallet\'s own: one input is someone else\'s');
+  const fig = await ui('sendFigures', { asset: policyAsset });
+  assert.equal(BigInt(fig.arriving), BigInt(out.unblinded().value()), 'Send says it as arriving, in no figure that can be spent');
+  const m = await ui('sendMax', { asset: policyAsset, addr: own });
+  const prep = await ui('prepareSend', { rows: [{ addr: own, amtS: m.amtS, asset: policyAsset, drain: true }] });
+  const { txid } = await ui('confirmSend', { id: prep.id, kind: prep.kind });
+  const t = await seq.call('getrawtransaction', [txid, 1]);
+  assert.ok(!t.vin.some((x) => x.txid === joint), 'Max leaves it out');
+  await mined([joint, txid], 'the joint payment and Max');
+  results.runs['a stranger\'s input'] = { joint, figure: fig, max: m.atoms, maxInputs: t.vin.length };
+  log('a stranger\'s input', JSON.stringify(results.runs['a stranger\'s input']));
+}
 // An asset that is not the fee's: its balance, the fee paid in tSEQ.
 {
   await engine.syncFresh();
