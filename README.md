@@ -151,9 +151,11 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   wallet accepts exactly that one, never counts it as a payment and never shows it
   (`src/drain-shape.js`). Of an asset other than the fee's, Max is its
   balance. A payment the wallet sends counts at once, before a scan shows it; one
-  the explorer has not had at two scans running has left the network, and its
+  the explorer has not had at two scans running is no longer counted, and its
   coins read as the explorer shows them again, except a pool step that a staking
-  note still names, which a node may still mine. Send's figure for an asset counts on the chain what Max counts, so the
+  note still names, which a node may still mine. A node that still holds such a
+  payment refuses a later send of the same coins as a conflict, unless that send
+  pays enough more to replace it. Send's figure for an asset counts on the chain what Max counts, so the
   two cannot differ; someone else's payment not in a block yet is said under it
   as arriving. Default mode offers Max for an asset the wallet holds on the chain, to an
   address in the clear or to a receive code that carries one.

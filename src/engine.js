@@ -73,10 +73,11 @@ function reapplyOwnTxs() { return reapplyUnseen(wollet, _ownTxRing, (hex) => new
 // may still mine them, whatever the explorer shows, so they stay in the replay.
 let keptTxids = () => [];
 export function setKeptTxids(fn) { keptTxids = fn; }
-// An own transaction the explorer has not had at two scans running has left the network (dropped,
+// An own transaction the explorer has not had at two scans running is taken as gone (dropped,
 // replaced, or never taken): it leaves the replay, so the coins it spent, and the change it made, read
 // as the explorer shows them, unless a live staking note names it. One miss is not enough: an
-// explorer that has not caught up yet misses once. -> how many left.
+// explorer that has not caught up yet misses once. A node that does still hold it refuses a later
+// send of those coins as a conflict, unless that send pays enough more to replace it. -> how many left.
 async function pruneOwnTxs() {
   const replayed = _ownTxRing.map((e) => { try { return new Transaction(e.hex).txid().toString(); } catch { return null; } }).filter(Boolean);
   if (!replayed.length) return 0;
