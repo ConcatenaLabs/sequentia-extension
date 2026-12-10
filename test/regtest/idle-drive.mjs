@@ -747,7 +747,9 @@ async function main() {
     await page.click('[data-tab=stake]');
     const head = SW.unsureStep('join', '\u0000', '\u0001').split('\u0000')[0];
     const status = await page.waitFor(`(() => { const t = (document.querySelector('#stakeStatus')||{}).textContent || ''; return t.startsWith(${JSON.stringify(head)}) ? t : ''; })()`, 120000);
-    check('H: the card says the join could not be confirmed as sent, with the pool and until when', status.startsWith(head + 'Pool ' + P.slice(0, 8)) && status.includes('Pool steps wait until that is known, or until about '), status);
+    // The shared sentence around its pool and its date, as the words give it.
+    const [, mid] = SW.unsureStep('join', '\u0000', '\u0001').split(/\u0000|\u0001/);
+    check('H: the card says the wallet cannot tell whether the network has the join, with the pool and until when', status.startsWith(head + 'Pool ' + P.slice(0, 8)) && status.includes(mid), status);
     check('H: the way out, a button under the status', await page.eval("!!document.querySelector('#stakeWayOut:not(.hide) #btnSendAllHome')"));
     check('H: no pool step offered', await page.eval("document.querySelector('#btnDelegate').disabled"));
     await shot(page, 'H1-join-not-confirmed-sent');
