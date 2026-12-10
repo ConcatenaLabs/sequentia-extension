@@ -166,3 +166,59 @@ test('a refusal reaches the staking module in the explorer\'s own words; anythin
   assert.equal(explorerWords('Failed to fetch'), 'Failed to fetch', 'no answer stays no answer');
   assert.equal(SR.answerClass(new Error(explorerWords('Failed to fetch'))).kind, 'unknown');
 });
+
+// An explorer passes a node's refusal on in one of two forms: its last line ("insufficient fee, …"),
+// or as JSON ("sendrawtransaction RPC error: {"code":-26,"message":"…"}"); the kit's client wraps
+// either as "<url>/tx returned HTTP 400: …". Both go through the host's two points where a refusal
+// passes, run here as written: the staking ctx's broadcast (src/staking.js), whose error the module
+// reads, and the popup's wayOutWords, for the way out. A conflict in either form gives R5's sentence.
+test('a refusal in either form reaches the module whole; a conflict in either gives R5\'s sentence', async () => {
+  const fs = await import('node:fs');
+  const { explorerWords } = await import('../src/stake-texts.js');
+  const { STAKE_WORDS } = await import('../vendor/stake-words.js');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const popup = fs.readFileSync(new URL('../popup/popup.js', import.meta.url), 'utf8');
+  const records = fs.readFileSync(new URL('../vendor/stake-records.js', import.meta.url), 'utf8');
+  const slice = (src, from, to) => { const a = src.indexOf(from); assert.ok(a >= 0, from); const b = src.indexOf(to, a); assert.ok(b > a, to); return src.slice(a, b + to.length); };
+  // The ctx's broadcast, as written.
+  const bc = slice(staking, 'broadcast: async (hex) => {', '\n    },').replace(/^broadcast: /, '').replace(/,$/, '');
+  const broadcastVia = (thrown) => new Function('broadcastOwnHex', 'explorerWords', `return ${bc};`)(async () => { throw thrown; }, explorerWords);
+  // The module's reading of a failed send, as written (sendFailed), with a store to keep its sentence.
+  const sf = slice(records, 'function sendFailed(ctx, kind, e, tip){', '\n}\n');
+  const kept = new Map();
+  const sendFailed = new Function('answerClass', 'STAKE_WORDS', 'reasonWords', 'writeStore', 'answerKey', `${sf}\nreturn sendFailed;`)(
+    SR.answerClass, STAKE_WORDS, (w) => w, (ctx, k, v) => kept.set(k, v), () => 'answer');
+  // The popup's way-out reading, as written, the way out just pressed.
+  const wo = slice(popup, 'function wayOutWords(e) {', '\n}\n');
+  const wayOutWords = new Function('wayOutAt', 'WAY_OUT_MS', 'answerClass', 'explorerWords', 'SW', `${wo}\nreturn wayOutWords;`)(
+    Date.now(), 600_000, SR.answerClass, explorerWords, STAKE_WORDS);
+
+  const line = 'insufficient fee, rejecting replacement abc; new feerate 0.00002005 RFU/kvB <= old feerate 0.00002005 RFU/kvB';
+  const forms = {
+    'its last line': line,
+    'as JSON': `sendrawtransaction RPC error: {"code":-26,"message":"${line}"}`,
+  };
+  for (const [name, form] of Object.entries(forms)) {
+    const kit = `https://sequentiatestnet.com/api/tx returned HTTP 400: ${form}`;
+    let e; try { await broadcastVia(new Error(kit))('00'); } catch (x) { e = x; }
+    assert.equal(e.message, form, `${name}: the module gets the explorer's words, whole`);
+    const a = SR.answerClass(e);
+    assert.equal(a.kind, 'conflict', `${name}: read as the network holding an earlier step`);
+    assert.equal(a.words, line, `${name}: the node's words`);
+    kept.clear();
+    const out = sendFailed({}, 'join', e, 7);
+    assert.equal(out.message, STAKE_WORDS.earlierHeld, `${name}: R5's sentence for a pool step`);
+    assert.deepEqual(kept.get('answer'), { text: STAKE_WORDS.earlierHeld, tip: 7 }, `${name}: kept until a later block`);
+    assert.equal(wayOutWords(new Error(kit)), STAKE_WORDS.earlierHeld, `${name}: R5's sentence for the way out`);
+    // A refusal that is not a conflict, in the same form: read as refused, not as no answer.
+    const bad = form.replace(line, 'bad-txns-inputs-missingorspent');
+    let r; try { await broadcastVia(new Error(`https://x/api/tx returned HTTP 400: ${bad}`))('00'); } catch (x) { r = x; }
+    assert.deepEqual(SR.answerClass(r), { kind: 'refused', words: 'bad-txns-inputs-missingorspent' }, `${name}: a refusal`);
+    assert.equal(wayOutWords(new Error(`https://x/api/tx returned HTTP 400: ${bad}`)), null, `${name}: not R5's sentence`);
+  }
+  // An error with no explorer answer passes as it was, and is no answer.
+  const none = new Error('Failed to fetch');
+  let n; try { await broadcastVia(none)('00'); } catch (x) { n = x; }
+  assert.equal(n, none);
+  assert.equal(sendFailed({}, 'join', n, 7).code, 'no-answer');
+});

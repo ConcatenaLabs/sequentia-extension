@@ -1151,12 +1151,17 @@ const HELD_WORDS = /already in (?:the )?(?:block ?chain|mempool|utxo set)|txn-al
 // many, one adding an unconfirmed input. Each line starts with its reason.
 const CONFLICT_WORDS = /^(?:txn-mempool-conflict|bip125-replacement-disallowed|insufficient fee|too many potential replacements|replacement-adds-unconfirmed)\b|rejecting replacement|not enough additional fees/i;
 const NODE_WORDS = /^(?:bad-|txn-|bip125-|non-mandatory-|mandatory-|min relay fee|mempool min fee|insufficient fee|rejecting replacement|not enough additional fees|replacement-adds-unconfirmed|too many potential replacements|too-long-mempool-chain|non-final|non-BIP68-final|dust|tx-size|version|scriptpubkey|scriptsig|multi-op-return|TX decode failed|missing-inputs|absurdly-high-fee|max-fee-exceeded|Fee exceeds maximum)/i;
+// An explorer that passes the node's error on as JSON says "sendrawtransaction RPC error:
+// {"code":-26,"message":"…"}".
+const JSONED = /RPC error:? (\{[\s\S]*\})\s*$/;
 export function answerClass(e){
   const m = String((e && e.message) || e || '').trim();
   const c = CODED.exec(m);
   let words = m;
-  const code = c ? Number(c[1]) : null;
+  let code = c ? Number(c[1]) : null;
   if (c) words = c[2].trim();
+  const j = !c && JSONED.exec(m);
+  if (j) try { const o = JSON.parse(j[1]); if (Number.isInteger(o.code) && typeof o.message === 'string'){ code = o.code; words = o.message.trim(); } } catch {}
   if (code === -27 || HELD_WORDS.test(words)) return { kind: 'held', words };
   if (code != null && code !== -26 && code !== -25 && code !== -22) return { kind: 'unknown', words };
   if (code == null){
