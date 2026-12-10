@@ -119,6 +119,13 @@ test('a note written under the earlier rules is migrated by one rule, or dropped
                     [`${SR.EARLIER_RECORDS_KEY}.${A}`]: JSON.stringify([{ ...oldJoin({ txid: M }), pay: null, payIns: [] }]) });
   await migrateOldNotes(ctxOf(base, explorer({})));
   assert.equal(noteOf(base).txid, M, 'the coinless note dropped; the one that names its coin kept');
+  // The module reads the migrated notes from the earlier build's two values once, then keeps them as
+  // one value: a coinless note left unmigrated would make every reading "could not read".
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify(oldJoin()),
+                    [`${SR.EARLIER_RECORDS_KEY}.${A}`]: JSON.stringify([{ txid: M, expiry: 9, at: 1, kind: 'join', signer: B, sent: true }]) });
+  assert.deepEqual(SR.liveNoteTxids(ctxOf(base, null)), [], 'before: one coinless note makes the notes unreadable');
+  await migrateOldNotes(ctxOf(base, explorer({ [`/tx/${C}/status`]: { confirmed: true } })));
+  assert.deepEqual(SR.liveNoteTxids(ctxOf(base, null)), [T], 'after: readable, the coinless one gone');
   // A note already under the rule is not touched; nothing is asked.
   base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify({ ...oldJoin(), pay: null, payIns: [] }) });
   assert.equal(await migrateOldNotes(ctxOf(base, async () => { throw new Error('asked'); })), 0);

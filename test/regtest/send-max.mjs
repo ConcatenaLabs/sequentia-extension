@@ -30,6 +30,7 @@ const COIN = 100_000_000;
 const UNBONDING = 5;
 const PARENT_GENESIS = '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206';
 const log = (...a) => console.log('[send-max]', ...a);
+const attempt = async (f) => { try { return { ok: await f() }; } catch (e) { return { err: String(e && e.message || e) }; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- nodes -----------------------------------------------------------------
@@ -361,6 +362,34 @@ const drainChecks = (what, x, addr) => {
   await mined([joint, txid], 'the joint payment and Max');
   results.runs['a stranger\'s input'] = { joint, figure: fig, max: m.atoms, maxInputs: t.vin.length };
   log('a stranger\'s input', JSON.stringify(results.runs['a stranger\'s input']));
+}
+// An own payment a node holds while the explorer lags behind it. After two scans without it the
+// wallet drops it from the replay of its own sends, and its coins read as the explorer shows them. A
+// later send of those coins is refused by the node that holds the first (a conflict): nothing is sent,
+// the person reads the refusal, and once the explorer shows the first payment the wallet reads it
+// again. Nothing is lost: the first payment stands, and the balance is what it would have been.
+{
+  await engine.syncFresh();
+  const before = BigInt(((await engine.balances()).seq || {})[policyAsset] || '0');
+  const p = await ui('prepareSend', { rows: [{ addr: payerAddr, amtS: '2', asset: policyAsset }] });
+  const { txid: held } = await ui('confirmSend', { id: p.id, kind: p.kind });
+  shim.hideTx(held);
+  await engine.syncFresh(); await engine.syncFresh();
+  assert.equal(engine.seqTxHeld(held), false, 'two scans without it: out of the replay');
+  const m = await ui('sendMax', { asset: policyAsset, addr: own });
+  const prep = await ui('prepareSend', { rows: [{ addr: own, amtS: m.amtS, asset: policyAsset, drain: true }] });
+  const sent = await attempt(() => ui('confirmSend', { id: prep.id, kind: prep.kind }));
+  const { explorerWords } = await import(pathToFileURL(path.join(ROOT, 'src/stake-texts.js')).href);
+  const SRm = await import(pathToFileURL(path.join(ROOT, 'vendor/stake-records.js')).href);
+  log('a later send of its coins, the node\'s answer as the popup gets it: ' + sent.err);
+  assert.ok(sent.err && SRm.answerClass(new Error(explorerWords(sent.err))).kind === 'conflict', 'refused by the node that holds the first: ' + (sent.err || 'sent'));
+  shim.hideTx(held, false);
+  await mined([held], 'the first payment, mined');
+  await engine.syncFresh();
+  const after = BigInt(((await engine.balances()).seq || {})[policyAsset] || '0');
+  const fee = (await seq.call('getrawtransaction', [held, 1])).vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((n, o) => n + BigInt(Math.round(o.value * COIN)), 0n);
+  assert.equal(before - after, 2n * BigInt(COIN) + fee, 'the first payment stands; nothing else left the wallet');
+  results.runs['an own payment the explorer lags behind'] = { held, refusal: sent.err, paid: String(before - after) };
 }
 // An asset that is not the fee's: its balance, the fee paid in tSEQ.
 {
