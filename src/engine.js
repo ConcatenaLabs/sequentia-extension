@@ -77,8 +77,9 @@ export function setKeptTxids(fn) { keptTxids = fn; }
 // replaced, or never taken): it leaves the replay, so the coins it spent, and the change it made, read
 // as the explorer shows them, unless a live staking note names it. One miss is not enough: an
 // explorer that has not caught up yet misses once. -> how many left.
-async function pruneOwnTxs(replayed) {
-  if (!replayed || !replayed.length) return 0;
+async function pruneOwnTxs() {
+  const replayed = _ownTxRing.map((e) => { try { return new Transaction(e.hex).txid().toString(); } catch { return null; } }).filter(Boolean);
+  if (!replayed.length) return 0;
   let kept = [];
   try { kept = keptTxids() || []; } catch { kept = []; }
   let gone = 0;
@@ -273,12 +274,11 @@ export async function sync() {
   _syncing = (async () => {
     try {
       const upd = await withWollet(() => client.fullScan(wollet));
-      let replayed = [];
       if (upd) {
-        await withWollet(async () => { wollet.applyUpdate(upd); replayed = reapplyOwnTxs() || []; });
+        await withWollet(async () => { wollet.applyUpdate(upd); reapplyOwnTxs(); });
       }
       // Those the explorer no longer has leave the replay; the wallet is then read again without them.
-      if (await pruneOwnTxs(replayed)) {
+      if (await pruneOwnTxs()) {
         const again = await withWollet(() => client.fullScan(wollet));
         if (again) await withWollet(async () => { wollet.applyUpdate(again); reapplyOwnTxs(); });
       }
@@ -762,8 +762,11 @@ export async function confirmSend(id) {
       const signed = signer.sign(e.pset);
       const finalized = wollet.finalize(signed);
       const t = await client.broadcast(finalized);
-      try { wollet.applyTransaction(finalized); } catch {}
-      noteOwnTx(finalized);
+      // The wallet holds what it sent at once, and the replay keeps it: both take the transaction
+      // (finalize answers a PSET).
+      const tx = finalized.extractTx();
+      try { wollet.applyTransaction(tx); } catch {}
+      noteOwnTx(tx);
       return t;
     });
     sync().catch(() => {});
@@ -798,8 +801,9 @@ export async function sendToAddress({ chain, asset, amount, address }) {
     const signed = signer.sign(pset);
     const finalized = wollet.finalize(signed);
     const txid = await client.broadcast(finalized);
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    try { wollet.applyTransaction(tx); } catch {}
+    noteOwnTx(tx);
     return { txid: txid.toString() };
   });
 }
@@ -823,9 +827,10 @@ export async function sweepCredit(asset, amount) {
     const signed = signer.sign(pset);
     const finalized = cw.finalize(signed);
     const txid = await client.broadcast(finalized);
-    try { cw.applyTransaction(finalized); } catch {}
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    try { cw.applyTransaction(tx); } catch {}
+    try { wollet.applyTransaction(tx); } catch {}
+    noteOwnTx(tx);
     return { txid: txid.toString() };
   });
 }
@@ -910,8 +915,9 @@ async function speedUpSeq(txid, targetKvb) {
     b = hex === POLICY_HEX ? b.feeRate(rate) : b.feeRate(rate).feeAsset(new AssetId(hex), A.feeRateFor(hex));
     const finalized = wollet.finalize(signer.sign(b.finish(wollet)));
     const child = (await client.broadcast(finalized)).toString();
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    try { wollet.applyTransaction(tx); } catch {}
+    noteOwnTx(tx);
     return { child, feeAsset: hex };
   });
 }

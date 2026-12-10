@@ -373,8 +373,12 @@ const drainChecks = (what, x, addr) => {
   const before = BigInt(((await engine.balances()).seq || {})[policyAsset] || '0');
   const p = await ui('prepareSend', { rows: [{ addr: payerAddr, amtS: '2', asset: policyAsset }] });
   const { txid: held } = await ui('confirmSend', { id: p.id, kind: p.kind });
+  assert.equal(engine.seqTxHeld(held), true, 'held by the wallet at once, before any scan');
+  await engine.syncFresh();   // the scan the send starts by itself, done while the explorer shows it
   shim.hideTx(held);
-  await engine.syncFresh(); await engine.syncFresh();
+  await engine.syncFresh();
+  assert.equal(engine.seqTxHeld(held), true, 'one scan without it: still held (one miss is not enough)');
+  await engine.syncFresh();
   assert.equal(engine.seqTxHeld(held), false, 'two scans without it: out of the replay');
   const m = await ui('sendMax', { asset: policyAsset, addr: own });
   const prep = await ui('prepareSend', { rows: [{ addr: own, amtS: m.amtS, asset: policyAsset, drain: true }] });

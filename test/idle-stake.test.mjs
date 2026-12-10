@@ -318,7 +318,8 @@ test('an own transaction the explorer has lost twice leaves the replay, unless a
   const prune = fn(eng, 'async function pruneOwnTxs(');
   assert.match(prune, /if \(status === 404\) e\.misses = \(e\.misses \|\| 0\) \+ 1;\n\s*else if \(status === 200\) e\.misses = 0;/, 'one miss is not enough');
   assert.match(prune, /if \(\(e\.misses \|\| 0\) >= 2 && !kept\.includes\(txid\)\) gone \+= forgetOwnTx\(txid\);/);
-  assert.match(fn(eng, 'export async function sync('), /if \(await pruneOwnTxs\(replayed\)\) \{\n\s*const again = await withWollet\(\(\) => client\.fullScan\(wollet\)\);/, 'read again without them at once');
+  assert.match(fn(eng, 'export async function sync('), /if \(await pruneOwnTxs\(\)\) \{\n\s*const again = await withWollet\(\(\) => client\.fullScan\(wollet\)\);/, 'read again without them at once');
+  assert.match(prune, /const replayed = _ownTxRing\.map/, 'every replayed send, at every scan');
   assert.match(staking, /setKeptTxids\(\(\) => \{ try \{ return stakeRecords\.liveNoteTxids\(stakeCtx\(\)\); \} catch \{ return \[\]; \} \}\);/);
 });
 
@@ -326,5 +327,7 @@ test('a send of the Send screen joins the replay of the wallet\'s own sends, as 
   const eng = read('src/engine.js');
   const note = fn(eng, 'function noteOwnTx(');
   assert.match(note, /const tx = finalized && typeof finalized\.extractTx === 'function' \? finalized\.extractTx\(\) : finalized;/, 'a finalized PSET is kept as its transaction');
-  assert.match(fn(eng, 'export async function confirmSend('), /noteOwnTx\(finalized\);/);
+  // Held at once and kept, as the transaction: the kit takes a transaction, not the PSET finalize answers.
+  assert.match(fn(eng, 'export async function confirmSend('), /const tx = finalized\.extractTx\(\);\n\s*try \{ wollet\.applyTransaction\(tx\); \} catch \{\}\n\s*noteOwnTx\(tx\);/);
+  assert.doesNotMatch(eng + read('src/dex.js'), /applyTransaction\(finalized\)/, 'no send hands the kit the PSET');
 });

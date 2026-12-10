@@ -189,8 +189,10 @@ export async function liftSameChain(o, q, fee, { mount = 'chain', confidential =
     const strippedB64 = stripBip32(signed.toString());
     const finalized = wollet.finalize(new Pset(strippedB64));
     const txid = await client.broadcast(finalized);
-    try { wollet.applyTransaction(finalized); } catch {}
-    engine.noteOwn(finalized);
+    // Held at once and kept for the replay, as its transaction (finalize answers a PSET).
+    const tx = finalized.extractTx();
+    try { wollet.applyTransaction(tx); } catch {}
+    engine.noteOwn(tx);
     return { transaction: strippedB64, txid: txid.toString() };
   });
   // lift resolves to the settled txid.
