@@ -14,8 +14,11 @@
 //               scan the credits' coin is gone and the payment is the wallet's; a scan made while
 //               the explorer does not show the sweep yet counts the amount once, not twice;
 //  beaten       a send replaced by another device with the same phrase (the same coin, a higher
-//               fee): once the explorer has not had it at two reads a minute apart, it leaves the
-//               list of own sends, its change no longer counts, and History says it was dropped.
+//               fee): at the scan that returns the replacement it leaves the list of own sends;
+//               its change and the coin both spent do not count, and History says it was replaced;
+//  gone         a send the explorer stops showing: after two reads of /tx/<txid> a minute apart it
+//               leaves the list and History says it was dropped; from the next scan that brings
+//               anything new its coin counts again.
 //
 //   SEQUENTIAD=/path/to/sequentiad PORT_BASE=<first of 6 free ports> node test/regtest/send-held.mjs [case …]
 //
@@ -234,20 +237,38 @@ try {
     const by = await call('sendrawtransaction', [await ownHex(w2, other2, 5n * BigInt(COIN), [coin])]);
     say(`beaten: ${first} replaced on the node by ${by} (the same coin ${coin}, a higher fee)`);
     assert.ok(!(await call('getrawmempool')).includes(first), 'the node no longer has the first');
-    await engine.sync();                              // the first read of /tx/<first>: a miss
-    await sleep(61_000);
-    await engine.sync();                              // the second, a minute later: gone
-    const row = engine.seqHistory().find((r) => r.txid === first);
-    assert.ok(row && row.dropped === 'gone' && !row.height, 'History says it was dropped: ' + JSON.stringify(row));
-    // The kit's scan drops a transaction the explorer no longer has only in a scan that brings
-    // something new (the next block at the latest): the next block, then a scan.
-    await mine(1);
-    await engine.sync();
+    await engine.sync();                              // the scan that returns the replacement
     const coins = held();
     assert.ok(![...coins].some((c) => c.startsWith(first + ':')), 'its change no longer counts');
+    assert.ok(!coins.has(coin), `the coin both spent (${coin}) is not counted: the replacement spends it`);
     assert.ok([...coins].some((c) => c.startsWith(by + ':')), 'the replacement\'s change does');
-    assert.ok(engine.seqHistory().find((r) => r.txid === first)?.dropped === 'gone', 'History still says it was dropped');
-    say(`beaten: after two reads a minute apart, ${first} left the list and History says it was dropped; after the next block its change no longer counts`);
+    const row = engine.seqHistory().find((r) => r.txid === first);
+    assert.ok(row && row.dropped === 'replaced' && !row.height, 'History says it was replaced: ' + JSON.stringify(row));
+    await mine(1); await engine.sync();
+    assert.ok(!held().has(coin) && ![...held()].some((c) => c.startsWith(first + ':')), 'and so after the next block');
+    say(`beaten: at the scan that returned the replacement, ${first} left the list and History says it was replaced; its change and the coin both spent do not count`);
+  });
+  await kase('gone', async () => {
+    // A send the node holds and the explorer stops showing (as one that left every mempool would read).
+    const { txid: g } = await engine.sendToAddress({ chain: 'seq', asset: X, amount: String(COIN), address: other });
+    const ins = await spends(g);
+    await engine.sync();
+    shim.hideTx(g);
+    await engine.sync();                              // the first read of /tx/<g>: a miss
+    assert.ok([...held()].some((c) => c.startsWith(g + ':')), 'one miss: still held');
+    await sleep(61_000);
+    await engine.sync();                              // the second, a minute later: gone
+    const row = engine.seqHistory().find((r) => r.txid === g);
+    assert.ok(row && row.dropped === 'gone' && !row.height, 'History says it was dropped: ' + JSON.stringify(row));
+    // The kit lets it go at the next scan that brings anything new: a payment arriving.
+    await wcall('sendtoaddress', { address: engine.currentAddress(false).address, amount: 1, assetlabel: X, fee_asset_label: 'bitcoin' });
+    await engine.sync();
+    const coins = held();
+    assert.ok(![...coins].some((c) => c.startsWith(g + ':')), 'its change no longer counts');
+    for (const c of ins) assert.ok(coins.has(c), `the coin it spent (${c}) counts again`);
+    say(`gone: after two reads a minute apart ${g} left the list, History says it was dropped, and from the next scan with something new its coin counts again`);
+    shim.hideTx(g, false);
+    await mine(1);
   });
   if (failures.length) throw new Error('failed: ' + failures.join(', '));
   await engine.sync();

@@ -370,9 +370,12 @@ token (already public in sequentia-web-wallet) — not a secret.
   Every Sequentia broadcast of the wallet's goes through `broadcastOwn` (`src/engine.js`): the
   transaction is extracted first, sent, then applied (the kit takes a Transaction, never a
   PSET) and kept in the list of own sends. A scan and its apply are one `withWollet` job
-  (`scanInto`): a send between the two makes the kit refuse the update. Own sends the explorer
-  no longer has leave the list after two 404s at `/tx/<txid>` a minute apart (`src/own-sends.js`;
-  `/tx/<txid>/status` answers 200 for any id).
+  (`scanInto`): a send between the two makes the kit refuse the update. An own send leaves the
+  list when a held transaction in a block, or not of the list, spends one of its inputs
+  (`dropBeaten`: the vendored `own-txs.js` one once it offers it, `src/own-sends.js` until then),
+  or after two 404s at `/tx/<txid>` a minute apart (`/tx/<txid>/status` answers 200 for any id).
+  Re-applying a replaced send over its replacement can leave the kit counting the coin both spend
+  once the replaced one is deleted, so it must leave the list as soon as the replacement is held.
 - A site's `signPset` for each hash type on a private chain (signed as shown or refused
   before any approval; a resting order completed by a second party):
   `SEQUENTIAD=… PORT_BASE=… [CHROME=…] node test/regtest/signpset-scope.mjs [evidence-dir]`.
