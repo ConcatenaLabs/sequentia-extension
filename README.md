@@ -306,8 +306,8 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   blocks past that, **Return to wallet** puts it back in the balance. The steps
   have Ambra's and the web wallet's names (`vendor/stake-words.js`).
 - **Staking pool delegation** — the Stake tab lends an existing stake's weight
-  to a pool (**Join this pool**), moves it to another pool (**Move to this
-  pool**), and takes it back (**Leave this pool**). The staked coins never move.
+  to a pool (**Join**), moves it to another pool (**Move**), and takes it back
+  (**Leave**). The staked coins never move.
   The pool list is in the same order the idle-stake question suggests pools in:
   pools that stay under a third of all stake with this wallet's stake in them
   first, those producing their share first, the smallest first; a pool that
