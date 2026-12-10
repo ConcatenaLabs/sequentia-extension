@@ -54,9 +54,12 @@ export function withWollet(fn) {
 
 // ---- own-tx ring: re-apply recent own broadcasts after every scan Update ----
 const _ownTxRing = [];
+// `finalized`: a transaction, or a finalized PSET (whose text is base64, not the transaction): the
+// transaction is kept, as its bytes.
 function noteOwnTx(finalized) {
   try {
-    const hex = finalized && finalized.toString ? String(finalized.toString()) : null;
+    const tx = finalized && typeof finalized.extractTx === 'function' ? finalized.extractTx() : finalized;
+    const hex = tx && tx.toString ? String(tx.toString()) : null;
     if (!hex || !/^[0-9a-f]+$/i.test(hex)) return;
     _ownTxRing.push({ hex, at: Date.now() });
     while (_ownTxRing.length > 32) _ownTxRing.shift();

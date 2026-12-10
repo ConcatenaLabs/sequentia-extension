@@ -1270,6 +1270,15 @@ if (MODE === 'block-one') {
       for (let n = 0; ; n++) { try { return await mined(ids, what); } catch (e) { if (n > 30 || !/signs no other block there|no block/i.test(String(e && e.message))) throw e; await sleep(1000); } }
     };
 
+    // R7's question to the wallet: a payment it has not read is "cannot tell yet" (null), after a
+    // scan, never "not ours"; its own, read, is its own.
+    assert.equal(await ctxWith({}).spendsOnlyOwn('ab'.repeat(32)), null, 'a payment this wallet has not read: cannot tell yet');
+    {
+      const p0 = await ui('prepareSend', { rows: [{ addr: own(), amtS: '1', asset: policyAsset }] });
+      const { txid: t0 } = await ui('confirmSend', { id: p0.id, kind: p0.kind });
+      assert.equal(await ctxWith({}).spendsOnlyOwn(t0), true, 'its own payment, every input its own: its own');
+      await mined([t0], 'an own payment');
+    }
     // Rows 10 and 1.
     await row(at(memStore()), 10, 'not in a pool');
     await row(at(memStore(), { esplora: async () => { throw new Error('down'); } }), 1, 'the explorer does not answer: could not read');
@@ -1321,6 +1330,8 @@ if (MODE === 'block-one') {
       const card = await stateNow();
       assert.equal(card.row, 9, 'the card: the network has not shown this join (row ' + card.row + ')');
       assert.ok(engine.seqTxHeld(pay), 'a transaction a live note names stays in the replay: a node may still hold it');
+      await engine.syncFresh(); await engine.syncFresh();
+      assert.ok(engine.seqTxHeld(pay), 'even after two scans without it at the explorer: a live note names it');
       // Join again, pressed in the same block: its payment is planned and signed from the explorer's
       // view (the family out of the replay for that alone), and it is that step, sent again.
       const again = await joinVia(P);

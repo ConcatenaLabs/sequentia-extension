@@ -321,3 +321,10 @@ test('an own transaction the explorer has lost twice leaves the replay, unless a
   assert.match(fn(eng, 'export async function sync('), /if \(await pruneOwnTxs\(replayed\)\) \{\n\s*const again = await withWollet\(\(\) => client\.fullScan\(wollet\)\);/, 'read again without them at once');
   assert.match(staking, /setKeptTxids\(\(\) => \{ try \{ return stakeRecords\.liveNoteTxids\(stakeCtx\(\)\); \} catch \{ return \[\]; \} \}\);/);
 });
+
+test('a send of the Send screen joins the replay of the wallet\'s own sends, as its transaction', () => {
+  const eng = read('src/engine.js');
+  const note = fn(eng, 'function noteOwnTx(');
+  assert.match(note, /const tx = finalized && typeof finalized\.extractTx === 'function' \? finalized\.extractTx\(\) : finalized;/, 'a finalized PSET is kept as its transaction');
+  assert.match(fn(eng, 'export async function confirmSend('), /noteOwnTx\(finalized\);/);
+});
