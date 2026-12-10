@@ -160,7 +160,7 @@ export async function prepareOnchainFill({ mount = 'chain', base, quote, offerId
 // explicit coins; on the confidential book, blinded. Resolves to the txid.
 export async function liftSameChain(o, q, fee, { mount = 'chain', confidential = false } = {}) {
   seqob.setSeqobBase(MOUNTS[mount]);
-  const wollet = engine.getWollet(), signer = engine.getSigner(), client = engine.getClient();
+  const wollet = engine.getWollet(), signer = engine.getSigner();
   // Transparent by default: on the on-chain book the swap receives at the
   // usual (unconfidential) address and every output of this wallet's half is
   // explicit; the confidential book receives at the blinded form, which the
@@ -187,11 +187,9 @@ export async function liftSameChain(o, q, fee, { mount = 'chain', confidential =
     pset.addDetails(wollet);
     const signed = signer.sign(pset);
     const strippedB64 = stripBip32(signed.toString());
-    const finalized = wollet.finalize(new Pset(strippedB64));
-    const txid = await client.broadcast(finalized);
-    const tx = finalized.extractTx();
-    engine.holdOwnSend(wollet, tx);
-    engine.noteOwn(tx);
+    // Sent and held at once (engine.broadcastOwn): the coins it spent leave the wallet's view and
+    // what it pays the wallet joins it, before any scan.
+    const txid = await engine.broadcastOwn(wollet.finalize(new Pset(strippedB64)).extractTx());
     return { transaction: strippedB64, txid: txid.toString() };
   });
   // lift resolves to the settled txid.

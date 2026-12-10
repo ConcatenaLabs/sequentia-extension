@@ -146,6 +146,11 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   parent): by itself in default mode once it has waited two blocks, and with a **Speed up**
   button in developer mode. A coin received out of round is refreshed at the next round by
   itself in default mode, wherever the operator can fund it; it still pays meanwhile.
+  A Sequentia transaction the wallet sends counts at once, before a scan shows it: the coins
+  it spent leave the balance and its change joins it. A send the explorer has not had at two
+  reads a minute apart (evicted, or replaced by another device with the same phrase) is said
+  in History as dropped by the network, and its coins count again from the next scan that
+  brings anything new.
 - **Lightning** — send and receive BTC and fee-priced Sequentia assets over
   the hosted SeqLN rail (Tier-2: keyless hosted nodes, this device co-signs
   everything; the LSP can route but never move funds), plus non-custodial
@@ -547,11 +552,17 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   receive address, so one phrase is one wallet in every Sequentia wallet); the
   faucet card reads which assets the wallet has received, says so on their buttons,
   and shows a refusal in the faucet's own words.
-- A send held at once, on a private chain:
-  `SEQUENTIAD=… PORT_BASE=… node test/regtest/send-held.mjs`. After the Send screen, a
-  plain send and Speed up, the wallet's coins read before any scan hold none of the coins
-  the send spent and hold its change: every send hands the kit the transaction itself
-  (`holdOwnSend` in `src/engine.js`), never the finalized PSET.
+- Sends held at once, on a private chain:
+  `SEQUENTIAD=… PORT_BASE=… node test/regtest/send-held.mjs [case …]`. The Send screen,
+  a plain send, Speed up, a send confirmed during a scan, a transaction broadcast as hex,
+  the maker-credit sweep and a send replaced by another device, each read before any scan
+  has applied. Every Sequentia broadcast of the wallet's goes through `broadcastOwn` in
+  `src/engine.js`, which extracts the transaction before anything is sent and then holds it:
+  `confirmSend` (the Send screen), `sendToAddress`, `sweepCredit` (in both the wallet and the
+  maker credits), Speed up, `broadcastRaw` (a PSET or hex: a site's transaction, a contract
+  spend, a staking step) and a same-chain DEX fill (`src/dex.js`); covenant fills and refunds
+  hold theirs in `vendor/covenant-fill-host.js`. The DEX fill is also read before any scan in
+  `test/regtest/interactive-maker.mjs honest`.
 - Icons: `node scripts/gen-icons.mjs`
 - Rebuild the SWK wasm (needs the SWK checkout + clang):
   ```sh
