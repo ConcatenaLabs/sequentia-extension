@@ -383,12 +383,15 @@ const drainChecks = (what, x, addr) => {
   assert.equal(engine.seqTxHeld(held), true, 'a second read within the minute: still held');
   await new Promise((r) => setTimeout(r, 61_000));
   await engine.syncFresh();                           // a second read a minute later: out of the list
-  // The next scan that brings anything new (a payment arriving) lets it go.
-  await payer.sync();
-  const tip = engine.getNetwork().txBuilder().addExplicitRecipient(new lwk.Address(own), BigInt(COIN) / 2n, new lwk.AssetId(policyAsset)).feeRate(2000).finish(payer.w);
-  await payer.c.broadcast(payer.w.finalize(payer.s.sign(tip)));
+  // The next scan that brings anything new (a block, which the node is told to make without the
+  // first payment, so that it still holds it unconfirmed) lets it go.
+  await seq.call('prioritisetransaction', [held, 0, -100000000]);
+  const emptyish = await produce();
+  assert.ok(!emptyish.txids.includes(held), 'the block leaves the first payment out');
+  await seq.call('prioritisetransaction', [held, 0, 100000000]);
   await engine.syncFresh();
   assert.equal(engine.seqTxHeld(held), false, 'two reads a minute apart, then a scan with something new: out of the list');
+  assert.ok((await seq.call('getrawmempool')).includes(held), 'and the node still holds it unconfirmed');
   const m = await ui('sendMax', { asset: policyAsset, addr: own });
   const prep = await ui('prepareSend', { rows: [{ addr: own, amtS: m.amtS, asset: policyAsset, drain: true }] });
   const sent = await attempt(() => ui('confirmSend', { id: prep.id, kind: prep.kind }));
@@ -401,7 +404,7 @@ const drainChecks = (what, x, addr) => {
   await engine.syncFresh();
   const after = BigInt(((await engine.balances()).seq || {})[policyAsset] || '0');
   const fee = (await seq.call('getrawtransaction', [held, 1])).vout.filter((o) => o.scriptPubKey.type === 'fee').reduce((n, o) => n + BigInt(Math.round(o.value * COIN)), 0n);
-  assert.equal(before - after, 2n * BigInt(COIN) + fee - BigInt(COIN) / 2n, 'the first payment stands; nothing else left the wallet (and the half tSEQ arrived)');
+  assert.equal(before - after, 2n * BigInt(COIN) + fee, 'the first payment stands; nothing else left the wallet');
   results.runs['an own payment the explorer lags behind'] = { held, refusal: sent.err, paid: String(before - after) };
 }
 // An asset that is not the fee's: its balance, the fee paid in tSEQ.
