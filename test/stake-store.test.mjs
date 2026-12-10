@@ -3,7 +3,7 @@
 // to the wallet it belonged to (src/stake-store.js). Run as the worker runs it, on a store.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dropLegacyJoins, claimLegacyNotice, keyedStore } from '../src/stake-store.js';
+import { dropLegacyJoins, claimLegacyNotice, keyedStore, migrateOldNotes } from '../src/stake-store.js';
 import * as SR from '../vendor/stake-records.js';
 
 function memStore(init = {}) {
@@ -69,21 +69,56 @@ test('the notes are the shared module\'s, under each staking key, and go with a 
   assert.deepEqual([...base.map.keys()], [`${SR.LAST_RECORD_KEY}.${B}`], 'only the removed wallet\'s');
 });
 
-// A note as this branch wrote it before the earlier notes were kept (the newest note alone, with
-// `tried`, `sent` and `spends`), and the released version's stored join: both read without loss
-// once the shared module keeps earlier notes under their own key.
-test('a note written before the earlier notes were kept reads as it was, and the earlier notes go with a removed wallet', () => {
-  const base = memStore();
-  const T = 'ab'.repeat(32), C = 'cd'.repeat(32);
-  const note = { txid: T, expiry: 200, at: 56, kind: 'join', signer: B, tried: true, sent: false, spends: { txid: C, vout: 1 } };
-  base.setItem(`${SR.LAST_RECORD_KEY}.${A}`, JSON.stringify(note));
-  base.setItem(`${SR.NOTICE_KEY}.${A}`, JSON.stringify([{ kind: 'failed', txid: 'ef'.repeat(32) }]));
-  const ctx = { store: keyedStore(base, A), stakerPublicKey: () => A };
-  assert.deepEqual(SR.keptNoteTxids(ctx), [T], 'the note is read, and its record kept for the replay');
-  assert.deepEqual(JSON.parse(base.getItem(`${SR.LAST_RECORD_KEY}.${A}`)), note, 'reading changes nothing');
-  // The earlier notes' key passes through the keyed store as the module writes it, and goes with the wallet.
-  keyedStore(base, A).setItem(`${SR.EARLIER_RECORDS_KEY}.${A}`, '[]');
-  assert.ok(base.map.has(`${SR.EARLIER_RECORDS_KEY}.${A}`));
+// Notes written under the earlier rules, read by one stated rule (src/stake-store.js
+// migrateOldNotes): a join's coin in a block funds it alone; a coin from a payment makes that
+// payment the join's (its coins read from its bytes); a payment no one knows drops the note; no
+// answer leaves it for the next reading. The shared module then reads every note as its own.
+const T = 'ab'.repeat(32), C = 'cd'.repeat(32), P = 'ef'.repeat(32), M = '12'.repeat(32);
+const oldJoin = (over = {}) => ({ txid: T, expiry: 200, at: 56, kind: 'join', signer: B, tried: true, sent: false, spends: { txid: C, vout: 0 }, ...over });
+function explorer(map) {
+  return async (path) => {
+    if (!(path in map)) return { ok: false, status: 404, json: async () => null, text: async () => '' };
+    const v = map[path];
+    if (v === 'fail') throw new TypeError('Failed to fetch');
+    return { ok: true, status: 200, json: async () => v, text: async () => String(v) };
+  };
+}
+// A payment spending coin P:3, paying its second output (enough of a transaction for parseTx).
+const payHex = '02000000' + '00' + '01' + P.match(/../g).reverse().join('') + '03000000' + '00' + 'ffffffff'
+  + '01' + '01' + '22'.repeat(32) + '01' + '0000000005f5e100' + '00' + '16' + '0014' + 'aa'.repeat(20) + '00000000';
+test('a note written under the earlier rules is migrated by one rule, or dropped; never left unreadable', async () => {
+  const ctxOf = (base, esplora) => ({ store: keyedStore(base, A), stakerPublicKey: () => A, esplora });
+  const noteOf = (base) => JSON.parse(base.getItem(`${SR.LAST_RECORD_KEY}.${A}`) || 'null');
+  // Its coin in a block: funded by that coin alone.
+  let base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify(oldJoin()) });
+  assert.equal(await migrateOldNotes(ctxOf(base, explorer({ [`/tx/${C}/status`]: { confirmed: true, block_height: 50 } }))), 1);
+  assert.deepEqual(noteOf(base), { ...oldJoin(), pay: null, payIns: [] });
+  // Its coin made by a payment not in a block: that payment, and the coins it spends, from its bytes.
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify(oldJoin()) });
+  await migrateOldNotes(ctxOf(base, explorer({ [`/tx/${C}/status`]: { confirmed: false } })), [{ txid: C, hex: payHex }]);
+  assert.deepEqual(noteOf(base), { ...oldJoin(), pay: C, payIns: [{ txid: P, vout: 3 }] }, 'from the wallet\'s own transaction');
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify(oldJoin()) });
+  await migrateOldNotes(ctxOf(base, explorer({ [`/tx/${C}/status`]: { confirmed: false }, [`/tx/${C}/hex`]: payHex })));
+  assert.deepEqual(noteOf(base).payIns, [{ txid: P, vout: 3 }], 'or from the explorer');
+  // A payment no one knows: no record of it can be mined, so the note goes.
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify(oldJoin()) });
+  await migrateOldNotes(ctxOf(base, explorer({})));
+  assert.equal(noteOf(base), null);
+  // No answer: left as it was, for the next reading.
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify(oldJoin()) });
+  assert.equal(await migrateOldNotes(ctxOf(base, explorer({ [`/tx/${C}/status`]: 'fail', [`/tx/${C}/hex`]: 'fail' }))), 0);
+  assert.deepEqual(noteOf(base), oldJoin());
+  // A move's note, and an earlier one beside the newest: each by the same rule, in order.
+  const move = { txid: M, expiry: 300, at: 60, kind: 'move', signer: B, spends: { txid: T, vout: 0 }, ended: { by: 'record', txid: M } };
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify(move), [`${SR.EARLIER_RECORDS_KEY}.${A}`]: JSON.stringify([oldJoin()]) });
+  await migrateOldNotes(ctxOf(base, explorer({ [`/tx/${C}/status`]: { confirmed: true } })));
+  assert.deepEqual(noteOf(base), { ...move, pay: null, payIns: [] });
+  assert.deepEqual(JSON.parse(base.getItem(`${SR.EARLIER_RECORDS_KEY}.${A}`)), [{ ...oldJoin(), pay: null, payIns: [] }]);
+  // A note already under the rule is not touched; nothing is asked.
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify({ ...oldJoin(), pay: null, payIns: [] }) });
+  assert.equal(await migrateOldNotes(ctxOf(base, async () => { throw new Error('asked'); })), 0);
+  // What remains, the notes and the released version's join, goes with a removed wallet.
+  base.setItem(`${SR.EARLIER_RECORDS_KEY}.${A}`, '[]'); base.setItem(`${SR.NOTICE_KEY}.${A}`, '[]');
   SR.forgetStakeNotes(base, A);
   assert.deepEqual([...base.map.keys()], [], 'the newest note, the earlier ones and the notices all go');
 });
@@ -105,4 +140,17 @@ test('the worker\'s storage keeps every key the module writes across a restart',
     assert.equal(globalThis.localStorage.getItem(`${SR.LAST_RECORD_KEY}.${A}`), '{"txid":"x"}');
     assert.ok(shim);
   } finally { globalThis.localStorage = had; delete globalThis.chrome; }
+});
+
+// The kit's client reports an explorer's refusal as "<url>/tx returned HTTP <status>: <words>"; the
+// staking module reads the words alone, as this network's explorer gives them (no code).
+test('a refusal reaches the staking module in the explorer\'s own words; anything else as it was', async () => {
+  const { explorerWords } = await import('../src/stake-texts.js');
+  const said = 'https://sequentiatestnet.com/api/tx returned HTTP 400: insufficient fee, rejecting replacement abc; new feerate 0.00002005 RFU/kvB <= old feerate 0.00002005 RFU/kvB';
+  assert.equal(explorerWords(said), 'insufficient fee, rejecting replacement abc; new feerate 0.00002005 RFU/kvB <= old feerate 0.00002005 RFU/kvB');
+  assert.equal(SR.answerClass(new Error(explorerWords(said))).kind, 'conflict', 'R5: the network holds an earlier step');
+  assert.equal(SR.answerClass(new Error(said)).kind, 'unknown', 'read as the kit says it, it would be no answer');
+  assert.equal(SR.answerClass(new Error(explorerWords('http://x/tx returned HTTP 400: bad-txns-inputs-missingorspent'))).kind, 'refused');
+  assert.equal(explorerWords('Failed to fetch'), 'Failed to fetch', 'no answer stays no answer');
+  assert.equal(SR.answerClass(new Error(explorerWords('Failed to fetch'))).kind, 'unknown');
 });

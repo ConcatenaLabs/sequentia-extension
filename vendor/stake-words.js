@@ -127,47 +127,63 @@ export const STAKE_WORDS = Object.freeze({
   joiningToast: 'Joining the pool:',
   // The pool card.
   inPool: 'In a pool: your stake makes blocks through the pool below. Your stake has not moved.',
-  // A record of this key waiting for the network (stake-records.js stakingState 'waiting'). A time
-  // only where it is true (stake-records.js blocksUntilDropped), else none.
-  waitingStep: (kind, by) => `${kind === 'move' ? 'Moving' : 'Joining'}: waiting for the network. It goes through, or the network `
-    + `drops it${by ? ` by about ${by}` : ''}, and then you can try again. Nothing more is paid.`,
-  // A step of this wallet past its last block that is not in a block and that the network the
-  // wallet reads does not show, before nodes drop such a step (stake-records.js stakingState,
-  // `waiting.unsure`): what is known, and the date of the kit's ceiling. For a join, the way out,
-  // under it with its button: a payment that spends the coin the join would use, which ends the
-  // wait once it is in a block.
-  unsureStep: (kind, pool, date) => `Your ${kind === 'move' ? 'move' : 'join'} to ${pool} is not in a block, and this wallet cannot `
-    + `tell whether the network still has it: pool steps wait until that is known, or until about ${date} at the latest.`,
-  // The same, for a note that does not name the coin its record spends (written by an earlier
-  // version, its record unreadable): only its record or the date ends the wait, so no way out.
-  unsureStepNoCoin: (kind, pool, date) => `Your ${kind === 'move' ? 'move' : 'join'} to ${pool} is not in a block, and this wallet cannot `
-    + `tell whether the network still has it: pool steps wait until about ${date}, unless it is mined before then.`,
-  unsureWayOut: 'To end the wait now, send all of your tSEQ to yourself: once that payment is in a block, this join can no '
-    + 'longer go through.',
-  // For a move in that state, beside the membership it would move (stake-records.js mayRedo): the
-  // ordinary Move and Leave are offered again.
-  unsureRedo: 'You can do this step again, or leave the pool: both spend the same membership, so at most one step can go through.',
-  // The one action under unsureWayOut and joinCoinsConfidential (index.html sendAllTseqToSelf): all of
-  // the wallet's tSEQ to its own address in the clear, through the Send tab's review.
+  // The way out (the rule's R6): all of the wallet's tSEQ to its own address in the clear, through the
+  // Send tab's ordinary review (index.html sendAllTseqToSelf), under joinCoinsConfidential and as the
+  // quiet third choice wherever a join can be made again.
   sendAllToSelf: 'Send all my tSEQ to myself',
   sendAllNoFee: 'This needs its fee paid in tSEQ, which this wallet cannot do just now. Nothing was sent.',
-  leavingNow: 'Leaving: waiting for the network. Until it is taken, your stake makes blocks through this pool as before.',
   stepGone: 'Something changed since this was shown, and that step cannot be offered now. Nothing was sent.',
-  couldNotRead: 'Could not read whether this wallet is in a pool just now, so nothing about pools is offered. Try again in a moment.',
-  // In a pool, with another record of this key waiting: a join (from wherever it was sent), or a
-  // move this page sent that no reading shows yet.
-  otherJoinWaiting: (kind, pool, by) => `${kind === 'move' ? 'A move' : 'A join'} of this wallet to ${pool} is also waiting for the network. `
-    + `Moving and leaving wait until the network takes it or drops it${by ? ` (by about ${by})` : ''}.`,
-  // Said once. Another device may have spent what was paid since, so each says what this step did
-  // and points to the balance, never where the value is.
-  noticeDropped: 'A step with a pool did not go through: the network dropped it. Nothing more was sent, and your balance '
-    + 'shows what this wallet holds. You can try again.',
-  noticeFailed: 'A step with a pool did not go through. Nothing more was sent, and your balance shows what this wallet holds. '
-    + 'You can try again.',
+  // Said once (stake-records.js takeNotice): a join started by an earlier version of the wallet.
   noticeEarlier: 'A join started by an earlier version of this wallet did not finish. Nothing more was sent, and your balance '
     + 'shows what this wallet holds.',
+  // Where this wallet stands with pools: the rule's R4, one row, the first that fits
+  // (stake-records.js stakingState `row`), word for word. POOL is the pool by name (poolName).
+  couldNotRead: 'Could not read where this wallet stands.',
+  stepHeld: (kind, pool) => `${kind === 'leave' ? 'Leaving' : 'Moving to'} ${pool}: waiting for a block.`,
+  stepUnseen: (kind) => `The network has not shown this ${kind === 'leave' ? 'leave' : 'move'}.`,
+  stepAgain: 'You can do it again: only one can go through.',
+  inPoolRow: (pool) => `In ${pool}.`,
+  joinHeld: (pool) => `Joining ${pool}: waiting for a block.`,
+  joinLate: 'This join was not included in time. You can join again.',
+  joinPaid: 'The payment for this join is in a block, the join itself is not. You can join again: only one of the two can go through.',
+  joinPayHeld: 'The payment for this join is waiting for a block, and the network has not shown the join itself. You can join again: '
+    + 'only one of the two can go through.',
+  joinUnseen: 'The network has not shown this join. You can join again: only one of the two can go through.',
+  notInPool: 'You are not in a pool.',
+  // The rows' buttons.
+  reload: 'Reload',
+  moveButton: 'Move',
+  leaveButton: 'Leave',
+  moveAgain: 'Move again',
+  leaveAgain: 'Leave again',
+  joinAgain: 'Join again',
+  chooseAnother: 'Choose another pool',
+  joinButton: 'Join',
+  // Right after a send the node refused, until a reading at a later block (stake-records.js
+  // answerSentence); the reason in plain words, never the node's own.
+  notTaken: (kind, reason) => `The network did not take this ${kind === 'leave' ? 'leave' : kind === 'move' ? 'move' : 'join'}: ${reason}.`,
+  reasonFee: 'its fee is less than the network asks for today',
+  reasonSpent: 'a coin it spends is already spent, or not known to the network yet',
+  reasonMember: 'the network already holds a membership of this wallet',
+  reasonUnread: 'the network could not read it',
+  reasonRule: 'it breaks one of the network’s rules',
+  // A family ended because its coins went to another transaction of this wallet: said once.
+  joinUsed: 'This join did not go through: its coins were used by another payment from this wallet.',
+  // The rule's R5: a step refused because the network holds an earlier one that uses the same coins.
+  earlierHeld: 'The network is already holding an earlier step from this wallet that uses these coins. This screen shows '
+    + 'where you stand once it reaches a block.',
+  // A step not sent, before anything left the wallet (stake-records.js sendJoin, sendMove, sendLeave):
+  // its note could not be kept in this browser (R1); what was signed is not what the kit said; a join
+  // that would not spend the coins of the earlier one it is made again from (R3).
+  noteFailed: 'This step could not be noted in this browser, so nothing was sent.',
+  signedDiffers: 'What was signed is not what this step was built as, so nothing was sent.',
+  joinNotFamily: 'This join would not spend the same coins as the earlier one, so the earlier one could still go '
+    + 'through later. Nothing was sent.',
+  // A send no answer came back for: this wallet cannot tell yet whether it went out.
+  noAnswer: 'No answer came from the network, so this wallet cannot tell yet whether this step went out. '
+    + 'This screen shows where you stand.',
   // A History row of a pool step waiting for the network offers nothing: it says where the step
-  // stands in the Stake tab's own words, or this when the Stake tab has not read it.
+  // stands in the Stake tab's own words (the row above), or this when the Stake tab has not read it.
   rowStakeStep: 'A step with a pool, waiting for the network. Nothing here can change it: the Stake tab shows where it stands.',
   // A join's payment spends confirmed, explicit tSEQ only: when the wallet holds the rest on the
   // chain but not yet in such coins, where it is, and what to do.
@@ -208,10 +224,6 @@ export const STAKE_WORDS = Object.freeze({
     + `${payout} If you do not accept it, leave the pool before then.`,
   lowReliability: 'This pool has made far fewer blocks than its stake is owed. While that lasts, your stake earns you little through it.',
 
-  // What a join says when the network already holds a membership of this wallet that this page did
-  // not read before sending.
-  otherDevice: 'This wallet is already in a pool, or joining one. This step sent nothing more, and your balance shows what '
-    + 'this wallet holds.',
 });
 
 // Every string, for the word check.

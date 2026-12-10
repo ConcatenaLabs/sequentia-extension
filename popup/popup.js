@@ -11,13 +11,14 @@ import { DEFAULT_WORDS, heldAssetList, anchorDepth, homeSummary, homeOnWay, home
 import { BTC_WORDS } from '../vendor/btc-ark.js';
 import { IDLE_WORDS } from '../vendor/idle-stake.js';
 import { STAKE_WORDS, poolName, poolPayout, formatDate } from '../vendor/stake-words.js';
-import { STEP_CHANGED, RATES_NOT_READ, JOIN_HALF, STEP_WAITS, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER,
-  BAD_POOL_KEY } from '../vendor/stake-records.js';
+import { STEP_CHANGED, RATES_NOT_READ, STEP_WAITS, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER,
+  BAD_POOL_KEY, answerClass } from '../vendor/stake-records.js';
 import { poolVerdict, rankPools, shareWith } from '../vendor/idle-stake.js';
-import { REVIEW_ENDED } from '../src/stake-texts.js';
+import { REVIEW_ENDED, explorerWords } from '../src/stake-texts.js';
 // The shared words for a step that ends: shown as they are, never as "Failed".
-const STEP_TEXTS = [STEP_CHANGED, RATES_NOT_READ, JOIN_HALF, STEP_WAITS, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER,
-  BAD_POOL_KEY, STAKE_WORDS.otherDevice, STAKE_WORDS.couldNotRead, STAKE_WORDS.coinsNotRead, STAKE_WORDS.joinCoinsArriving, STAKE_WORDS.joinCoinsConfidential];
+const STEP_TEXTS = [STEP_CHANGED, RATES_NOT_READ, STEP_WAITS, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER,
+  BAD_POOL_KEY, STAKE_WORDS.couldNotRead, STAKE_WORDS.coinsNotRead, STAKE_WORDS.joinCoinsArriving, STAKE_WORDS.joinCoinsConfidential,
+  STAKE_WORDS.earlierHeld, STAKE_WORDS.noteFailed, STAKE_WORDS.signedDiffers, STAKE_WORDS.joinNotFamily, STAKE_WORDS.noAnswer];
 import { NAME_WORDS, nameProblem } from '../vendor/lnaddr.js';
 import { receiveView, nameShown } from '../src/receive-view.js';
 import { makeReceiveWatch } from '../vendor/receive-watch.js';
@@ -672,7 +673,7 @@ function reviewModal(prep) {
       toast('Broadcast: ' + (res.txid || '').slice(0, 20) + '…');
       $('sendAmt').value = ''; $('sendTo').value = ''; sendDrainFor = null;
       refreshOverview();
-    } catch (e) { st.className = 'status err'; st.textContent = 'Failed: ' + refusalShown(e); ok.disabled = no.disabled = false; }
+    } catch (e) { st.className = 'status err'; st.textContent = wayOutWords(e) || ('Failed: ' + refusalShown(e)); ok.disabled = no.disabled = false; }
   };
 }
 
@@ -1231,7 +1232,10 @@ const NETWORK_ROW = ['Network', 'Sequentia testnet'];
 // module's, the network's refusal in plain words, or src/stake-texts.js); a review is spent once
 // its Confirm was pressed, so it is never offered again: Back or Cancel closes it.
 function stakeFailure(msg) {
-  const shared = STEP_TEXTS.includes(msg) || msg.startsWith(SW.joinShort('\u0000').split('\u0000')[0]);
+  // The shared words as they are: a refusal's sentence (R4's "The network did not take this …")
+  // included.
+  const notTaken = SW.notTaken('join', '\u0000').split('this join')[0];
+  const shared = STEP_TEXTS.includes(msg) || msg.startsWith(SW.joinShort('\u0000').split('\u0000')[0]) || msg.startsWith(notTaken);
   return { text: REVIEW_ENDED.includes(msg) || shared ? msg : 'Failed: ' + msg };
 }
 
@@ -1387,61 +1391,52 @@ function drawPools() {
   }
 }
 
-// The pool card's status line, from where the wallet stands as the worker read it from the chain
-// and the mempool (stakingOverview `staking`; never from what this popup sent): in a pool, leaving
-// it, a step waiting for the network, none, or could not read. Pool steps are offered only where
-// that state allows them (`poolStepAllowed`); Take back and Return to wallet in every state. What
-// the worker gives to say once (a step the network dropped, a join an earlier version kept) stays
-// on the card for the rest of this popup's life. The words are the web wallet's.
+// The pool card: the rule's R4 row the worker read from the chain, the mempool and the notes
+// (stakingOverview `staking.row`; never from what this popup sent), its words as stake-words.js
+// writes them and its buttons in the table's order. Pool steps are offered only in the rows that
+// allow them (`poolStepAllowed`); Take back and Return to wallet in every row. What the worker
+// gives to say once (a join whose coins another payment used, a join an earlier version kept)
+// stays on the card for this popup's life, each sentence once, and goes when its ending is undone
+// (`withdrawn`, in any row). The sentence a send's answer added is shown until a later block.
 let STAKES_R = null;       // last 'stakes' answer
 const STAKE_NOTICES = [];  // said once, kept for this popup's life, for the wallet they belong to
 let NOTICES_FOR = null;
+const REJOIN_WORDS = { 6: 'joinLate', 7: 'joinPaid', 8: 'joinPayHeld', 9: 'joinUnseen' };
 function poolStepAllowed(step) {
-  const s = (STAKE && STAKE.staking) || { state: 'unknown' };
-  // A move past its last block that this wallet cannot see may be done again, or the pool left
-  // (stake-records.js mayRedo): both spend the same membership, so at most one goes through.
-  const redo = !!(s.waiting && s.waiting.unsure && s.waiting.kind === 'move');
-  if (step === 'join') return s.state === 'none';
-  if (step === 'move' || step === 'leave') return s.state === 'in-pool' && (!s.waiting || redo);
+  const r = ((STAKE && STAKE.staking) || {}).row;
+  if (step === 'join') return [6, 7, 8, 9, 10].includes(r);
+  if (step === 'move' || step === 'leave') return r === 3 || r === 4;
   return true;
 }
-// When a waiting record is dropped, in clock time, only where that is known to be true; else null.
-function droppedBy(w) {
-  if (!w || w.droppedIn == null) return null;
-  const secs = Number(w.droppedIn) * Number((STAKE && STAKE.board && STAKE.board.block_seconds) || 60);
-  return new Date(Date.now() + secs * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-// A step this wallet could not confirm was sent (`waiting.unsure`): what is known, with the date of
-// the block until which pool steps wait for it.
-function unsureStep(w, tip) {
-  const blocks = Math.max(0, Number(w.until) - Number(tip || 0));
-  const secs = blocks * Number((STAKE && STAKE.board && STAKE.board.block_seconds) || 60);
-  const date = new Date(Date.now() + secs * 1000)
-    .toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  // A note that does not name its coin: no payment can end the wait early, so none is offered.
-  return (w.noCoin ? SW.unsureStepNoCoin : SW.unsureStep)(w.kind, poolName(w.signer || ''), date);
-}
-// Whether the way out (all of the wallet's tSEQ to itself) ends this waiting step: a join's whose
-// note names the coin it spends.
-const wayOutFor = (w) => !!(w && w.unsure && w.kind !== 'move' && !w.noCoin);
-// Withdraw the taken "did not go through" sentences of these records (stakingState's `withdrawn`:
-// an ending undone, or the record mined); one said for several stays while any still ended so.
+// Withdraw the taken once-sentences of these join families (the worker's `withdrawn`: an ending
+// undone); one said for several stays while any of them still ended so.
 function withdrawTakenNotices(txids) {
   for (let i = STAKE_NOTICES.length - 1; i >= 0; i--) {
     const n = STAKE_NOTICES[i];
-    if (n.kind !== 'dropped' && n.kind !== 'failed') continue;
+    if (n.kind !== 'used') continue;
     n.txids = (n.txids || []).filter((t) => !txids.includes(t));
     if (!n.txids.length) STAKE_NOTICES.splice(i, 1);
   }
 }
-// All of the wallet's tSEQ to its own address in the clear, through the mode's own Send review:
-// the way out offered under a join's confidential-coins sentence and under a join this wallet could
-// not confirm was sent. `say` shows a refusal where the button was.
+// The way out (the rule's R6): all of the wallet's tSEQ to its own address in the clear, through
+// the mode's own Send review: under a join's confidential-coins sentence, and as the quiet third
+// choice wherever a join can be made again. While an earlier step of this wallet is held, that send
+// may itself be refused as a conflict: said then in R5's words (wayOutWords). `say` shows a refusal
+// where the button was.
+let wayOutAt = 0;
+const WAY_OUT_MS = 10 * 60_000;
 async function sendAllHome(say) {
   try {
     const r = await rpc('sendAllHome', {});
+    wayOutAt = Date.now();
     if (r.mode === 'user') defaultReview(r.plan); else reviewModal(r.prep);
   } catch (e) { say(refusalShown(e)); }
+}
+// A send's refusal: R5's sentence when it is the way out, opened in the last ten minutes, refused
+// because the network holds an earlier step of this wallet that uses its coins; else null.
+function wayOutWords(e) {
+  if (!wayOutAt || Date.now() - wayOutAt > WAY_OUT_MS) return null;
+  return answerClass(new Error(explorerWords((e && e.message) || e))).kind === 'conflict' ? SW.earlierHeld : null;
 }
 function sendAllHomeButton(say) {
   const b = el('button', 'ghost tiny', SW.sendAllToSelf); b.id = 'btnSendAllHome';
@@ -1450,10 +1445,10 @@ function sendAllHomeButton(say) {
 }
 function paintStakeStatus() {
   if (!STAKE || !STAKE.supported) return;
-  const S = STAKE.staking || { state: 'unknown' };
+  const S = STAKE.staking || { state: 'unknown', row: 1 };
+  const row = S.row || 1;
   if (NOTICES_FOR !== STAKE.stakerKey) { STAKE_NOTICES.length = 0; NOTICES_FOR = STAKE.stakerKey; }
-  // Each sentence once, with the records it was said for: a notice goes with its ending, in any
-  // state, even once taken (withdrawTakenNotices).
+  // Each sentence once, with the join families it was said for.
   for (const n of (S.notices || [])) {
     const had = STAKE_NOTICES.find((x) => x.kind === n.kind);
     if (had) { if (n.txid && !had.txids.includes(n.txid)) had.txids.push(n.txid); }
@@ -1462,51 +1457,71 @@ function paintStakeStatus() {
   S.notices = [];
   if (Array.isArray(S.withdrawn) && S.withdrawn.length) withdrawTakenNotices(S.withdrawn);
   S.withdrawn = [];
-  const counting = !!(STAKES_R && (STAKES_R.stakes || []).some((x) => x.state === 'bonded' || x.state === 'unbondable'));
   const lines = [];
-  // Said once, without a repeat (stake-records.js takeNotice); an earlier version's join not while
-  // the state cannot be read.
   for (const n of STAKE_NOTICES) {
-    if (n.kind === 'earlier' && S.state === 'unknown') continue;
-    lines.push(n.kind === 'dropped' ? SW.noticeDropped : n.kind === 'failed' ? SW.noticeFailed : SW.noticeEarlier);
+    if (n.kind === 'earlier' && row === 1) continue;
+    lines.push(n.kind === 'used' ? SW.joinUsed : SW.noticeEarlier);
   }
+  // The sentence the node's answer to a send added, until a reading at a later block.
+  if (S.answer) lines.push('⚠ ' + S.answer);
+  const next = $('stakeNext'); next.innerHTML = '';
+  const say = (t) => { $('stakeMsg').className = 'status err'; $('stakeMsg').textContent = t; };
+  const button = (label, id, run, quiet) => {
+    const b = el('button', quiet ? 'ghost tiny' : 'ghost', label); b.id = id; b.dataset.poolStep = '1';
+    b.onclick = async () => {
+      $('stakeMsg').className = 'status'; $('stakeMsg').textContent = '';
+      b.disabled = true;
+      try { await run(); } catch (e) { say(stakeFailure(e.message).text); } finally { b.disabled = false; paintStakeStatus(); }
+    };
+    next.appendChild(b); return b;
+  };
+  const go = $('btnDelegate'), leave = $('btnLeavePool');
+  let goLabel = null, leaveLabel = null;
   let status;
-  if (S.state === 'unknown') {
+  if (row === 1) {
     status = SW.couldNotRead;
     // The balance keeps the last reading for ten minutes at most; said with the time it was read at.
     if (STAKE.kept && STAKE.kept.at) lines.push(SW.keptReading(new Date(STAKE.kept.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
-  }
-  else if (S.state === 'waiting') {
-    if (S.waiting && S.waiting.unsure) {
-      status = unsureStep(S.waiting, S.tip);
-      // For a join that names its coin, the way out, under the status: a payment that spends that
-      // coin ends the wait.
-      if (wayOutFor(S.waiting)) lines.push(SW.unsureWayOut);
-    } else {
-      status = SW.waitingStep(S.waiting && S.waiting.kind, droppedBy(S.waiting));
-      if (S.waiting && S.waiting.signer) lines.unshift(poolName(S.waiting.signer));
-    }
-  } else if (S.state === 'none') status = counting ? IDLE_WORDS.statusIdle : IDLE_WORDS.statusNone;
-  else {
-    status = S.state === 'leaving' ? SW.leavingNow : SW.inPool;
+    button(SW.reload, 'stakeReload', () => renderStake()).dataset.poolStep = '';
+  } else if (row === 2) {
+    status = SW.stepHeld(S.waiting && S.waiting.kind, poolName((S.waiting && S.waiting.signer) || ''));
+  } else if (row === 3) {
+    status = SW.stepUnseen(S.waiting.kind) + ' ' + SW.stepAgain;
     if (S.record) lines.unshift(`${poolName(S.record.signer)}: ${SW.joinKeeps(tseq(S.record.atoms))}.`);
-    // Another record of this key waiting beside the membership (another page or device joined).
-    if (S.waiting && S.waiting.unsure) {
-      lines.push('⚠ ' + unsureStep(S.waiting, S.tip));
-      if (wayOutFor(S.waiting)) lines.push(SW.unsureWayOut);
-      // A move in that state: the ordinary Move and Leave are offered again.
-      else if (S.waiting.kind === 'move') lines.push(SW.unsureRedo);
-    } else if (S.waiting) lines.push('⚠ ' + SW.otherJoinWaiting(S.waiting.kind, poolName(S.waiting.signer || ''), droppedBy(S.waiting)));
+    if (S.waiting.kind === 'leave') { button(SW.leaveAgain, 'stakeLeaveAgain', () => reviewSpend(null)); goLabel = SW.moveButton; }
+    else { button(SW.moveAgain, 'stakeMoveAgain', () => reviewSpend(S.waiting.signer)); leaveLabel = SW.leaveButton; }
+  } else if (row === 4) {
+    status = SW.inPoolRow(poolName(S.record.signer));
+    lines.unshift(`${SW.joinKeeps(tseq(S.record.atoms))}.`);
+    goLabel = SW.moveButton; leaveLabel = SW.leaveButton;
+  } else if (row === 5) {
+    status = SW.joinHeld(poolName((S.waiting && S.waiting.signer) || ''));
+  } else if (REJOIN_WORDS[row]) {
+    status = SW[REJOIN_WORDS[row]];
+    const pool = S.family && S.family.signer;
+    if (pool) lines.unshift(poolName(pool));
+    // Join again (to the family's pool, or the one picked when its pool is not known); another pool,
+    // picked from the list; and, quietly, the way out.
+    button(SW.joinAgain, 'stakeJoinAgain', async () => {
+      const target = pool || ($('stakeSigner').value || '').trim().toLowerCase() || STAKE_SEL;
+      if (!/^0[23][0-9a-f]{64}$/.test(String(target || ''))) throw new Error(BAD_POOL_KEY);
+      await reviewJoin(target);
+    });
+    button(SW.chooseAnother, 'stakeChooseAnother', async () => {
+      CHOOSING_ANOTHER = true; paintStakeStatus(); $('stakeSigner').focus();
+    });
+    next.appendChild(sendAllHomeButton(say));
+    if (CHOOSING_ANOTHER) goLabel = SW.joinButton;
+  } else {
+    status = SW.notInPool;
+    goLabel = SW.joinButton;
   }
+  if (!REJOIN_WORDS[row]) CHOOSING_ANOTHER = false;
   $('stakeStatus').textContent = status;
   const w = $('stakeWaiting');
   w.textContent = lines.join(' ');
   w.classList.toggle('hide', !lines.length);
-  // A join this wallet cannot tell was sent, its coin named: the way out, all its tSEQ to itself.
-  const out = $('stakeWayOut'); out.innerHTML = '';
-  const wayOut = wayOutFor(S.waiting);
-  if (wayOut) out.appendChild(sendAllHomeButton((t) => { $('stakeMsg').className = 'status err'; $('stakeMsg').textContent = t; }));
-  out.classList.toggle('hide', !wayOut);
+  next.classList.toggle('hide', !next.children.length);
   // Today's fees not read yet in this session (or the read failed): every step waits, said with Try again.
   const gate = $('stakeRates');
   gate.innerHTML = '';
@@ -1518,18 +1533,15 @@ function paintStakeStatus() {
     gate.appendChild(again);
   }
   gate.classList.toggle('hide', ready);
-  if (S.state === 'unknown') {
-    // Could not read: nothing about pools is offered, and nothing is concluded.
-    const again = el('button', 'ghost tiny', SW.tryAgain); again.id = 'stakeReadAgain';
-    again.onclick = () => { again.disabled = true; renderStake(); };
-    gate.appendChild(again); gate.classList.remove('hide');
-  }
-  const inPool = S.state === 'in-pool' || S.state === 'leaving';
-  $('btnDelegate').textContent = inPool ? 'Move to this pool' : 'Join this pool';
-  $('btnDelegate').disabled = !ready || !poolStepAllowed(inPool ? 'move' : 'join');
-  $('btnLeavePool').classList.toggle('hide', !inPool);
-  $('btnLeavePool').disabled = !ready || !poolStepAllowed('leave');
+  for (const b of next.querySelectorAll('button[data-pool-step="1"]')) b.disabled = !ready;
+  go.classList.toggle('hide', !goLabel);
+  if (goLabel) go.textContent = goLabel;
+  go.disabled = !ready || !poolStepAllowed(goLabel === SW.moveButton ? 'move' : 'join');
+  leave.classList.toggle('hide', !leaveLabel);
+  if (leaveLabel) leave.textContent = leaveLabel;
+  leave.disabled = !ready || !poolStepAllowed('leave');
 }
+let CHOOSING_ANOTHER = false;   // rows 6 to 9: "Choose another pool" pressed, the list's Join shown
 
 // A join's review, planned without signing: what it pays or uses, what it replaces, what is kept
 // with the pool, its fees; signed and sent only on Confirm, as shown, or opened again with today's
@@ -2282,7 +2294,7 @@ function defaultReview(plan) {
     const tell = setInterval(() => { const w = sendWaitWords(since); if (w) st.textContent = w; }, 1000);
     let r;
     try { r = await rpc('default.confirmSend', { id: plan.id }).finally(() => { clearInterval(tell); release(); }); }
-    catch (e) { st.className = 'status err'; st.textContent = e.message; no.disabled = false; return; }
+    catch (e) { st.className = 'status err'; st.textContent = wayOutWords(e) || e.message; no.disabled = false; return; }
     ok.classList.add('hide'); no.textContent = 'Close'; no.disabled = false;
     $('sendDAmt').value = ''; $('sendDTo').value = ''; sendDDrainFor = null;
     refreshOverview();

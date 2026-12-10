@@ -8,3 +8,13 @@ export const WALLET_LOCKED = 'The wallet is locked: unlock it and open the revie
 export const WALLET_LOCKED_READ = 'The wallet is locked: unlock it to see its staking.';
 // Answers that end a review: it is not offered again, Back or Cancel closes it.
 export const REVIEW_ENDED = [REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED];
+
+// What the explorer answered a send, as the shared staking module reads an answer (its
+// answerClass): the kit's client reports it as "<url>/tx returned HTTP <status>: <words>", and the
+// module reads the words alone, as the explorer gave them (this network's explorer passes on the
+// last line of the node's own error, with no code). Anything else, a send no answer came back for,
+// is kept as it was: the module then reads it as no answer.
+export function explorerWords(message) {
+  const m = /returned HTTP \d+: ([\s\S]*)$/.exec(String(message ?? ''));
+  return m ? m[1].trim() : String(message ?? '');
+}

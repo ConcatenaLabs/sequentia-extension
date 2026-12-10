@@ -69,9 +69,11 @@ function reapplyOwnTxs() { reapplyUnseen(wollet, _ownTxRing, (hex) => new Transa
 // Stop re-applying one of them: the network dropped it (a pool step's record past its expiry), so
 // the wallet must stop counting its spends (stake-records.js stakingState, ctx.forgetOwnTx).
 export function forgetOwnTx(txid) {
+  let n = 0;
   for (let i = _ownTxRing.length - 1; i >= 0; i--) {
-    try { if (new Transaction(_ownTxRing[i].hex).txid().toString() === txid) _ownTxRing.splice(i, 1); } catch {}
+    try { if (new Transaction(_ownTxRing[i].hex).txid().toString() === txid) { _ownTxRing.splice(i, 1); n++; } } catch {}
   }
+  return n;
 }
 
 // ---- IndexedDB scan-state cache (instant cold start) ----
@@ -483,23 +485,44 @@ function seqSendBuilder(rows, feeAssetHex, feeRateS, { pin = null } = {}) {
   return { b, review, feeHex, drainTo };
 }
 
+// Whether a transaction not in a block yet is the wallet's own, so that nobody else can replace it:
+// every input is a coin of the wallet, and each of those coins is in a block or comes from such a
+// transaction of the wallet's, all the way down to a block. A swap, or any transaction with someone
+// else's input, is not: the other side can still replace it. -> (txid) => boolean. One rule, for
+// Max (maxCoins) and for the staking module's `spendsOnlyOwn`.
+export function ownUnconfirmed() {
+  const txs = new Map();
+  try { for (const t of wollet.transactions()) txs.set(t.txid().toString(), t); } catch {}
+  const known = new Map();
+  const own = (id, depth) => {
+    if (known.has(id)) return known.get(id);
+    known.set(id, false);
+    const t = txs.get(id);
+    let ok = !!t && depth < 100;
+    try {
+      const ins = ok ? t.inputs() : [];
+      ok = ok && ins.length > 0;
+      for (const i of ins) {
+        const o = i.get();
+        if (!o || (o.height() == null && !own(o.outpoint().txid().toString(), depth + 1))) { ok = false; break; }
+      }
+    } catch { ok = false; }
+    known.set(id, ok);
+    return ok;
+  };
+  return (id) => own(id, 0);
+}
 // The coins of `hex` Max spends: those in a block, and the change of the wallet's own sends not in
-// a block yet. A payment from someone else not in a block yet is left out: its sender can still
-// replace it.
+// a block yet (ownUnconfirmed). A payment with anyone else's input not in a block yet is left out:
+// its sender can still replace it.
 function maxCoins(hex) {
-  const own = new Set();
-  try {
-    for (const t of wollet.transactions()) {
-      if (t.height() != null) continue;
-      if (t.inputs().some((i) => { try { return !!i.get(); } catch { return false; } })) own.add(t.txid().toString());
-    }
-  } catch {}
+  const isOwn = ownUnconfirmed();
   const out = [];
   for (const u of spendableCoins()) {
     let a = null; try { a = u.unblinded().asset().toString(); } catch { continue; }
     if (a !== hex) continue;
     const op = u.outpoint();
-    if (u.height() == null && !own.has(op.txid().toString())) continue;
+    if (u.height() == null && !isOwn(op.txid().toString())) continue;
     out.push({ outpoint: op, atoms: BigInt(u.unblinded().value()) });
   }
   return out;

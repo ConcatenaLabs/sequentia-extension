@@ -46,59 +46,57 @@ test('the staking screens name the network as the web wallet does, never the par
   assert.doesNotMatch(stakeScreens, /'Sequentia \(testnet\)/);
 });
 
-test('the pool card shows the state read; pool steps only where it allows them; could not read is never "not in a pool"', () => {
+test('the pool card is the rule\'s R4: one row, its words and buttons from the shared words, steps only where the row allows', () => {
   assert.doesNotMatch(popup, /signs for itself/);
   const s = fn(popup, 'function paintStakeStatus(');
-  for (const k of ['IDLE_WORDS.statusIdle', 'IDLE_WORDS.statusNone', 'SW.couldNotRead', 'SW.waitingStep', 'SW.leavingNow', 'SW.inPool',
-    'SW.otherJoinWaiting', 'SW.noticeDropped', 'SW.noticeEarlier']) assert.ok(s.includes(k), k);
-  assert.doesNotMatch(popup, /waitingCoin|cosignedCoin|joinUses|rowReplaces|JOIN_KEPT/, 'none of the words the model removed');
-  assert.match(s, /\$\('btnDelegate'\)\.disabled = !ready \|\| !poolStepAllowed\(inPool \? 'move' : 'join'\);/);
-  assert.match(s, /\$\('btnLeavePool'\)\.disabled = !ready \|\| !poolStepAllowed\('leave'\);/);
-  const allow = fn(popup, 'function poolStepAllowed(');
-  assert.match(allow, /if \(step === 'join'\) return s\.state === 'none';/);
-  assert.match(allow, /if \(step === 'move' \|\| step === 'leave'\) return s\.state === 'in-pool' && \(!s\.waiting \|\| redo\);/);
-  // Said once: taken by the worker, then kept for this popup's life, without a repeat; an earlier
-  // version's join not while the state cannot be read.
-  // Each sentence once, with the records it was said for (withdrawn with its ending).
+  for (const k of ['SW.couldNotRead', 'SW.reload', 'SW.stepHeld', 'SW.stepUnseen', 'SW.stepAgain', 'SW.moveAgain', 'SW.leaveAgain', 'SW.inPoolRow',
+    'SW.moveButton', 'SW.leaveButton', 'SW.joinHeld', 'SW[REJOIN_WORDS[row]]', 'SW.joinAgain', 'SW.chooseAnother', 'SW.notInPool', 'SW.joinButton',
+    'SW.joinUsed', 'SW.noticeEarlier', 'S.answer']) assert.ok(s.includes(k), k);
+  assert.match(popup, /const REJOIN_WORDS = \{ 6: 'joinLate', 7: 'joinPaid', 8: 'joinPayHeld', 9: 'joinUnseen' \};/);
+  assert.doesNotMatch(popup, /waitingCoin|cosignedCoin|joinUses|rowReplaces|JOIN_KEPT|unsureStep|droppedBy|otherJoinWaiting|noticeDropped|JOIN_HALF/, 'none of the words the rule removed');
+  // The way out, quietly, wherever a join can be made again (rows 6 to 9).
+  assert.match(s, /\} else if \(REJOIN_WORDS\[row\]\) \{[\s\S]*next\.appendChild\(sendAllHomeButton\(say\)\);/);
+  assert.match(s, /go\.disabled = !ready \|\| !poolStepAllowed\(goLabel === SW\.moveButton \? 'move' : 'join'\);/);
+  assert.match(s, /leave\.disabled = !ready \|\| !poolStepAllowed\('leave'\);/);
+  // Said once: taken by the worker, then kept for this popup's life, each sentence once with its
+  // families; an earlier version's join not while the state cannot be read.
   assert.match(s, /const had = STAKE_NOTICES\.find\(\(x\) => x\.kind === n\.kind\);/);
   assert.match(s, /else STAKE_NOTICES\.push\(\{ kind: n\.kind, txids: n\.txid \? \[n\.txid\] : \[\] \}\);/);
-  assert.match(s, /if \(n\.kind === 'earlier' && S\.state === 'unknown'\) continue;/);
-  assert.ok(s.includes('SW.noticeFailed'));
+  assert.match(s, /if \(n\.kind === 'earlier' && row === 1\) continue;/);
   assert.match(fn(staking, 'export async function stakedSum('), /if \(st\.record && st\.state === 'in-pool'\) delegation/, 'a membership being left is not counted twice');
-  // A drop time only where it is true: from the worker's blocksUntilDropped, else none.
-  assert.match(fn(popup, 'function droppedBy('), /if \(!w \|\| w\.droppedIn == null\) return null;/);
-  assert.match(fn(staking, 'export async function stakingStateNow('), /droppedIn: stakeRecords\.blocksUntilDropped\(ctx, s\.waiting, s\.tip\)/);
   assert.match(staking, /export const STATEMENT_RULE_HEIGHTS = Object\.freeze\(\{ testnet: null \}\);/);
+  assert.match(fn(staking, 'export function stakeCtx('), /statementRuleHeight: statementRuleHeight\(\),/);
   const sum = fn(staking, 'export async function stakedSum(');
   assert.match(sum, /const k = keptReading\(last\);/, 'the pool part is the last reading\'s, ten minutes at most');
-  // A read that fails keeps the stakes read now; only the pool part is the last reading's.
   assert.match(sum, /if \(st\.state === 'unknown'\) \{\n[\s\S]*atoms: \(stakes \+ del \+ wt\)\.toString\(\), stakes: stakes\.toString\(\),/);
-  // A rate is needed to build a step, not to read a state.
   assert.match(fn(staking, 'export function stakeCtx('), /get feeRate\(\) \{ try \{ return stakingFeeRate\(\); \} catch \{ return undefined; \} \},/);
   assert.match(fn(staking, 'export function stakeCtx('), /get policyRate\(\) \{ try \{ return stakingPolicyRate\(\); \} catch \{ return undefined; \} \},/);
-  // Notices are taken only by the pool card.
-  assert.match(fn(staking, 'export async function stakingStateNow('), /if \(takeNotices\) \{\n\s*try \{ notices = \(stakeRecords\.takeNotice\(ctx\)/);
+  // What is said once, and what is withdrawn, are taken only by the pool card's reading.
+  const now = fn(staking, 'export async function stakingStateNow(');
+  assert.match(now, /if \(takeNotices\) \{\n\s*try \{ notices = \(stakeRecords\.takeNotice\(ctx\)/);
+  assert.match(now, /try \{ withdrawn = stakeRecords\.takeWithdrawn\(ctx\) \|\| \[\]; \}/);
   assert.match(bg, /staking\.stakingStateNow\(board, \{ notices: true \}\)/);
   assert.equal((staking.match(/stakingStateNow\(board, \{ notices: true \}\)/g) || []).length, 0, 'no other reader takes them');
-  // Every staking transaction is applied to the wallet's view as it is sent.
-  assert.match(fn(staking, 'export function stakeCtx('), /broadcast: async \(hex\) => \(await broadcastOwnHex\(hex\)\)\.txid,/);
+  // Sent through the wallet's own sends; a refusal reaches the module in the explorer's own words.
+  assert.match(fn(staking, 'export function stakeCtx('), /try \{ return \(await broadcastOwnHex\(hex\)\)\.txid; \}\n\s*catch \(e\) \{\n\s*const words = explorerWords\(\(e && e\.message\) \|\| e\);/);
+  // A live join family whose record is shown nowhere leaves the replay of the wallet's own sends at
+  // the card's reading, then a scan.
+  assert.match(fn(staking, 'export async function stakingStateNow('), /if \(s\.family && s\.row >= 6 && s\.row <= 9\) \{\n\s*let gone = 0;\n\s*for \(const t of s\.family\.txids \|\| \[\]\) gone \+= forgetOwnTx\(t\);\n\s*if \(gone\) await syncFresh\(\)/);
   assert.match(staking, /export const KEPT_READING_MS = 10 \* 60_000;\nfunction keptReading\(last\) \{ return last && last\.at && Date\.now\(\) - last\.at <= KEPT_READING_MS \? last : null; \}/);
   assert.match(s, /if \(STAKE\.kept && STAKE\.kept\.at\) lines\.push\(SW\.keptReading\(/, 'said with the time it was read at');
-  assert.match(sum, /if \(st\.waiting && st\.waiting\.atoms != null && !st\.waiting\.unseen\) waiting = BigInt\(st\.waiting\.atoms\);/);
   assert.match(bg, /findDelegation\(await staking\.fetchPools\(\)\.catch\(\(\) => null\), \{ strict: true \}\);\n\s*REWARD_DELEGATED/, 'the reward pass reads completely');
-  assert.match(popup, /'Move to this pool' : 'Join this pool'/);
-  assert.match(html, /<button id="btnDelegate" class="primary">Join this pool<\/button>/);
+  assert.match(html, /<div class="hide" id="stakeNext"/);
 });
 
 test('one model: every step is planned unsigned and signed on Confirm, as shown or not at all', () => {
   const j = fn(staking, 'export async function prepareJoinReview(');
-  assert.match(j, /stakeRecords\.planJoin\(ctx, target, \{ keyCoin \}\)/);
+  assert.match(j, /stakeRecords\.planJoin\(ctx, target, \{ keyCoin, family \}\)/);
   const code = (t) => t.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
   assert.doesNotMatch(code(j), /executeJoin|prepareJoin\(ctx|signPset|commitJoin/, 'a review signs nothing');
   const sp = fn(staking, 'export async function prepareSpendReview(');
   assert.match(sp, /stakeRecords\.planMove\(ctx, asDeleg\(record\), target\) : stakeRecords\.planLeave\(ctx, asDeleg\(record\)\)/);
   assert.doesNotMatch(sp, /execute|buildDelegationSpendTx|send(Move|Leave)/);
-  assert.match(j, /if \(now\.state !== 'none'\) \{ const e = new Error\(stakeRecords\.STEP_WAITS\);/, 'a join is planned only in no pool with nothing waiting');
+  assert.match(j, /if \(!poolStepAllowed\(now, 'join'\)\) \{ const e = new Error\(stakeRecords\.STEP_WAITS\);/, 'a join only in the rows that allow one');
   assert.match(sp, /if \(!poolStepAllowed\(now, 'leave'\)\) \{ const e = new Error\(stakeRecords\.STEP_WAITS\);/);
   assert.match(fn(staking, 'export async function prepareUnbond('), /stakeRecords\.planUnbond\(ctx, state\)/);
   assert.match(fn(staking, 'export async function prepareClaim('), /stakeRecords\.planClaim\(ctx, state\)/);
@@ -154,18 +152,25 @@ test('a confirm acts only on the review its card showed, for the wallet open now
   assert.match(popup, /rpc\('stakeRecordConfirm', \{ id: rv\.id, shown: \{ kind: rv\.kind, signer: rv\.signer, record: rv\.record, fee: rv\.fee \} \}\)/);
 });
 
-test('a refusal in plain words; another device\'s membership said as such', () => {
+test('a failed step says the module\'s sentence; no answer says it cannot tell; a take-back\'s refusal in plain words', () => {
   const c = fn(staking, 'export async function confirmRecordReview(');
-  assert.match(c, /const plain = plainRefusal\(e\);\n\s*if \(plain !== e\) throw plain;/);
-  const pr = fn(staking, 'function plainRefusal(');
-  assert.match(pr, /stakeRecords\.refusalWords\(e\)/);
-  assert.match(pr, /bad-delegation-exists\|bad-delegation-conflict[\s\S]*STAKE_WORDS\.otherDevice/);
+  assert.equal((c.match(/catch \(e\) \{ throw stepWords\(e\); \}/g) || []).length, 2, 'a join\'s and a move\'s or leave\'s send');
+  const w = fn(staking, 'function stepWords(');
+  assert.match(w, /if \(e && e\.code === 'no-answer'\) \{ const n = new Error\(STAKE_WORDS\.noAnswer\);/);
+  assert.match(fn(staking, 'function plainRefusal('), /stakeRecords\.refusalWords\(e\)/);
+  assert.match(fn(staking, 'export async function confirmStakeStep('), /throw plainRefusal\(e\)/);
   const f = fn(popup, 'function stakeFailure(');
   assert.match(f, /const shared = STEP_TEXTS\.includes\(msg\) \|\| msg\.startsWith\(SW\.joinShort\(/);
+  assert.match(f, /msg\.startsWith\(notTaken\)/, 'the network\'s refusal of a step, in its sentence');
+  for (const k of ['earlierHeld', 'noteFailed', 'signedDiffers', 'joinNotFamily', 'noAnswer']) assert.match(popup, new RegExp(`STAKE_WORDS\\.${k}[,\\]]`), k);
   assert.match(f, /REVIEW_ENDED\.includes\(msg\) \|\| shared \? msg : 'Failed: ' \+ msg/);
   const j = fn(popup, 'async function reviewJoin(');
   assert.doesNotMatch(j, /ok\.disabled = false/, 'Confirm is never offered again on a spent review');
   assert.match(css, /\.stake-review \.kv \.v \{ word-break: normal; overflow-wrap: anywhere; \}/);
+  // The way out refused as a conflict with an earlier step: R5's sentence, in either mode's review.
+  assert.match(fn(popup, 'function wayOutWords('), /return answerClass\(new Error\(explorerWords\(\(e && e\.message\) \|\| e\)\)\)\.kind === 'conflict' \? SW\.earlierHeld : null;/);
+  assert.match(popup, /st\.textContent = wayOutWords\(e\) \|\| \('Failed: ' \+ refusalShown\(e\)\);/);
+  assert.match(popup, /st\.textContent = wayOutWords\(e\) \|\| e\.message;/);
 });
 
 test('coins at the staking address are the wallet\'s: the kit counts and spends them; a join takes one that fits', () => {
@@ -193,7 +198,8 @@ test('a confirmed coin only; no record sped up; notes per key; failed reads stop
   // A join's payment: the shared paymentCoins (confirmed, explicit tSEQ, largest first), the fewest
   // the kit builds it from; where the tSEQ is when they do not cover it, in the shared words.
   const build = fn(staking, 'function buildPayment(');
-  assert.match(build, /const coins = stakeRecords\.paymentCoins\(joinCoins\(\), getPolicyHex\(\)\);/);
+  assert.match(build, /const coins = \[\.\.\.first, \.\.\.stakeRecords\.paymentCoins\(joinCoins\(\), getPolicyHex\(\)\)\.filter\(\(c\) => !firstKeys\.has\(key\(c\)\)\)\];/, 'a family\'s must coins first');
+  assert.match(build, /for \(let k = first\.length \? first\.length : coins\.length \? 1 : 0; k <= coins\.length; k\+\+\)/, 'the must coins alone first, then one more at a time');
   assert.match(build, /const pick = coins\.slice\(0, k\)/, 'the fewest, one more at a time');
   assert.match(build, /throw stakeRecords\.joinShortError\(last, coins\.reduce\(\(t, c\) => t \+ c\.atoms, 0n\)\);/, 'no fixed margin: the kit\'s figure');
   const rv = fn(staking, 'export async function prepareJoinReview(');
@@ -202,13 +208,13 @@ test('a confirmed coin only; no record sped up; notes per key; failed reads stop
   assert.doesNotMatch(rv, /2n \* stakeRecords\.feeFor/, 'no fixed margin');
   const kept = fn(staking, 'export async function keptReadingNow(');
   assert.match(kept, /const counted = k && \(BigInt\(k\.delegation \|\| '0'\) > 0n \|\| BigInt\(k\.waiting \|\| '0'\) > 0n\);\n  return counted \? \{ at: k\.at \} : null;/, 'said only when something is counted');
-  assert.match(fn(staking, 'async function planAuthorization('), /const pset = buildPayment\(controller, atoms\);/);
+  assert.match(fn(staking, 'async function planAuthorization('), /async function planAuthorization\(controller, atoms, \{ must = null \} = \{\}\) \{\n  return withWollet\(async \(\) => \{\n    const pset = buildPayment\(controller, atoms, must\);/);
   assert.match(fn(staking, 'async function signAuthorization('), /buildPayment\(controller, atoms\)/);
   assert.doesNotMatch(staking, /confirmedOwnTxids|paymentOutpoints|ownBack/, 'no walk through unconfirmed ancestors, no explorer question');
   assert.match(fn(staking, 'export async function joinCostAtoms('), /await freshRates\(0\);\n[\s\S]*await syncFresh\(\);\n  const ctx = stakeCtx\(\);/, 'what a join costs is read after a scan, as its review is');
   assert.match(bg, /stakeRecordsLib\.forgetStakeNotes\(globalThis\.localStorage, engine\.getSigner\(\)\.stakerPublicKey\(\)\)/, 'notes go with a removed wallet');
-  assert.match(fn(staking, 'export function stakeCtx('), /forgetOwnTx,/);
-  assert.match(fn(staking, 'export async function stakingStateNow('), /if \(s\.dropped\) await syncFresh\(\)/);
+  assert.doesNotMatch(fn(staking, 'export function stakeCtx('), /forgetOwnTx/, 'no guard of the earlier rules');
+  assert.match(fn(staking, 'export function stakeCtx('), /spendsOnlyOwn: async \(txid\) => \{ try \{ return ownUnconfirmed\(\)\(String\(txid\)\); \} catch \{ return false; \} \},/);
   assert.match(fn(eng, 'async function speedUpSeq('), /if \(isRecordTx\(txid\)\) throw new Error\(RECORD_NOT_SPED\);/);
   assert.match(fn(eng, 'export async function autoSpeedUp('), /const steps = stakeTxIds\(\);[\s\S]*&& !steps\.has\(t\.txid\)\)/);
   // A pool step's own transactions by kind (the shared recordTxids): a record and a payment are never
@@ -219,7 +225,7 @@ test('a confirmed coin only; no record sped up; notes per key; failed reads stop
   assert.match(popup, /if \(!t\.height && dev && !kids\[t\.txid\] && !t\.stakeStep\) \{/, 'no Speed up on a pool step\'s row');
   assert.match(fn(popup, 'function paintStakeStatus('), /if \(NOTICES_FOR !== STAKE\.stakerKey\) \{ STAKE_NOTICES\.length = 0; NOTICES_FOR = STAKE\.stakerKey; \}/);
   const j = fn(staking, 'export async function prepareJoinReview(');
-  assert.match(j, /try \{ await syncFresh\(\); keyCoin = await stakeRecords\.keyCoinFor\(ctx\); \}\n  catch \{ const e = new Error\(STAKE_WORDS\.coinsNotRead\);/, 'a failed scan or coin read stops the review');
+  assert.match(j, /try \{ await syncFresh\(\); if \(!family\) keyCoin = await stakeRecords\.keyCoinFor\(ctx\); \}\n  catch \{ const e = new Error\(STAKE_WORDS\.coinsNotRead\);/, 'a failed scan or coin read stops the review');
   assert.doesNotMatch(fn(staking, 'export function stakeCtx('), /catch \{ coins = \[\]; \}/);
   assert.match(fn(staking, 'export function supported('), /return stakeRecords\.delegationSupported\(lwk\)/);
 });
@@ -257,50 +263,42 @@ test('nothing is done by itself: no upkeep alarm, and every key\'s stored join d
   assert.match(bg, /hydrateShim\(\)\.then\(\(\) => \{\n\s*const n = staking\.dropLegacyJoins\(\);/);
 });
 
-// A notice goes with its ending: the popup keeps each sentence once with the records it was said
-// for, and withdraws them as the worker hands back `withdrawn`, in any state.
-test('a taken "did not go through" is withdrawn with its ending, in any state; one said for two stays while either holds', () => {
+// A once-sentence goes with its ending: the popup keeps each sentence once with the join families
+// it was said for, and withdraws them as the worker hands back `withdrawn`, in any row.
+test('a taken "this join did not go through" is withdrawn with its ending, in any row; one said for two stays while either holds', () => {
   const body = fn(popup, 'function withdrawTakenNotices(') + '\n}';
   const make = new Function('STAKE_NOTICES', body + '\nreturn withdrawTakenNotices;');
-  const list = [{ kind: 'failed', txids: ['a', 'b'] }, { kind: 'dropped', txids: ['c'] }, { kind: 'earlier', txids: [] }];
+  const list = [{ kind: 'used', txids: ['a', 'b'] }, { kind: 'earlier', txids: ['e'] }];
   const withdraw = make(list);
   withdraw(['a']);
-  assert.deepEqual(list.map((n) => [n.kind, n.txids]), [['failed', ['b']], ['dropped', ['c']], ['earlier', []]]);
-  withdraw(['b', 'c']);
+  assert.deepEqual(list.map((n) => [n.kind, n.txids]), [['used', ['b']], ['earlier', ['e']]]);
+  withdraw(['b', 'e']);
   assert.deepEqual(list.map((n) => n.kind), ['earlier'], 'an earlier version\'s join is not an ending a block undoes');
   const paint = fn(popup, 'function paintStakeStatus(');
-  assert.match(paint, /if \(Array\.isArray\(S\.withdrawn\) && S\.withdrawn\.length\) withdrawTakenNotices\(S\.withdrawn\);/);
-  assert.ok(paint.indexOf('withdrawTakenNotices(S.withdrawn)') < paint.indexOf("if (S.state === 'unknown')"), 'before the state is looked at');
-  // The worker gathers every reading's withdrawals and hands them to the card's reading, unknown included.
-  const now = fn(staking, 'export async function stakingStateNow(');
-  assert.match(now, /if \(takeNotices\) \{ withdrawn = \[\.\.\.withdrawnPending\]; withdrawnPending\.clear\(\); \}/);
-  assert.equal((staking.match(/stakeRecords\.stakingState\(ctx\)/g) || []).length, 1, 'every reading goes through readState');
+  assert.ok(paint.indexOf('withdrawTakenNotices(S.withdrawn)') < paint.indexOf('if (row === 1)'), 'before the row is looked at');
 });
 
-test('a move this wallet cannot see past its last block may be done again, or the pool left; a join may not', () => {
-  for (const [src, name, call] of [[popup, 'function poolStepAllowed(', (f, s, step) => f({ staking: s })(step)], [staking, 'export function poolStepAllowed(', (f, s, step) => f()(s, step)]]) {
-    const body = fn(src, name).replace(/^export /, '') + '\n}';
-    const f = src === popup ? (STAKE) => new Function('STAKE', body + '\nreturn poolStepAllowed;')(STAKE) : () => new Function(body + '\nreturn poolStepAllowed;')();
-    const inPool = { state: 'in-pool', record: {} };
-    const moveUnsure = { ...inPool, waiting: { kind: 'move', unsure: true } };
-    const moveWaiting = { ...inPool, waiting: { kind: 'move', unsure: false } };
-    const joinUnsure = { ...inPool, waiting: { kind: 'join', unsure: true } };
-    assert.equal(call(f, moveUnsure, 'move'), true, name + ' move redo');
-    assert.equal(call(f, moveUnsure, 'leave'), true, name + ' leave beside a move redo');
-    assert.equal(call(f, moveWaiting, 'move'), false, name + ' a move still in its blocks');
-    assert.equal(call(f, joinUnsure, 'leave'), false, name + ' a join beside');
-    assert.equal(call(f, { state: 'waiting', waiting: { kind: 'move', unsure: true } }, 'join'), false, name);
+test('a pool step only in the rows that allow it: a join in rows 6 to 10, a move or a leave in rows 3 and 4', () => {
+  for (const [src, name] of [[popup, 'function poolStepAllowed('], [staking, 'export function poolStepAllowed(']]) {
+    let body = fn(src, name).replace(/^export /, '') + '\n}';
+    const f = src === popup
+      ? (st, step) => new Function('STAKE', body + '\nreturn poolStepAllowed;')({ staking: st })(step)
+      : (st, step) => new Function('JOIN_ROWS', 'SPEND_ROWS', body + '\nreturn poolStepAllowed;')([6, 7, 8, 9, 10], [3, 4])(st, step);
+    for (let r = 1; r <= 10; r++) {
+      assert.equal(f({ row: r }, 'join'), r >= 6, `${name} join in row ${r}`);
+      assert.equal(f({ row: r }, 'move'), r === 3 || r === 4, `${name} move in row ${r}`);
+      assert.equal(f({ row: r }, 'leave'), r === 3 || r === 4, `${name} leave in row ${r}`);
+    }
   }
+  assert.match(staking, /export const JOIN_ROWS = Object\.freeze\(\[6, 7, 8, 9, 10\]\);\nexport const SPEND_ROWS = Object\.freeze\(\[3, 4\]\);/);
 });
 
-test('a note that does not name its coin: its own sentence, and no way out', () => {
-  assert.match(popup, /return \(w\.noCoin \? SW\.unsureStepNoCoin : SW\.unsureStep\)\(w\.kind, poolName\(w\.signer \|\| ''\), date\);/);
-  assert.match(popup, /const wayOutFor = \(w\) => !!\(w && w\.unsure && w\.kind !== 'move' && !w\.noCoin\);/);
-  const paint = fn(popup, 'function paintStakeStatus(');
-  assert.equal((paint.match(/SW\.unsureWayOut/g) || []).length, 2);
-  assert.equal((paint.match(/if \(wayOutFor\(S\.waiting\)\) lines\.push\(SW\.unsureWayOut\)/g) || []).length, 2, 'the way-out line only with its coin');
-  assert.match(paint, /const wayOut = wayOutFor\(S\.waiting\);/, 'the button only with its coin');
-  assert.match(staking, /noCoin: !!s\.waiting\.noCoin/);
-  assert.match(popup, /el\('button', 'ghost tiny', SW\.sendAllToSelf\)/, 'the button says the shared words');
+test('a join again is planned from the family\'s coins, never from the replay of the wallet\'s own sends', () => {
+  const j = fn(staking, 'export async function prepareJoinReview(');
+  assert.match(j, /const family = now\.row >= 6 && now\.row <= 9 \? now\.family : null;\n  if \(family\) for \(const t of family\.txids \|\| \[\]\) forgetOwnTx\(t\);/);
+  assert.ok(j.indexOf('forgetOwnTx(t)') < j.indexOf('await syncFresh()'), 'out of the replay, then a scan');
+  assert.match(j, /if \(!family\) keyCoin = await stakeRecords\.keyCoinFor\(ctx\);/, 'a coin at the staking address only in row 10');
+  assert.match(popup, /button\(SW\.joinAgain, 'stakeJoinAgain'/);
   assert.match(bg, /try \{ A\.policyFeeRate\(\); \} catch \{ throw new Error\(STAKE_WORDS\.sendAllNoFee\); \}/);
+  assert.match(popup, /el\('button', 'ghost tiny', SW\.sendAllToSelf\)/, 'the way out says the shared words');
 });

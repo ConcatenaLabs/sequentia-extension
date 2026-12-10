@@ -143,8 +143,9 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   address as payload. **Max** fills the amount with everything that can be sent
   from the chain after the fee: of tSEQ, its fee paid in tSEQ, to an address in the
   clear, it spends every tSEQ coin in a block and the change of the wallet's own
-  sends, and sends all of it, less the fee, with no change; someone else's payment
-  not in a block yet is left out. When such a drain spends a confidential coin
+  sends (a transaction every input of which is the wallet's, down to a block),
+  and sends all of it, less the fee, with no change; a payment not in a block yet
+  with anyone else's input is left out: its sender can still replace it. When such a drain spends a confidential coin
   whose blinding does not cancel, the kit adds one output of no value beside the
   payment (a bare OP_RETURN whose value is confidential and commits to zero); the
   wallet accepts exactly that one, never counts it as a payment and never shows it
@@ -333,38 +334,44 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   review is confirmed only as its card showed it, for the wallet open now, and
   none survives ten minutes or a lock. A refusal by the network is said in
   plain words, with where the coins are.
-- **Nothing is kept to finish later.** A join signs its payment (when one is
-  needed) and its membership before sending either, and sends both in that
-  Confirm; nothing is stored to be signed or sent afterwards, and the wallet
-  sends nothing by itself. Where the wallet stands with pools is read from the
-  chain and the mempool each time: in a pool, leaving it, a step waiting for the
-  network, not in a pool, or could not read (then nothing about pools is
-  offered, and the balance counts the membership as last read, for ten
-  minutes at most, saying when it was read). Join, Move and Leave are offered only where that reading allows
-  them; Take back and Return to wallet in every state. A membership waiting for
-  the network goes through, or the network drops it, and the card says by about
-  when only where this network's nodes drop it at its expiry. If the network
-  refuses a membership after its payment went, the review says so at once. The
-  wallet keeps a note of the last membership it sent, its expiry and the coin it
-  spends, so a step its explorer does not show yet still reads as waiting through
-  the last block it could be mined in; after that, where nodes drop it there, the
-  card says once that the step did not go through. Where they do not yet, a step
-  that is not in a block and that the network the wallet reads does not show
-  stays waiting, and the card says the wallet cannot tell whether the network
-  still has it, with the date pool steps wait until at the latest. Under a join's,
-  **Send all my tSEQ to myself** opens the Send review of a payment of all the
-  wallet's tSEQ to its own address in the clear, which spends the join's coin:
-  once that payment is in a block the join can no longer go through, and the card
-  says so once. A note an earlier version wrote without its coin takes the coin
-  from its record; when that cannot be read, the card says the wait lasts until
-  the date unless the step is mined, and offers no such payment. A move in that
-  state can be done again, or the pool left: both spend the same membership. The
-  same button is offered under the sentence that says a join's tSEQ is held in
-  confidential coins. A note ended by the chain (its record mined, or its coin
-  spent in a block) is kept, with up to 16 earlier ones, and read again: a block
-  replaced on this network, which follows Bitcoin's, can undo that ending, and the
-  note then guards again; a "did not go through" said for it is withdrawn, and
-  said again once at a later ending. Removing a wallet removes its notes.
+- **Nothing is kept to finish later, and one rule keeps a stale step out.** A
+  join signs its payment (when one is needed) and its membership before sending
+  either, and sends both in that Confirm; nothing is stored to be signed or sent
+  afterwards, and the wallet sends nothing by itself. Before anything is sent, the
+  wallet writes a note of the step, read from the signed bytes: the record, the
+  coin it spends and, for a join that pays, the payment and every coin it spends.
+  If the note cannot be written, or the bytes are not what the step was built as,
+  nothing is sent. A note is kept until a block ends it (its record mined, or its
+  coins spent by another transaction in a block), and read again at every
+  reading, so a replaced block makes it live again; notes whose transactions spend
+  one coin are one family. While a join's family is live, a join is made again
+  only from the family's own coins, so at most one record of it can ever be in a
+  block: the chain allows one membership per staking key, and the stale record of
+  an earlier attempt can never come back after a leave.
+
+  Where the wallet stands is read from the chain, the mempool and the notes each
+  time, and the pool card shows the first row that fits, each in the same words in
+  every Sequentia wallet: could not read (Reload); moving or leaving, waiting for a
+  block; a move or leave the network has not shown (Move again or Leave again, and
+  the other step); in a pool (Move, Leave); joining, waiting for a block; a join
+  not included in time, its payment in a block, its payment waiting, or not shown
+  at all (Join again, Choose another pool, and **Send all my tSEQ to myself**); not
+  in a pool (Join). A send the network refuses adds one sentence with its reason
+  until the next block; one refused because the network holds an earlier step of
+  this wallet that uses the same coins says so, and the card shows where the
+  wallet stands once that step reaches a block. **Send all my tSEQ to myself**
+  opens the ordinary Send review of a payment of all the wallet's tSEQ to its own
+  address in the clear: once it is in a block the family's coins are spent, and
+  the card says once that the join did not go through. The same button is offered
+  under the sentence that says a join's tSEQ is held in confidential coins. A
+  payment of this wallet's own (every input its own, down to a block) to its
+  staking address that no note names is taken for a step of another device of the
+  same phrase; a stranger's payment there never is. While the state cannot be read
+  nothing about pools is offered, and the balance counts the membership as last
+  read, for ten minutes at most, saying when it was read. Notes written by earlier
+  versions are migrated at the first reading that can read the coin they name, or
+  dropped when no one holds the payment they name. Removing a wallet removes its
+  notes.
 - **Coins at the staking address are the wallet's.** The wallet is built with
   its staking key, so a coin at its staking address (a join that did not
   finish, a pool's payout, anyone's payment) is in the balance and spent like
@@ -457,12 +464,18 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   records carried a statement) it also checks that a join and a move without
   one are refused by the mempool and in a block wherever the rule binds
   (`test/regtest/block-verdict.mjs` judges a block with them added). It covers a
-  join whose record was refused, a stored join past its statement's expiry, a
-  coin a forgotten join left at the staking key, and the relay floor rate. It
-  also replaces blocks (`invalidateblock`, `reconsiderblock`) under a note ended
-  by the chain, its record or its coin's spender, and checks that the note guards
-  again and its "did not go through" is withdrawn and said again once; the
-  esplora stand-in follows a replaced block as esplora does.
+  join whose record was refused, a join past its statement's expiry, a coin a
+  forgotten join left at the staking key, and the relay floor rate. It runs the
+  staking rule's cases: answers lost and Join again, the earlier record forced
+  into a block after a leave and refused; a join again that adds a coin; three
+  joins again in a row; a payout and a stranger's payment at the staking address;
+  a join past its last block and the tip taken back under it
+  (`invalidateblock`); the way out in a block, that block replaced, and the way
+  out refused while an earlier step is held; a join again while the earlier one
+  is held; a second device; a note that cannot be written or does not match its
+  bytes; a move and a leave made again. The esplora stand-in answers a refusal as
+  this network's explorer does (the node's last line, no code), can hide a
+  transaction the node holds, and follows a replaced block as esplora does.
   `SEQUENTIAD=/path/to/sequentiad node test/regtest/stake-unbond.mjs` bonds a
   stake under each lock, lists both, sees an early unbond refused by the wallet
   and by the node, moves the chain's clock and height past both locks, unbonds
@@ -473,7 +486,8 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   test/regtest/send-max.mjs` fills Send's Max and sends it under the node's default
   relay policy: one coin, several, a confidential one among them, right after the
   wallet's own send, a coin in a block beside its own change, someone else's
-  payment not in a block yet, and an asset that is not the fee's. `PORT_MIN` and
+  payment not in a block yet, a coin from a transaction with one input of someone
+  else's, and an asset that is not the fee's. `PORT_MIN` and
   `PORT_MAX` bound every port these use (`test/regtest/ports.mjs`).
 - A contract spend against a private chain: `SEQUENTIAD=/path/to/sequentiad
   SWK_TEMPLATES=/path/to/SWK/lwk_contracts/templates CHROME=/path/to/chrome node
