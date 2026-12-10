@@ -272,7 +272,8 @@ export function parseTx(hex){
     inputs[k].vout = n & 0x3fffffff;   // the issuance and pegin flags are not part of the index
     bytes(); need(4);                  // scriptSig, sequence
     inputs[k].sequence = (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0; i += 4;
-    if (n !== 0xffffffff && (n & 0x80000000)){ skip(64); conf('value'); conf('value'); }
+    // An issuance: blinding nonce, entropy, amount, inflation keys, and (Sequentia) its denomination byte.
+    if (n !== 0xffffffff && (n & 0x80000000)){ skip(64); conf('value'); conf('value'); skip(1); }
   }
   const outputs = [];
   for (let k = varint(); k > 0; k--){
@@ -847,11 +848,12 @@ export async function planJoin(ctx, target, { keyCoin, family } = {}){
   const recordAtoms = joinRecordAtoms(ctx);
   // A context without an unsigned build (the regtest tools) signs its payment on Confirm only.
   const payment = ctx.planAuthorization
-    ? await ctx.planAuthorization(controller, recordAtoms + createFee, must ? { must } : undefined)
+    ? await ctx.planAuthorization(controller, recordAtoms + createFee, must ? { must, free: family.txids } : undefined)
     : { atoms: recordAtoms + createFee, fee: null };
   if (must && !must.every((c) => (payment.inputs || []).some((i) => i.txid === c.txid && Number(i.vout) === c.vout)))
     stepError(STAKE_WORDS.joinNotFamily, 'not-family');
-  return { kind: 'join', signer: target, recordAtoms, createFee, payment, keyCoin: null, ...(family ? { family: family.id } : {}) };
+  return { kind: 'join', signer: target, recordAtoms, createFee, payment, keyCoin: null,
+           ...(family ? { family: family.id, must, familyTxids: family.txids } : {}) };
 }
 export const BAD_POOL_KEY = 'Pick a pool above, or paste a pool\u2019s key.';
 
@@ -880,6 +882,11 @@ export async function executeJoin(ctx, plan){
              createFee: plan.createFee, createVsize: vsize, expiry: built.expiryHeight };
   }
   const coinAtoms = plan.recordAtoms + plan.createFee;
+  for (const c of plan.must || []){
+    const os = await json(ctx, `/tx/${c.txid}/outspend/${c.vout}`);
+    if (!os) throw new Error('no answer for a coin this join spends');
+    if (os.spent && ((os.status && os.status.confirmed) || !(plan.familyTxids || []).includes(os.txid))) stepChanged('coin');
+  }
   const auth = ctx.signPlannedAuthorization
     ? await ctx.signPlannedAuthorization(plan.payment)          // refuses (step-changed) when its coins are gone
     : await ctx.signAuthorization(ctx.stakerPublicKey(), coinAtoms);
@@ -925,21 +932,26 @@ export const NOTICE_KEY = 'swk.sequentia.stakeNotice';
 // undo an ending, and this is the kit's ceiling for a statement's expiry (SWK
 // sequentia_stake_records.rs RECORD_STATEMENT_MAX_EXPIRY_BLOCKS).
 export const RECORD_MAX_EXPIRY_BLOCKS = 10080;
-// The notes beside the newest one, newest first.
+// The notes beside the newest one, as an earlier build kept them (read once, then kept in
+// NOTES_KEY with the rest).
 export const EARLIER_RECORDS_KEY = 'swk.sequentia.earlierRecords';
+// Every note, newest first, in one stored value: written in one write, so a write that fails
+// leaves the notes as they were.
+export const NOTES_KEY = 'swk.sequentia.stakeNotes';
 // The once-sentences a reading withdrew (their ending was undone), for the host to take
 // (takeWithdrawn): a reading the module makes for itself inside a send reaches the host this way.
 export const WITHDRAWN_KEY = 'swk.sequentia.stakeWithdrawn';
 // The sentence the node's answer to a send adds, until a reading at a later block (answerSentence).
 export const ANSWER_KEY = 'swk.sequentia.stakeAnswer';
 const noteKey = (ctx) => `${LAST_RECORD_KEY}.${ctx.stakerPublicKey()}`;
+const notesKey = (ctx) => `${NOTES_KEY}.${ctx.stakerPublicKey()}`;
 const earlierKey = (ctx) => `${EARLIER_RECORDS_KEY}.${ctx.stakerPublicKey()}`;
 const noticeKey = (ctx) => `${NOTICE_KEY}.${ctx.stakerPublicKey()}`;
 const withdrawnKey = (ctx) => `${WITHDRAWN_KEY}.${ctx.stakerPublicKey()}`;
 const answerKey = (ctx) => `${ANSWER_KEY}.${ctx.stakerPublicKey()}`;
 // What "Remove this wallet" clears for a staking key.
 export function forgetStakeNotes(store, stakerPublicKey){
-  for (const k of [LAST_RECORD_KEY, EARLIER_RECORDS_KEY, NOTICE_KEY, `${NOTICE_KEY}.given`, WITHDRAWN_KEY, ANSWER_KEY])
+  for (const k of [NOTES_KEY, LAST_RECORD_KEY, EARLIER_RECORDS_KEY, NOTICE_KEY, `${NOTICE_KEY}.given`, WITHDRAWN_KEY, ANSWER_KEY])
     try { store.removeItem(`${k}.${stakerPublicKey}`); } catch {}
 }
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -955,19 +967,36 @@ function validNote(n){
     && Array.isArray(n.payIns ?? []) && (n.payIns ?? []).every(validCoin)
     && (n.ended == null || (typeof n.ended === 'object' && (n.ended.by === 'record' || n.ended.by === 'spender') && HEX64.test(String(n.ended.txid))));
 }
-// Every note for this key, newest first (a malformed one is dropped).
+// Every note for this key, newest first. Notes that cannot be read (a value that is not JSON, or an
+// element that is not a note) throw: they are kept as they are, and the reading says it could not
+// read where the wallet stands, rather than writing over them. Notes an earlier build kept under
+// two values are read from them while NOTES_KEY holds none.
+export const NOTES_UNREADABLE = 'the notes kept for this wallet\u2019s pool steps cannot be read';
 function readNotes(ctx){
+  const raw = ctx.store.getItem(notesKey(ctx));
+  let list;
+  if (raw != null){
+    try { list = JSON.parse(raw); } catch { throw new Error(NOTES_UNREADABLE); }
+    if (!Array.isArray(list)) throw new Error(NOTES_UNREADABLE);
+  } else {
+    list = [];
+    for (const k of [noteKey(ctx), earlierKey(ctx)]){
+      const r = ctx.store.getItem(k);
+      if (r == null) continue;
+      let v; try { v = JSON.parse(r); } catch { throw new Error(NOTES_UNREADABLE); }
+      list.push(...(Array.isArray(v) ? v : [v]));
+    }
+  }
+  if (!list.every(validNote)) throw new Error(NOTES_UNREADABLE);
   const out = [];
-  const last = readStore(ctx, noteKey(ctx), null);
-  if (last != null){ if (validNote(last)) out.push(last); else writeStore(ctx, noteKey(ctx), null); }
-  const list = readStore(ctx, earlierKey(ctx), []);
-  for (const n of Array.isArray(list) ? list : []) if (validNote(n) && !out.some((o) => o.txid === n.txid)) out.push(n);
+  for (const n of list) if (!out.some((o) => o.txid === n.txid)) out.push(n);
   return out;
 }
-// Every note is kept: none is dropped to make room.
+// Every note is kept: none is dropped to make room. One write; the two values an earlier build kept
+// are removed only after it.
 function writeNotes(ctx, notes){
-  writeStore(ctx, noteKey(ctx), notes[0] || null);
-  writeStore(ctx, earlierKey(ctx), notes.length > 1 ? notes.slice(1) : null);
+  ctx.store.setItem(notesKey(ctx), JSON.stringify(notes));
+  for (const k of [noteKey(ctx), earlierKey(ctx)]) try { ctx.store.removeItem(k); } catch {}
 }
 function updateNote(ctx, txid, f){
   const notes = readNotes(ctx);
@@ -980,6 +1009,10 @@ function updateNote(ctx, txid, f){
 }
 // R1: the note written whole before anything is sent, and read back; otherwise nothing is sent.
 function writeNoteChecked(ctx, note){
+  // The same step again (the same transaction, rebuilt byte for byte): its note is already written.
+  let had = null;
+  try { had = readNotes(ctx).find((n) => n.txid === note.txid) || null; } catch { had = null; }
+  if (had && ck(had.spends) === ck(note.spends) && (had.pay ?? null) === (note.pay ?? null)) return;
   let back = null;
   try {
     writeNotes(ctx, [note, ...readNotes(ctx).filter((n) => n.txid !== note.txid)]);
@@ -1038,6 +1071,13 @@ function withdrawNotice(ctx, txid, settled){
   const all = Array.isArray(w) ? w : [];
   if (!all.includes(txid)){ all.push(txid); writeStore(ctx, withdrawnKey(ctx), all); }
   if (!settled.withdrawn.includes(txid)) settled.withdrawn.push(txid);
+}
+
+// The transactions every live note names (its own and its payment): the page keeps them in its
+// replay of its sends, and never says of one that the network dropped it. None when the notes
+// cannot be read.
+export function liveNoteTxids(ctx){
+  try { return readNotes(ctx).filter((n) => !n.ended).flatMap((n) => [n.txid, n.pay].filter(Boolean)); } catch { return []; }
 }
 
 // Said when no pool step is offered in the state read: a step waits, or this wallet is in a pool.
@@ -1105,8 +1145,12 @@ function familiesOf(notes){
 // -27, or already in its mempool or a block), 'unknown' (no answer, or an answer not the node's).
 const CODED = /RPC error:? (-?\d+): ?([\s\S]*)$/;
 const HELD_WORDS = /already in (?:the )?(?:block ?chain|mempool|utxo set)|txn-already-(?:in-mempool|known)/i;
-const CONFLICT_WORDS = /txn-mempool-conflict|rejecting replacement|insufficient fee|not enough additional fees|replacement-adds-unconfirmed|too many potential replacements/i;
-const NODE_WORDS = /^(?:bad-|txn-|non-mandatory-|mandatory-|min relay fee|mempool min fee|insufficient fee|rejecting replacement|not enough additional fees|replacement-adds-unconfirmed|too many potential replacements|too-long-mempool-chain|non-final|non-BIP68-final|dust|tx-size|version|scriptpubkey|scriptsig|multi-op-return|TX decode failed|missing-inputs|absurdly-high-fee|max-fee-exceeded|Fee exceeds maximum)/i;
+// The node's refusals of a transaction that conflicts with one it holds (validation.cpp
+// PreChecks and ReplacementChecks, policy/rbf.cpp): a conflict with one that does not signal, a
+// replacement paying no higher a rate, or less than it evicts plus its own relay, one evicting too
+// many, one adding an unconfirmed input. Each line starts with its reason.
+const CONFLICT_WORDS = /^(?:txn-mempool-conflict|bip125-replacement-disallowed|insufficient fee|too many potential replacements|replacement-adds-unconfirmed)\b|rejecting replacement|not enough additional fees/i;
+const NODE_WORDS = /^(?:bad-|txn-|bip125-|non-mandatory-|mandatory-|min relay fee|mempool min fee|insufficient fee|rejecting replacement|not enough additional fees|replacement-adds-unconfirmed|too many potential replacements|too-long-mempool-chain|non-final|non-BIP68-final|dust|tx-size|version|scriptpubkey|scriptsig|multi-op-return|TX decode failed|missing-inputs|absurdly-high-fee|max-fee-exceeded|Fee exceeds maximum)/i;
 export function answerClass(e){
   const m = String((e && e.message) || e || '').trim();
   const c = CODED.exec(m);
@@ -1125,6 +1169,7 @@ export function answerClass(e){
 // The node's reason, in plain words.
 export function reasonWords(words){
   const W = STAKE_WORDS, w = String(words || '');
+  if (/\bdust\b/i.test(w)) return W.reasonDust;
   if (FEE_REFUSAL.test(w)) return W.reasonFee;
   if (/missingorspent|missing-inputs/i.test(w)) return W.reasonSpent;
   if (/bad-delegation-(?:exists|conflict)/i.test(w)) return W.reasonMember;
@@ -1180,6 +1225,10 @@ async function joinNote(ctx, p, s){
   } else if (p.authTxid != null && (spends.txid !== p.authTxid || spends.vout !== Number(p.coinVout))) differs();
   const fams = s.joinFamilies || [];
   const note = { txid, kind: 'join', signer: p.signer, at: Number(s.tip), expiry: p.expiry ?? null, spends, pay, payIns, family: txid };
+  // The same step again: a join again to the same pool before the next block rebuilds the same
+  // payment and the same record, byte for byte. It is that step, not a second one: sent again.
+  const same = fams.flatMap((f) => f.notes).find((n) => n.txid === txid);
+  if (same) return same;
   for (const f of fams) if (!familyAllows(note, f.notes)) stepError(STAKE_WORDS.joinNotFamily, 'not-family');
   // A coin at the staking address that is not in a block, and is not a live family's own, never
   // funds a record.
@@ -1286,7 +1335,13 @@ async function heldPayments(ctx, named, tip){
     if ((t.status && t.status.confirmed) || named.has(t.txid)) continue;
     const vout = (t.vout || []).findIndex((o) => o && o.scriptpubkey === spk);
     if (vout < 0 || !Array.isArray(t.vin) || !t.vin.length || t.vin.some((v) => !v || v.is_coinbase || !HEX64.test(String(v.txid)))) continue;
-    if (!(await ctx.spendsOnlyOwn(t.txid))) continue;
+    // A confidential amount there cannot fund a record: passed by, and the reading goes on.
+    if (!Number.isSafeInteger(t.vout[vout].value)) continue;
+    // Whether it spends only this wallet's coins: true, false, or null when the wallet cannot tell
+    // yet (it has not read that transaction): then nothing is concluded.
+    const own = await ctx.spendsOnlyOwn(t.txid, t);
+    if (own == null) throw new Error('a payment to the staking address this wallet has not read yet');
+    if (!own) continue;
     const os = await json(ctx, `/tx/${t.txid}/outspend/${vout}`);
     if (!os) throw new Error('no answer for a held payment\'s coin');
     if (os.spent) continue;
@@ -1323,12 +1378,14 @@ async function readStakingState(ctx, settled){
   // Every note, read again: what ends it, and what undoes an ending.
   const facts = new Map();
   for (const n of readNotes(ctx)) facts.set(n.txid, await readNote(ctx, n));
-  let notes = readNotes(ctx).filter((n) => facts.has(n.txid)).map((n) => {
+  const read = readNotes(ctx);
+  let notes = read.filter((n) => facts.has(n.txid)).map((n) => {
     const e = facts.get(n.txid).ended;
     const { ended, ...rest } = n;
     return e ? { ...rest, ended: e } : rest;
   });
-  writeNotes(ctx, notes);
+  // Written only when a reading changed them.
+  if (JSON.stringify(notes) !== JSON.stringify(read)) writeNotes(ctx, notes);
   // Families: an ending undone takes back the family's once-sentence; a join family ended with none
   // of its records in a block (its coins went to another payment of this wallet) says it once; an
   // ended family is pruned RECORD_MAX_EXPIRY_BLOCKS after the block that ended its last note.

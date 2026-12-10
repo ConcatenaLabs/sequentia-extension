@@ -81,6 +81,8 @@ export function keyedStore(base, pub) {
 /// Notes written under the earlier rules, before a note named the payment that funds its record
 /// (`pay`, `payIns`: the shared module's R1): each is migrated at the first reading that can read
 /// the coin its record spends, or dropped, by one rule.
+/// - A note that names no coin (`spends`, written by builds before notes kept it) can be checked
+///   against nothing: it is dropped, as no record of its could be told from another's.
 /// - A move's or a leave's note spends the membership and needs no payment: `pay: null, payIns: []`.
 /// - A join whose coin is in a block was funded by that coin alone: `pay: null, payIns: []`.
 /// - Otherwise the coin's transaction is the join's payment: the note takes it and the coins it
@@ -88,15 +90,17 @@ export function keyedStore(base, pub) {
 /// - A join whose coin's transaction neither the wallet nor the explorer knows names a payment no one
 ///   holds, so no record of it can ever be mined: the note is dropped.
 /// - When the explorer does not answer, the note stays as it was, for the next reading.
-/// Everything else in a note is kept (the shared module ignores the earlier rules' extra fields);
-/// a note it cannot read at all (no coin) it drops itself. `walletTxs`: [{ txid, hex }].
+/// Everything else in a note is kept (the shared module ignores the earlier rules' extra fields).
+/// Notes kept as one value by the shared module (its NOTES_KEY) are its own, and are not touched.
+/// `walletTxs`: [{ txid, hex }].
 export async function migrateOldNotes(ctx, walletTxs = []) {
   const key = (k) => `${k}.${ctx.stakerPublicKey()}`;
   const read = (k, d) => { try { const v = JSON.parse(ctx.store.getItem(key(k)) || 'null'); return v == null ? d : v; } catch { return d; } };
   const last = read(stakeRecords.LAST_RECORD_KEY, null);
   const earlier = read(stakeRecords.EARLIER_RECORDS_KEY, []);
   const all = [last, ...(Array.isArray(earlier) ? earlier : [])];
-  if (!all.some((n) => n && typeof n === 'object' && !('payIns' in n))) return 0;
+  const coinOk = (n) => n && n.spends && /^[0-9a-f]{64}$/.test(String(n.spends.txid)) && Number.isInteger(n.spends.vout);
+  if (!all.some((n) => n && typeof n === 'object' && (!('payIns' in n) || !coinOk(n)))) return 0;
   const txs = new Map((walletTxs || []).map((t) => [t.txid, t]));
   const answer = async (path, as) => {
     try { const r = await ctx.esplora(path); if (r.ok) return as === 'text' ? (await r.text()).trim() : await r.json(); return r.status === 404 ? false : null; }
@@ -104,9 +108,11 @@ export async function migrateOldNotes(ctx, walletTxs = []) {
   };
   let changed = 0;
   const fix = async (n) => {
-    if (!n || typeof n !== 'object' || 'payIns' in n) return n;
+    if (!n || typeof n !== 'object') return n;
+    if (!coinOk(n)) { changed++; return null; }
+    if ('payIns' in n) return n;
     changed++;
-    if (n.kind !== 'join' || !n.spends || !/^[0-9a-f]{64}$/.test(String(n.spends.txid))) return { ...n, pay: null, payIns: [] };
+    if (n.kind !== 'join') return { ...n, pay: null, payIns: [] };
     const st = await answer(`/tx/${n.spends.txid}/status`);
     if (st && st.confirmed) return { ...n, pay: null, payIns: [] };
     const mine = txs.get(n.spends.txid);

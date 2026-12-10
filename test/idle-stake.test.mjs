@@ -79,9 +79,8 @@ test('the pool card is the rule\'s R4: one row, its words and buttons from the s
   assert.equal((staking.match(/stakingStateNow\(board, \{ notices: true \}\)/g) || []).length, 0, 'no other reader takes them');
   // Sent through the wallet's own sends; a refusal reaches the module in the explorer's own words.
   assert.match(fn(staking, 'export function stakeCtx('), /try \{ return \(await broadcastOwnHex\(hex\)\)\.txid; \}\n\s*catch \(e\) \{\n\s*const words = explorerWords\(\(e && e\.message\) \|\| e\);/);
-  // A live join family whose record is shown nowhere leaves the replay of the wallet's own sends at
-  // the card's reading, then a scan.
-  assert.match(fn(staking, 'export async function stakingStateNow('), /if \(s\.family && s\.row >= 6 && s\.row <= 9\) \{\n\s*let gone = 0;\n\s*for \(const t of s\.family\.txids \|\| \[\]\) gone \+= forgetOwnTx\(t\);\n\s*if \(gone\) await syncFresh\(\)/);
+  // A transaction a live note names stays in the replay of the wallet's own sends: no reading forgets it.
+  assert.doesNotMatch(fn(staking, 'export async function stakingStateNow('), /forgetOwnTx/);
   assert.match(staking, /export const KEPT_READING_MS = 10 \* 60_000;\nfunction keptReading\(last\) \{ return last && last\.at && Date\.now\(\) - last\.at <= KEPT_READING_MS \? last : null; \}/);
   assert.match(s, /if \(STAKE\.kept && STAKE\.kept\.at\) lines\.push\(SW\.keptReading\(/, 'said with the time it was read at');
   assert.match(bg, /findDelegation\(await staking\.fetchPools\(\)\.catch\(\(\) => null\), \{ strict: true \}\);\n\s*REWARD_DELEGATED/, 'the reward pass reads completely');
@@ -109,9 +108,10 @@ test('one model: every step is planned unsigned and signed on Confirm, as shown 
   const st = fn(staking, 'export async function confirmStakeStep(');
   assert.match(st, /await freshRates\(0\);[\s\S]*stakeRecords\.executeUnbond\(ctx, r\.plan, state\)[\s\S]*stakeRecords\.executeClaim\(ctx, r\.plan, state, r\.address\)/);
   // The payment is built unsigned and signed only on Confirm, and only on the coins it named.
-  const sign = fn(staking, 'async function signPlannedAuthorization(');
+  const sign = fn(read('src/engine.js'), 'export async function signPlannedPayment(');
   assert.match(sign, /spendableCoins\(\)\.map/, 'checked against the coins the kit signs, those at the staking address included');
-  assert.match(sign, /if \(!plan\.inputs\.every\(\(i\) => have\.has\(i\.txid \+ ':' \+ i\.vout\)\)\) \{\s*const e = new Error\(stakeRecords\.STEP_CHANGED\);/);
+  assert.match(sign, /if \(!inputs\.every\(\(i\) => have\.has\(i\.txid \+ ':' \+ i\.vout\)\)\) throw stepChanged\(\);/);
+  assert.match(fn(staking, 'async function signPlannedAuthorization('), /const e = new Error\(stakeRecords\.STEP_CHANGED\); e\.code = 'step-changed';/);
   assert.doesNotMatch(staking, /lwk\.buildDelegationCreateTx\(|CREATE_VBYTES|SPEND_VBYTES/, 'never the kit directly, never a fixed size');
   // The popup opens a changed review again, with today's figures.
   for (const f of ['async function reviewJoin(', 'async function reviewSpend(', 'async function stakeReview(']) {
@@ -208,13 +208,17 @@ test('a confirmed coin only; no record sped up; notes per key; failed reads stop
   assert.doesNotMatch(rv, /2n \* stakeRecords\.feeFor/, 'no fixed margin');
   const kept = fn(staking, 'export async function keptReadingNow(');
   assert.match(kept, /const counted = k && \(BigInt\(k\.delegation \|\| '0'\) > 0n \|\| BigInt\(k\.waiting \|\| '0'\) > 0n\);\n  return counted \? \{ at: k\.at \} : null;/, 'said only when something is counted');
-  assert.match(fn(staking, 'async function planAuthorization('), /async function planAuthorization\(controller, atoms, \{ must = null \} = \{\}\) \{\n  return withWollet\(async \(\) => \{\n    const pset = buildPayment\(controller, atoms, must\);/);
+  assert.match(fn(staking, 'async function planAuthorization('), /async function planAuthorization\(controller, atoms, \{ must = null, free = null \} = \{\}\) \{\n  return withWollet\(\(\) => withOwnTxsFreed\(free, async \(\) => \{\n    const pset = buildPayment\(controller, atoms, must\);/);
   assert.match(fn(staking, 'async function signAuthorization('), /buildPayment\(controller, atoms\)/);
   assert.doesNotMatch(staking, /confirmedOwnTxids|paymentOutpoints|ownBack/, 'no walk through unconfirmed ancestors, no explorer question');
   assert.match(fn(staking, 'export async function joinCostAtoms('), /await freshRates\(0\);\n[\s\S]*await syncFresh\(\);\n  const ctx = stakeCtx\(\);/, 'what a join costs is read after a scan, as its review is');
   assert.match(bg, /stakeRecordsLib\.forgetStakeNotes\(globalThis\.localStorage, engine\.getSigner\(\)\.stakerPublicKey\(\)\)/, 'notes go with a removed wallet');
   assert.doesNotMatch(fn(staking, 'export function stakeCtx('), /forgetOwnTx/, 'no guard of the earlier rules');
-  assert.match(fn(staking, 'export function stakeCtx('), /spendsOnlyOwn: async \(txid\) => \{ try \{ return ownUnconfirmed\(\)\(String\(txid\)\); \} catch \{ return false; \} \},/);
+  // R7: own down to a block (the rule Max counts by); a payment not read yet judged after a scan, else
+  // "cannot tell yet" (null), never anyone else's.
+  const own = fn(staking, 'export function stakeCtx(');
+  assert.match(own, /const judge = \(\) => \{ try \{ return walletTxList\(\)\.some\(\(t\) => t\.txid === id\) \? ownUnconfirmed\(\)\(id\) : null; \} catch \{ return null; \} \};/);
+  assert.match(own, /if \(own == null\) \{ try \{ await syncFresh\(\); \} catch \{\} own = judge\(\); \}\n      return own;/);
   assert.match(fn(eng, 'async function speedUpSeq('), /if \(isRecordTx\(txid\)\) throw new Error\(RECORD_NOT_SPED\);/);
   assert.match(fn(eng, 'export async function autoSpeedUp('), /const steps = stakeTxIds\(\);[\s\S]*&& !steps\.has\(t\.txid\)\)/);
   // A pool step's own transactions by kind (the shared recordTxids): a record and a payment are never
@@ -295,10 +299,25 @@ test('a pool step only in the rows that allow it: a join in rows 6 to 10, a move
 
 test('a join again is planned from the family\'s coins, never from the replay of the wallet\'s own sends', () => {
   const j = fn(staking, 'export async function prepareJoinReview(');
-  assert.match(j, /const family = now\.row >= 6 && now\.row <= 9 \? now\.family : null;\n  if \(family\) for \(const t of family\.txids \|\| \[\]\) forgetOwnTx\(t\);/);
-  assert.ok(j.indexOf('forgetOwnTx(t)') < j.indexOf('await syncFresh()'), 'out of the replay, then a scan');
+  assert.match(j, /const family = now\.row >= 6 && now\.row <= 9 \? now\.family : null;/);
+  assert.doesNotMatch(j, /forgetOwnTx/, 'the family stays in the replay outside its own build');
+  // Out of the replay for the build and its signing alone, from a scan, and put back at once.
+  const eng = read('src/engine.js');
+  const freed = fn(eng, 'export async function withOwnTxsFreed(');
+  assert.match(freed, /for \(const t of txids\) forgetOwnTx\(t\);\n  try \{\n    const u = await client\.fullScan\(wollet\);/);
+  assert.match(freed, /\} finally \{\n    _ownTxRing\.push\(\.\.\.keep\);\n    try \{ reapplyOwnTxs\(\); \} catch \{\}/);
+  assert.match(fn(eng, 'export async function signPlannedPayment('), /return withWollet\(\(\) => withOwnTxsFreed\(free, async \(\) => \{/);
   assert.match(j, /if \(!family\) keyCoin = await stakeRecords\.keyCoinFor\(ctx\);/, 'a coin at the staking address only in row 10');
   assert.match(popup, /button\(SW\.joinAgain, 'stakeJoinAgain'/);
   assert.match(bg, /try \{ A\.policyFeeRate\(\); \} catch \{ throw new Error\(STAKE_WORDS\.sendAllNoFee\); \}/);
   assert.match(popup, /el\('button', 'ghost tiny', SW\.sendAllToSelf\)/, 'the way out says the shared words');
+});
+
+test('an own transaction the explorer has lost twice leaves the replay, unless a live staking note names it', () => {
+  const eng = read('src/engine.js');
+  const prune = fn(eng, 'async function pruneOwnTxs(');
+  assert.match(prune, /if \(status === 404\) e\.misses = \(e\.misses \|\| 0\) \+ 1;\n\s*else if \(status === 200\) e\.misses = 0;/, 'one miss is not enough');
+  assert.match(prune, /if \(\(e\.misses \|\| 0\) >= 2 && !kept\.includes\(txid\)\) gone \+= forgetOwnTx\(txid\);/);
+  assert.match(fn(eng, 'export async function sync('), /if \(await pruneOwnTxs\(replayed\)\) \{\n\s*const again = await withWollet\(\(\) => client\.fullScan\(wollet\)\);/, 'read again without them at once');
+  assert.match(staking, /setKeptTxids\(\(\) => \{ try \{ return stakeRecords\.liveNoteTxids\(stakeCtx\(\)\); \} catch \{ return \[\]; \} \}\);/);
 });

@@ -41,7 +41,7 @@ import { btc } from '../vendor/btc.js';
 import { BASE, ESPLORA, RECORDS_V2_HEIGHT, UNBOND_ANCHOR_DEPTH, ANCHOR_URL } from './config.js';
 import {
   getSigner, getWollet, getMnemonic, getNetwork, getPolicyHex, withWollet, signPset, broadcastOwnHex, syncFresh,
-  spendableCoins, forgetOwnTx, setKnownRecords, walletTxList, ownUnconfirmed,
+  spendableCoins, setKnownRecords, setKeptTxids, walletTxList, ownUnconfirmed, withOwnTxsFreed, signPlannedPayment,
 } from './engine.js';
 import { stGet, stSet, fmtAtoms } from './util.js';
 import * as stakeRecords from '../vendor/stake-records.js';
@@ -251,8 +251,11 @@ function buildPayment(controller, atoms, must = null) {
   // margin decides whether a join can be made.
   throw stakeRecords.joinShortError(last, coins.reduce((t, c) => t + c.atoms, 0n));
 }
-async function planAuthorization(controller, atoms, { must = null } = {}) {
-  return withWollet(async () => {
+// With `must` and `free` (a join made again, stake-records.js planJoin): the family's coins first and
+// alone, planned from a view where the family's own transactions are out of the replay of the
+// wallet's own sends, for this build alone (engine.withOwnTxsFreed).
+async function planAuthorization(controller, atoms, { must = null, free = null } = {}) {
+  return withWollet(() => withOwnTxsFreed(free, async () => {
     const pset = buildPayment(controller, atoms, must);
     const policy = getPolicyHex();
     let fee = 0n;
@@ -260,27 +263,15 @@ async function planAuthorization(controller, atoms, { must = null } = {}) {
       try { if (o.scriptPubkey().bytes().length === 0 && o.asset() && o.asset().toString() === policy) fee += BigInt(o.amount()); } catch {}
     }
     const inputs = pset.inputs().map((i) => ({ txid: i.previousTxid().toString(), vout: Number(i.previousVout()) }));
-    return { atoms, fee, inputs, pset: pset.toString() };
-  });
+    return { atoms, fee, inputs, pset: pset.toString(), must: must || [], free: free || [] };
+  }));
 }
 /// On Confirm: the planned payment signed as it was shown, while its coins are still
 /// this wallet's and unspent (the kit's spendable coins: the kit signs them, those at
 /// the staking address included); otherwise the review is out of date and nothing is signed.
 async function signPlannedAuthorization(plan) {
-  const have = await withWollet(async () => {
-    try { return new Set(spendableCoins().map((u) => { const o = u.outpoint(); return o.txid().toString() + ':' + o.vout(); })); }
-    catch { return new Set(); }
-  });
-  if (!plan.inputs.every((i) => have.has(i.txid + ':' + i.vout))) {
-    const e = new Error(stakeRecords.STEP_CHANGED); e.code = 'step-changed'; e.why = 'coin'; throw e;
-  }
-  const signed = await signPset(plan.pset);
-  return withWollet(async () => {
-    const tx = getWollet().finalize(new lwk.Pset(signed)).extractTx();
-    let fee = null;
-    try { fee = BigInt(tx.fee(getNetwork().policyAsset())); } catch {}
-    return { hex: tx.toString(), txid: tx.txid().toString(), fee };
-  });
+  return signPlannedPayment(plan.pset, plan.inputs, plan.free || [],
+    () => { const e = new Error(stakeRecords.STEP_CHANGED); e.code = 'step-changed'; e.why = 'coin'; return e; });
 }
 
 // ---- where this wallet stands with pools: one rule ----------------------------
@@ -322,15 +313,6 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
   claimLegacyNotice(ctx);
   await migrateOldNotes(ctx);
   const s = await stakeRecords.stakingState(ctx);
-  // A live join family whose record the network shows nowhere (rows 6 to 9): its transactions leave
-  // the replay of the wallet's own sends (which would keep showing their coins spent, in the balance
-  // and to the way out, though the explorer does not show them), and the wallet is scanned again.
-  // Only what the explorer does not return is ever replayed, so nothing it shows is lost.
-  if (s.family && s.row >= 6 && s.row <= 9) {
-    let gone = 0;
-    for (const t of s.family.txids || []) gone += forgetOwnTx(t);
-    if (gone) await syncFresh().catch(() => {});
-  }
   let notices = [], withdrawn = [];
   if (takeNotices) {
     try { notices = (stakeRecords.takeNotice(ctx) || []).map((n) => ({ kind: n.kind, txid: n.txid ?? null })); } catch { notices = []; }
@@ -348,6 +330,9 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
 // The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js recordTxids).
 let lastInForce = null;
 setKnownRecords(() => (lastInForce ? [lastInForce] : []));
+// The transactions live notes name stay in the replay of the wallet's own sends while the explorer
+// does not show them: a node may still mine them (engine.pruneOwnTxs).
+setKeptTxids(() => { try { return stakeRecords.liveNoteTxids(stakeCtx()); } catch { return []; } });
 // For the regtest suite: the coins a join's payment may spend, as this wallet reads them.
 export const __test__ = { paymentChoices: async () => stakeRecords.paymentCoins(joinCoins(), getPolicyHex()).map((c) => c.txid + ':' + c.vout) };
 /// Whether a pool step may be offered in the row read by `stakingStateNow` (the rule's R4): a join in
@@ -437,10 +422,11 @@ export async function joinCostAtoms() {
 /// fits (`keyCoinFor`: the smallest that does, never more than twice a join's amount), chosen after
 /// a scan begun now, else the payment to the staking address, built unsigned; or again from a live
 /// join family (rows 6 to 9, R3), from the family's own coins (`planJoin` with the family). A join
-/// again is planned from the coins as the explorer and the notes give them, never from this
-/// wallet's replay of its own sends, which would show them spent by the family's own transactions:
-/// those leave the replay first (forgetOwnTx), and the scan that follows reads the wallet as the
-/// explorer shows it. Answers `{ id, kind, signer, kept, fee, coin, recordAtoms, createFee,
+/// again is planned and signed from the coins as the explorer and the notes give them, never from
+/// this wallet's replay of its own sends, which shows them spent by the family's own transactions:
+/// those leave the replay for that build and its signing alone, and are put back at once
+/// (planAuthorization, signPlannedAuthorization: engine.withOwnTxsFreed). A transaction a live note
+/// names otherwise stays in the replay: a node may still hold it. Answers `{ id, kind, signer, kept, fee, coin, recordAtoms, createFee,
 /// paymentFee, fromKey, again }`, amounts as strings; `kind`, `signer`, `kept`, `fee` and `coin` are
 /// what a confirm names.
 export async function prepareJoinReview(signerPubkey) {
@@ -458,7 +444,6 @@ export async function prepareJoinReview(signerPubkey) {
   if (now.row === 1) { const e = new Error(STAKE_WORDS.couldNotRead); e.code = 'not-now'; throw e; }
   if (!poolStepAllowed(now, 'join')) { const e = new Error(stakeRecords.STEP_WAITS); e.code = 'not-now'; throw e; }
   const family = now.row >= 6 && now.row <= 9 ? now.family : null;
-  if (family) for (const t of family.txids || []) forgetOwnTx(t);
   await rememberSigner(target);
   // The coin is chosen from the wallet as a scan begun now finds it: a coin just paid
   // to the staking address is the wallet's only once a scan has seen it.
@@ -664,8 +649,16 @@ export function stakeCtx() {
     walletTxs: walletTxList,
     // R7: whether a payment not in a block spends only this wallet's coins, down to a block
     // (engine.ownUnconfirmed, the rule Max counts own change by): another device's join, never a
-    // stranger's payment to the staking address.
-    spendsOnlyOwn: async (txid) => { try { return ownUnconfirmed()(String(txid)); } catch { return false; } },
+    // stranger's payment to the staking address. One the wallet has not read yet is judged after a
+    // scan, never taken for anyone else's; still unread, null ("cannot tell yet"): the reading then
+    // concludes nothing.
+    spendsOnlyOwn: async (txid) => {
+      const id = String(txid);
+      const judge = () => { try { return walletTxList().some((t) => t.txid === id) ? ownUnconfirmed()(id) : null; } catch { return null; } };
+      let own = judge();
+      if (own == null) { try { await syncFresh(); } catch {} own = judge(); }
+      return own;
+    },
     signAuthorization, planAuthorization, signPlannedAuthorization,
     // The coins at the staking address that can fund a record, from the wallet itself
     // (built with the staking key): the Sequence token, explicit, spendable now. Which of them a

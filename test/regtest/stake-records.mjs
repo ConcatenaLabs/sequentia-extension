@@ -282,7 +282,9 @@ const P = await keyOf(), Q = await keyOf(), R = await keyOf();
 const delegationOf = async () => (await seq.call('getdelegationinfo'))[controller] ?? null;
 const forgetHints = () => chrome.storage.local.remove('seq.staking.signerHints');
 // The one note the wallet keeps: the last record sent and its expiry (nothing that can be sent).
-const lastRecord = () => JSON.parse(globalThis.localStorage.getItem(`${SR.LAST_RECORD_KEY}.${controller}`) || 'null');
+// The wallet's notes, newest first (the shared module keeps them as one value), and the newest.
+const allNotes = () => JSON.parse(globalThis.localStorage.getItem(`${SR.NOTES_KEY}.${controller}`) || '[]');
+const lastRecord = () => allNotes()[0] || null;
 // A note ended by the chain is kept until its ceiling (a replaced block can undo the ending): the
 // newest note still guarding, or null.
 const activeNote = () => { const n = lastRecord(); return n && !n.ended ? n : null; };
@@ -653,13 +655,17 @@ if (MODE === 'block-one') {
   // It names no coin, so nothing can be checked against it: it is dropped, and the card reads where
   // the wallet stands without it.
   {
+    // As an install of an earlier build keeps it: its notes under the two values it wrote, none in
+    // the one value the shared module keeps now (that value set aside for the case, then put back).
     const tip = await seq.call('getblockcount');
     const fake = 'ab'.repeat(32);
-    const key = `${SR.LAST_RECORD_KEY}.${controller}`;
-    globalThis.localStorage.setItem(key, JSON.stringify({ txid: fake, expiry: tip + 2, at: tip, kind: 'join', signer: P, sent: true }));
+    const nowKey = `${SR.NOTES_KEY}.${controller}`, kept = globalThis.localStorage.getItem(nowKey);
+    globalThis.localStorage.removeItem(nowKey);
+    globalThis.localStorage.setItem(`${SR.LAST_RECORD_KEY}.${controller}`, JSON.stringify({ txid: fake, expiry: tip + 2, at: tip, kind: 'join', signer: P, sent: true }));
     const st = await stateNow();
-    assert.equal(st.row, 10, 'not in a pool: the note naming no coin is dropped');
-    assert.ok(!lastRecord() || lastRecord().txid !== fake, 'it is gone (an earlier note, ended by a block, may be the newest now)');
+    assert.equal(st.row, 10, 'not in a pool: the note naming no coin is dropped, never "could not read" for good');
+    assert.ok(!allNotes().some((n) => n.txid === fake), 'it is gone');
+    if (kept != null) globalThis.localStorage.setItem(nowKey, kept);
     results.runs.oldNote = st.row;
   }
 
@@ -1018,10 +1024,8 @@ if (MODE === 'block-one') {
     assert.equal(st.row, 9, 'the network has not shown this join: Join again');
     assert.equal(st.answer, r.err, 'the answer\'s sentence on the card');
     const pay = activeNote().payIns.map((c) => `${c.txid}:${c.vout}`);
-    // A join made again in the same block is the earlier one, byte for byte, which the shared module
-    // refuses as not spending the family's coins (reported; SA5i_evidence/probe-join-again-same-block.txt):
-    // pressed a block later, it is built anew from the same coins.
-    await produce();
+    // Pressed in the same block, the join made again is the earlier one byte for byte: that step,
+    // sent again, never refused as another.
     const again = await joinVia(P);
     const ins = (await seq.call('getrawtransaction', [again.authorizationTxid, 1])).vin.map((v) => `${v.txid}:${v.vout}`);
     assert.ok(pay.every((k) => ins.includes(k)), 'Join again spends the noted payment\'s coins');
@@ -1225,12 +1229,11 @@ if (MODE === 'block-one') {
     // A join paying from exactly `coins` (more only if they do not cover it): the extension's own
     // planned payment with `must`, signed, not sent.
     const joinFrom = async (c, signer, coins) => SR.executeJoin(c, await SR.planJoin({ ...c, planAuthorization: (k, a) => c.planAuthorization(k, a, { must: coins }) }, signer));
-    // A join made again as the worker's review makes it: read now, the family out of the replay, a
-    // fresh scan, then planned from the family's coins.
+    // A join made again as the worker's review makes it: read now, then planned and signed from the
+    // family's coins (the family out of the replay for that alone: planAuthorization's `free`).
     const joinAgain = async (c, signer) => {
       const st = await SR.stakingState(c);
       assert.ok(st.row >= 6 && st.row <= 9, `Join again offered (row ${st.row})`);
-      for (const t of st.family.txids) engine.forgetOwnTx(t);
       await engine.syncFresh();
       return SR.executeJoin(c, await SR.planJoin(c, signer, { family: st.family }));
     };
@@ -1282,11 +1285,15 @@ if (MODE === 'block-one') {
       await SR.sendJoin(elsewhere(c), j1);
       assert.ok(!(await pool()).includes(j1.authTxid), 'taken by a node the explorer does not follow: this node never saw it');
       await row(c, 9, 'at once: the network has not shown this join, Join again');
-      // The wallet's replay shows the noted payment's coin spent: planned from it, nothing builds.
+      // The wallet's replay shows the noted payment's coin spent: planned from that view, nothing
+      // builds; with the family out of the replay for the build, it does.
       await engine.syncFresh();
       const fam = (await SR.stakingState(c)).family;
-      const stale = await attempt(() => SR.planJoin(c, Q, { family: fam }));
-      assert.ok(stale.err, 'planned from the replayed view, the family\'s coin reads spent: not built: ' + stale.err);
+      const atoms = SR.joinRecordAtoms(c) + SR.feeFor(c, 'create');
+      const stale = await attempt(() => c.planAuthorization(controller, atoms, { must: fam.source.payIns }));
+      assert.ok(stale.err, 'from the replayed view, the family\'s coin reads spent: not built: ' + stale.err);
+      const freed = await attempt(() => c.planAuthorization(controller, atoms, { must: fam.source.payIns, free: fam.txids }));
+      assert.ok(freed.ok && freed.ok.inputs.some((x) => x.txid === a.txid && x.vout === a.vout), 'freed for the build, it spends the family\'s coin');
       const j2 = await joinAgain(c, Q);
       assert.ok(spendsAll(j2.authHex, [`${a.txid}:${a.vout}`]), 'the join again spends the noted payment\'s coin (R3)');
       await SR.sendJoin(c, j2);
@@ -1313,16 +1320,16 @@ if (MODE === 'block-one') {
       assert.ok(engine.seqTxHeld(pay), 'the wallet\'s replay of its own sends holds that payment: its coins read spent');
       const card = await stateNow();
       assert.equal(card.row, 9, 'the card: the network has not shown this join (row ' + card.row + ')');
-      assert.ok(!engine.seqTxHeld(pay), 'the card\'s reading took the family out of the replay: its coins read as the explorer shows them');
-      // Pressed a block later (the same block builds the earlier join byte for byte: reported).
-      await produce();
+      assert.ok(engine.seqTxHeld(pay), 'a transaction a live note names stays in the replay: a node may still hold it');
+      // Join again, pressed in the same block: its payment is planned and signed from the explorer's
+      // view (the family out of the replay for that alone), and it is that step, sent again.
       const again = await joinVia(P);
+      assert.ok(engine.seqTxHeld(pay), 'and the family is back in the replay at once');
       assert.ok(again.txid, 'Join again, pressed: built from the family\'s coins and sent');
       shim.hideTx(pay, false);
-      // From the same coins at the same rate its payment is the earlier one (mined meanwhile); the
-      // record is new and spends its coin.
+      // From the same coins at the same rate, in the same block, it is the earlier join byte for byte.
       assert.equal(again.authorizationTxid, pay, 'the payment made again is the earlier one, from the same coins');
-      await mined([again.txid], 'the join again, mined');
+      await mined([pay, again.txid], 'the join again (the earlier step, sent again), mined');
       assert.equal(await delegationOf(), P);
       assert.equal((await stateNow()).row, 4);
       one.workerJoinAgain = { payment: pay, again: again.txid, samePayment: again.authorizationTxid === pay };
@@ -1339,7 +1346,6 @@ if (MODE === 'block-one') {
       await SR.sendJoin(lost(c), j1).catch(() => {});
       const hi = at(c.store, { feeRate: c.feeRate * 40 });
       const st = await SR.stakingState(hi);
-      for (const t of st.family.txids) engine.forgetOwnTx(t);
       await engine.syncFresh();
       const j2 = await SR.executeJoin(hi, await SR.planJoin(hi, P, { family: st.family }));
       const added = insOf(j2.authHex).filter((k) => k !== `${a.txid}:${a.vout}`);

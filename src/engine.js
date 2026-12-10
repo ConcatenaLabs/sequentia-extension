@@ -65,7 +65,31 @@ function noteOwnTx(finalized) {
 // Only those the scan has not returned: given a transaction the wollet already holds, the kit
 // makes spendable again a change output the leaf wallet or another device spent since
 // (vendor/own-txs.js).
-function reapplyOwnTxs() { reapplyUnseen(wollet, _ownTxRing, (hex) => new Transaction(hex)); }
+function reapplyOwnTxs() { return reapplyUnseen(wollet, _ownTxRing, (hex) => new Transaction(hex)); }
+// The transactions a live staking note names (src/staking.js: stake-records.js liveNoteTxids): a node
+// may still mine them, whatever the explorer shows, so they stay in the replay.
+let keptTxids = () => [];
+export function setKeptTxids(fn) { keptTxids = fn; }
+// An own transaction the explorer has not had at two scans running has left the network (dropped,
+// replaced, or never taken): it leaves the replay, so the coins it spent, and the change it made, read
+// as the explorer shows them, unless a live staking note names it. One miss is not enough: an
+// explorer that has not caught up yet misses once. -> how many left.
+async function pruneOwnTxs(replayed) {
+  if (!replayed || !replayed.length) return 0;
+  let kept = [];
+  try { kept = keptTxids() || []; } catch { kept = []; }
+  let gone = 0;
+  for (const txid of replayed) {
+    const e = _ownTxRing.find((x) => { try { return new Transaction(x.hex).txid().toString() === txid; } catch { return false; } });
+    if (!e) continue;
+    let status = null;
+    try { const r = await fetch(`${ESPLORA}/tx/${txid}/status`, { cache: 'no-store' }); status = r.status; } catch { status = null; }
+    if (status === 404) e.misses = (e.misses || 0) + 1;
+    else if (status === 200) e.misses = 0;
+    if ((e.misses || 0) >= 2 && !kept.includes(txid)) gone += forgetOwnTx(txid);
+  }
+  return gone;
+}
 // Stop re-applying one of them: the network dropped it (a pool step's record past its expiry), so
 // the wallet must stop counting its spends (stake-records.js stakingState, ctx.forgetOwnTx).
 export function forgetOwnTx(txid) {
@@ -74,6 +98,24 @@ export function forgetOwnTx(txid) {
     try { if (new Transaction(_ownTxRing[i].hex).txid().toString() === txid) { _ownTxRing.splice(i, 1); n++; } } catch {}
   }
   return n;
+}
+
+// A join made again spends its family's coins, which the replay of the wallet's own sends shows spent
+// by the family's own transactions: those leave the wallet's view for `f` alone (a build and its
+// signing), from a scan of what the explorer shows, and are put back at once, so nothing else built
+// meanwhile can spend coins a node may still hold a spend of. Runs inside the wollet's queue.
+export async function withOwnTxsFreed(txids, f) {
+  if (!txids || !txids.length) return f();
+  const keep = _ownTxRing.filter((e) => { try { return txids.includes(new Transaction(e.hex).txid().toString()); } catch { return false; } });
+  for (const t of txids) forgetOwnTx(t);
+  try {
+    const u = await client.fullScan(wollet);
+    if (u) wollet.applyUpdate(u);
+    return await f();
+  } finally {
+    _ownTxRing.push(...keep);
+    try { reapplyOwnTxs(); } catch {}
+  }
 }
 
 // ---- IndexedDB scan-state cache (instant cold start) ----
@@ -228,8 +270,14 @@ export async function sync() {
   _syncing = (async () => {
     try {
       const upd = await withWollet(() => client.fullScan(wollet));
+      let replayed = [];
       if (upd) {
-        await withWollet(async () => { wollet.applyUpdate(upd); reapplyOwnTxs(); });
+        await withWollet(async () => { wollet.applyUpdate(upd); replayed = reapplyOwnTxs() || []; });
+      }
+      // Those the explorer no longer has leave the replay; the wallet is then read again without them.
+      if (await pruneOwnTxs(replayed)) {
+        const again = await withWollet(() => client.fullScan(wollet));
+        if (again) await withWollet(async () => { wollet.applyUpdate(again); reapplyOwnTxs(); });
       }
       if (creditsOn) {
         try {
@@ -1060,6 +1108,23 @@ export async function signPset(psetB64) {
     }
     return stripBip32(signed.toString());
   });
+}
+// A join's planned payment to its staking address, signed on Confirm (src/staking.js): checked against
+// the coins the kit may spend, then signed as signPset signs, finalized, and read back. With `free`,
+// a join made again from its family's coins: those leave the replay for the check and the signing
+// alone (withOwnTxsFreed). Answers { hex, txid, fee }; a coin no longer the wallet's throws
+// `stepChanged` (nothing signed).
+export async function signPlannedPayment(psetB64, inputs, free, stepChanged) {
+  if (!signer) throw new Error('wallet is locked');
+  return withWollet(() => withOwnTxsFreed(free, async () => {
+    const have = new Set(spendableCoins().map((u) => { const o = u.outpoint(); return o.txid().toString() + ':' + o.vout(); }));
+    if (!inputs.every((i) => have.has(i.txid + ':' + i.vout))) throw stepChanged();
+    const signed = kitWords(() => signer.signOwn(wollet, new Pset(psetB64), []));
+    const tx = wollet.finalize(new Pset(stripBip32(signed.toString()))).extractTx();
+    let fee = null;
+    try { fee = BigInt(tx.fee(network.policyAsset())); } catch {}
+    return { hex: tx.toString(), txid: tx.txid().toString(), fee };
+  }));
 }
 // What a site's PSET commits this wallet to, and its signature, are the kit's
 // (`Wollet.signingScope`, `Signer.signScoped`): read from the transaction the

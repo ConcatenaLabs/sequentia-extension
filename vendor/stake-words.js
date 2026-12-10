@@ -163,6 +163,7 @@ export const STAKE_WORDS = Object.freeze({
   // answerSentence); the reason in plain words, never the node's own.
   notTaken: (kind, reason) => `The network did not take this ${kind === 'leave' ? 'leave' : kind === 'move' ? 'move' : 'join'}: ${reason}.`,
   reasonFee: 'its fee is less than the network asks for today',
+  reasonDust: 'an amount in it is too small for the network to carry',
   reasonSpent: 'a coin it spends is already spent, or not known to the network yet',
   reasonMember: 'the network already holds a membership of this wallet',
   reasonUnread: 'the network could not read it',

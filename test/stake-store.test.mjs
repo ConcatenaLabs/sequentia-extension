@@ -114,6 +114,11 @@ test('a note written under the earlier rules is migrated by one rule, or dropped
   await migrateOldNotes(ctxOf(base, explorer({ [`/tx/${C}/status`]: { confirmed: true } })));
   assert.deepEqual(noteOf(base), { ...move, pay: null, payIns: [] });
   assert.deepEqual(JSON.parse(base.getItem(`${SR.EARLIER_RECORDS_KEY}.${A}`)), [{ ...oldJoin(), pay: null, payIns: [] }]);
+  // A note that names no coin (an earlier build's): dropped, the others kept.
+  base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify({ txid: T, expiry: 9, at: 1, kind: 'join', signer: B, sent: true }),
+                    [`${SR.EARLIER_RECORDS_KEY}.${A}`]: JSON.stringify([{ ...oldJoin({ txid: M }), pay: null, payIns: [] }]) });
+  await migrateOldNotes(ctxOf(base, explorer({})));
+  assert.equal(noteOf(base).txid, M, 'the coinless note dropped; the one that names its coin kept');
   // A note already under the rule is not touched; nothing is asked.
   base = memStore({ [`${SR.LAST_RECORD_KEY}.${A}`]: JSON.stringify({ ...oldJoin(), pay: null, payIns: [] }) });
   assert.equal(await migrateOldNotes(ctxOf(base, async () => { throw new Error('asked'); })), 0);

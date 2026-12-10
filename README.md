@@ -150,7 +150,10 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   payment (a bare OP_RETURN whose value is confidential and commits to zero); the
   wallet accepts exactly that one, never counts it as a payment and never shows it
   (`src/drain-shape.js`). Of an asset other than the fee's, Max is its
-  balance. Send's figure for an asset counts on the chain what Max counts, so the
+  balance. A payment the wallet sends counts at once, before a scan shows it; one
+  the explorer has not had at two scans running has left the network, and its
+  coins read as the explorer shows them again, except a pool step that a staking
+  note still names, which a node may still mine. Send's figure for an asset counts on the chain what Max counts, so the
   two cannot differ; someone else's payment not in a block yet is said under it
   as arriving. Default mode offers Max for an asset the wallet holds on the chain, to an
   address in the clear or to a receive code that carries one.
@@ -347,7 +350,10 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   one coin are one family. While a join's family is live, a join is made again
   only from the family's own coins, so at most one record of it can ever be in a
   block: the chain allows one membership per staking key, and the stale record of
-  an earlier attempt can never come back after a leave.
+  an earlier attempt can never come back after a leave. A join made again to the
+  same pool before the next block is the earlier one byte for byte: it is that
+  step, sent again; so is a move or a leave made again then. The family's coins
+  are read as the explorer shows them for that build and its signing alone.
 
   Where the wallet stands is read from the chain, the mempool and the notes each
   time, and the pool card shows the first row that fits, each in the same words in
