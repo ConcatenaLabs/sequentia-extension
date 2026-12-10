@@ -366,6 +366,9 @@ token (already public in sequentia-web-wallet) — not a secret.
   the kit's contract engine (`src/contracts.js` hands it the request); never
   decide anything about a contract in JavaScript, and sign only the digest the
   approval page showed.
+- A send held by the wallet before any scan (the Send screen, a plain send, Speed up):
+  `SEQUENTIAD=… PORT_BASE=… node test/regtest/send-held.mjs`. A send hands the kit the
+  transaction (`holdOwnSend`), never the finalized PSET, which `applyTransaction` refuses.
 - A site's `signPset` for each hash type on a private chain (signed as shown or refused
   before any approval; a resting order completed by a second party):
   `SEQUENTIAD=… PORT_BASE=… [CHROME=…] node test/regtest/signpset-scope.mjs [evidence-dir]`.

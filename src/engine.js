@@ -52,6 +52,12 @@ export function withWollet(fn) {
 
 // ---- own-tx ring: re-apply recent own broadcasts after every scan Update ----
 const _ownTxRing = [];
+// The wallet holds a transaction it has just sent at once, before a scan shows it: the coins it
+// spent leave the wallet's view and its change joins it. The kit takes the transaction, not the
+// finalized PSET. A failure is said, never hidden: the wallet's view is then wrong until a scan.
+export function holdOwnSend(w, tx) {
+  try { w.applyTransaction(tx); } catch (e) { console.warn('[own send] not held before the next scan:', (e && e.message) || e); }
+}
 function noteOwnTx(finalized) {
   try {
     const hex = finalized && finalized.toString ? String(finalized.toString()) : null;
@@ -544,8 +550,9 @@ export async function confirmSend(id) {
       const signed = signer.sign(e.pset);
       const finalized = wollet.finalize(signed);
       const t = await client.broadcast(finalized);
-      try { wollet.applyTransaction(finalized); } catch {}
-      noteOwnTx(finalized);
+      const tx = finalized.extractTx();
+      holdOwnSend(wollet, tx);
+      noteOwnTx(tx);
       return t;
     });
     sync().catch(() => {});
@@ -580,8 +587,9 @@ export async function sendToAddress({ chain, asset, amount, address }) {
     const signed = signer.sign(pset);
     const finalized = wollet.finalize(signed);
     const txid = await client.broadcast(finalized);
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    holdOwnSend(wollet, tx);
+    noteOwnTx(tx);
     return { txid: txid.toString() };
   });
 }
@@ -605,9 +613,10 @@ export async function sweepCredit(asset, amount) {
     const signed = signer.sign(pset);
     const finalized = cw.finalize(signed);
     const txid = await client.broadcast(finalized);
-    try { cw.applyTransaction(finalized); } catch {}
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    holdOwnSend(cw, tx);
+    holdOwnSend(wollet, tx);
+    noteOwnTx(tx);
     return { txid: txid.toString() };
   });
 }
@@ -659,8 +668,9 @@ async function speedUpSeq(txid, targetKvb) {
     b = hex === POLICY_HEX ? b.feeRate(rate) : b.feeRate(rate).feeAsset(new AssetId(hex), A.feeRateFor(hex));
     const finalized = wollet.finalize(signer.sign(b.finish(wollet)));
     const child = (await client.broadcast(finalized)).toString();
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    holdOwnSend(wollet, tx);
+    noteOwnTx(tx);
     return { child, feeAsset: hex };
   });
 }
@@ -963,7 +973,7 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
       // The wallet holds what it sent at once, and the own-tx ring keeps it: both
       // take the transaction (finalize answers a PSET).
       const tx = finalized.extractTx();
-      try { wollet.applyTransaction(tx); } catch {}
+      holdOwnSend(wollet, tx);
       noteOwnTx(tx);
       return { txid: txid.toString() };
     });

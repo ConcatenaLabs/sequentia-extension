@@ -547,6 +547,11 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   receive address, so one phrase is one wallet in every Sequentia wallet); the
   faucet card reads which assets the wallet has received, says so on their buttons,
   and shows a refusal in the faucet's own words.
+- A send held at once, on a private chain:
+  `SEQUENTIAD=… PORT_BASE=… node test/regtest/send-held.mjs`. After the Send screen, a
+  plain send and Speed up, the wallet's coins read before any scan hold none of the coins
+  the send spent and hold its change: every send hands the kit the transaction itself
+  (`holdOwnSend` in `src/engine.js`), never the finalized PSET.
 - Icons: `node scripts/gen-icons.mjs`
 - Rebuild the SWK wasm (needs the SWK checkout + clang):
   ```sh
