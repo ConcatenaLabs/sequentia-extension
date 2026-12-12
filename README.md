@@ -1,4 +1,4 @@
-# Ambra for Chromium — the Sequentia browser extension wallet
+# Ambra browser: the Sequentia browser extension wallet
 
 A non-custodial Chromium (Manifest V3) extension wallet for the Sequentia
 network and Bitcoin testnet4, built on [SWK](https://github.com/ConcatenaLabs/SWK)
@@ -11,7 +11,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
 
 ## Features
 
-- **Balances** — BTC (parent chain, always shown) plus every held Sequentia
+- **Balances**: BTC (parent chain, always shown) plus every held Sequentia
   asset and OpenAMP restricted asset, one uniform row each, with a portfolio
   headline in a user-chosen reference currency. No asset is privileged; the
   Sequence token (tSEQ) is one row among equals. Each asset's figure counts
@@ -33,7 +33,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   Lightning. A hidden asset leaves the list for a folded "Hidden assets (N)" at its
   foot (with Unhide), still counts in the total, and is left out of the trade
   pickers' first rows, which still find it by search; hiding is kept for each wallet.
-- **Default mode on the operator's tree and the Bitcoin ark** — user mode follows
+- **Default mode on the operator's tree and the Bitcoin ark**: user mode follows
   the default-mode contract of Concatena's wallets (the web wallet's
   `docs/DEFAULT_MODE.md`; its words and route rules are the web wallet's own
   modules, in `vendor/`). A wallet in user mode joins the operator pinned in
@@ -137,20 +137,20 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   Receive shows the address, and the code takes its place on the open screen once
   it can. Settings → Remove wallet closes the wallet's leaf and ark wallets
   before it removes the vault, so a wallet made next shows none of their coins.
-- **Send / receive** — on-chain sends on both chains with any-asset fees
+- **Send / receive**: on-chain sends on both chains with any-asset fees
   (fee rates in the fee asset's own units per vByte), OpenAMP transfers with
   local sighash verification (never blind-signs), QR receive with the bare
   address as payload.
-- **Transaction history** — Sequentia, Bitcoin, and restricted-asset transfers. A
+- **Transaction history**: Sequentia, Bitcoin, and restricted-asset transfers. A
   transaction that waits for a block is sped up by a child that pays for both (child pays for
   parent): by itself in default mode once it has waited two blocks, and with a **Speed up**
   button in developer mode. A coin received out of round is refreshed at the next round by
   itself in default mode, wherever the operator can fund it; it still pays meanwhile.
-- **Lightning** — send and receive BTC and fee-priced Sequentia assets over
+- **Lightning**: send and receive BTC and fee-priced Sequentia assets over
   the hosted SeqLN rail (Tier-2: keyless hosted nodes, this device co-signs
   everything; the LSP can route but never move funds), plus non-custodial
   move-to-Lightning / move-to-chain channel management.
-- **Website connections** — injects `window.sequentia` so sites (the SeqDEX
+- **Website connections**: injects `window.sequentia` so sites (the SeqDEX
   site at https://sequentiatestnet.com/dex/ among them) can connect, read
   balances, request signatures, and trade: a market or limit order the wallet
   settles its own way (`placeOrder`, with the site's resting orders and trades in
@@ -175,14 +175,14 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   Protocol spec: [doc/PROVIDER.md](doc/PROVIDER.md); how a wallet that is not
   injected into the page (the web wallet in another tab, a wallet on a phone)
   serves the same protocol: [doc/PAIRING.md](doc/PAIRING.md).
-- **Report a problem** — at the top of Settings: what happened, an optional
+- **Report a problem**: at the top of Settings: what happened, an optional
   Emissio account code to be credited, and the address only when ticked. The
   report carries the extension's version, the mode and the recent errors of the
   popup and the service worker (scrubbed of addresses, keys and invoices),
   shows exactly what will be sent, and goes to Emissio's intake. The service
   worker refuses a description that carries words of the phrase. The module and
   its words are the web wallet's (`vendor/problem-report.js`).
-- **Mode, and leaves** — one setting (Settings → Mode), kept for each wallet.
+- **Mode, and leaves**: one setting (Settings → Mode), kept for each wallet.
   User mode: one figure per asset, and the wallet chooses how value moves.
   Developer mode: every rail by name, side by side (on-chain, leaves and
   Lightning), each with its balance and its manual controls, and the developer
@@ -212,7 +212,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   while the browser runs and the wallet is unlocked, in either mode once an
   operator is joined; leaves count in each asset's figure and in the headline in
   both modes. BTC is never a leaf: it stays on its own chain and on Lightning.
-- **Supervised assets** — an asset whose issuer can freeze holdings by a rule of
+- **Supervised assets**: an asset whose issuer can freeze holdings by a rule of
   the chain is held, received and paid like any other and counted in its one
   figure. The leaf wallet holds it only as leaves whose way out of the tree pays
   the wallet's own landing key (the phrase's first on-chain key), which the
@@ -226,7 +226,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   coin stays frozen on the chain until the issuer lifts the freeze. The operator
   serves no take, resting order or Lightning payment in such an asset, so a market
   of one is never filled from the operator's tree.
-- **A payment the operator declines** — the operator's signer refuses what it
+- **A payment the operator declines**: the operator's signer refuses what it
   asks, and would refuse it again however often it were asked (the server's code
   `declined`): the payment is refused for good. The library puts the coins back at
   once and sends nothing again; user mode reads "This payment was declined; nothing
@@ -235,7 +235,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   taken.", and developer mode shows the operator's own words, which name the
   code. An operator that cannot be reached is no refusal: the payment stands, and
   the next sync sends it again.
-- **Issuer-operated assets** — the operator may serve an asset issuer-operated:
+- **Issuer-operated assets**: the operator may serve an asset issuer-operated:
   the issuer mints each round's float through the asset's mint limiter, and every
   batch's sweep can only burn. The library checks each new leaf against that
   profile by itself. Developer mode shows each leaf's batch profile under Leaves
@@ -244,7 +244,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   burned and holds under burn-only sweeps, each mint and burn read again from the
   wallet's own node. It checks the transactions the report lists; it does not
   prove the list complete. User mode shows none of it.
-- **The operator's bond** — the operator posts an equivocation bond: two
+- **The operator's bond**: the operator posts an equivocation bond: two
   different messages its key signs under one coin's salt prove it signed twice,
   and burn the bond whole. At the pace of the wallet's own upkeep (below), in
   either mode, the leaf wallet reads the bond (once it has seen it bonded, it
@@ -259,7 +259,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   signed." Developer mode shows the bond (its asset and value, state, coin, when it
   can be withdrawn, whether this wallet requires it, whether it covers what the
   wallet holds out of round) and the last watch, with **Watch now**.
-- **What the wallet does by itself** — once an operator is joined, in either
+- **What the wallet does by itself**: once an operator is joined, in either
   mode and with no prompt: after a sync, at most every ten minutes and once when
   the leaf wallet opens, it takes up every claim of a distribution named for one
   of its addresses (the asset then counts in its figure), signs a refresh plan
@@ -281,7 +281,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   waits. Each leaf there has an **Exit drill**: what its run broadcasts and each
   fee, quoted first, then broadcast on those fees only, with or without the
   operator.
-- **Stakes** — the Stake tab lists every stake of the wallet's staking key,
+- **Stakes**: the Stake tab lists every stake of the wallet's staking key,
   whichever wallet bonded it (the web wallet bonds with a lock of 43,200 blocks,
   Ambra with a time lock of 2,532 units of 512 seconds, about 15 days), found on
   the chain from the phrase alone. A stake can be unbonded once its lock has
@@ -290,7 +290,7 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   unbond it can be withdrawn into the wallet. Each step is reviewed in the popup
   before the transaction is built and signed, and broadcast only if it moves
   what the review showed.
-- **Staking pool delegation** — the Stake tab lends an existing stake's weight
+- **Staking pool delegation**: the Stake tab lends an existing stake's weight
   to a pool, moves it to another pool, and takes it back. The staked coins
   never move. Delegating puts a small record on-chain (0.001 of the Sequence
   token, which leaving returns less its fee), and the network accepts that
