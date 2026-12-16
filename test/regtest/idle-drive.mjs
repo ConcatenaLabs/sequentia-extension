@@ -265,7 +265,7 @@ const box = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSyn
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'content-type' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   const p = new URL(req.url, 'https://sequentiatestnet.com').pathname;
-  if (p.startsWith('/api/') || p.startsWith('/anchor/') || p === '/pools/pools.json' || p === '/feerates') {
+  if (p.startsWith('/api/') || p.startsWith('/anchor/') || p.startsWith('/delegation/') || p === '/pools/pools.json' || p === '/feerates') {
     const chunks = []; for await (const c of req) chunks.push(c);
     try {
       const r = await fetch(shim.url + req.url, { method: req.method, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined });

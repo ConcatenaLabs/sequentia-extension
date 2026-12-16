@@ -122,6 +122,7 @@ export const STAKE_WORDS = Object.freeze({
     + 'affected and can still be taken back; the membership can be left once fees are lower.',
   // A join of this wallet still waiting for the network when it leaves a pool.
   leaveWaiting: (pool) => `A join of this wallet is still waiting for the network: once you leave, it puts this wallet in ${pool}.`,
+  leaveWaitingUnchecked: 'Could not check for joins waiting from another device: if one is waiting, it could still put this wallet in another pool once you leave.',
   rowWaiting: 'Then',
   rowStakeStays: 'stays staked',
   joiningToast: 'Joining the pool:',
@@ -177,6 +178,14 @@ export const STAKE_WORDS = Object.freeze({
   // its note could not be kept in this browser (R1); what was signed is not what the kit said; a join
   // that would not spend the coins of the earlier one it is made again from (R3).
   noteFailed: 'This step could not be noted in this browser, so nothing was sent.',
+  // Two earlier joins still waiting that share no coin, whose coins this wallet cannot spend in one
+  // payment: the way out, with its button under it (stake-records.js planJoin, 'families-apart').
+  joinFamiliesApart: 'Two earlier joins of this wallet are still waiting, and a new join cannot be built from the coins of '
+    + 'both. Send all of your tSEQ to yourself: once that payment is in a block, neither can go through, and you can join.',
+  // A reading whose own notes this browser would not save: what the card shows is right, and is saved
+  // at the next reading (stake-records.js stakingState `unsaved`).
+  notSaved: 'This browser did not let the wallet save what it read about your pool steps. What you see is right; '
+    + 'it is saved at the next reading.',
   signedDiffers: 'What was signed is not what this step was built as, so nothing was sent.',
   joinNotFamily: 'This join would not spend the same coins as the earlier one, so the earlier one could still go '
     + 'through later. Nothing was sent.',

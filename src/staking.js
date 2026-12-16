@@ -48,7 +48,7 @@ import * as stakeRecords from '../vendor/stake-records.js';
 import * as idleStake from '../vendor/idle-stake.js';
 import * as A from './assets.js';
 import { heldAtoms, lockWords } from './stake-view.js';
-import { migrateOldNotes as migrateNotes, keyedStore, dropLegacyJoins, claimLegacyNotice } from './stake-store.js';
+import { migrateOldNotes as migrateNotes, keyedStore, dropLegacyJoins, claimLegacyNotice, validKnownRecord } from './stake-store.js';
 export { keyedStore, dropLegacyJoins };
 // Kept in its own module, free of the wasm engine, so the copy that IS the
 // delegator's protection can be unit-tested.
@@ -99,9 +99,16 @@ export function supported() {
 
 const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 
+/// The staking public key of the unlocked wallet, or null when no wallet/signer is loaded.
+function currentStakerKey() {
+  const s = getSigner();
+  return s ? s.stakerPublicKey() : null;
+}
+
 /// The scriptPubKey of the staking key's P2WPKH: where the authorization pays,
-/// and the coin a record is created from.
+/// and the coin a record is created from. Returns null when no key is available.
 export function stakerScript(controller) {
+  if (!controller) return null;
   const bytes = Uint8Array.from(controller.match(/../g).map((b) => parseInt(b, 16)));
   return hexOf(btc.p2wpkh(bytes).script);
 }
@@ -159,17 +166,20 @@ async function probeGroups(board) {
 
 
 /// This wallet's live membership, or null: the shared finder
-/// (`stakeRecords.findDelegation`), with every pool on the board and every
-/// signer this device used as hints. It reads the staking key's history and the
-/// pools named as hints, and follows a spent membership
-/// to the one that spent it, so a membership moved elsewhere, restored onto this
-/// device, or held by a pool off the board is still found. With `strict`, a
-/// lookup that does not answer throws instead of reading as "none".
+/// (`stakeRecords.findDelegation`), via `/delegation/<controller>` at the
+/// Esplora origin, verified on-chain at the bare delegation script and
+/// followed forward along its spend chain, with fallback through the cached
+/// record, signer hints, deferred wallet transactions, and the staking key's
+/// P2WPKH history when `/delegation/<controller>` answers 404/405. Any lookup
+/// or consistency failure throws rather than claiming no pool.
 export async function findDelegation(board, { strict = false } = {}) {
   if (!supported()) return null;
   const ctx = stakeCtx();
   const groups = await probeGroups(board);
-  return stakeRecords.findDelegation({ ...ctx, hints: () => groups }, { strict });
+  const rec = await stakeRecords.findDelegation({ ...ctx, hints: () => groups }, { strict });
+  const pub = ctx.stakerPublicKey();
+  if (pub) lastInForce = rec ? { pub, txid: rec.txid, vout: Number(rec.vout) } : null;
+  return rec;
 }
 
 /// The chain tip. A record spend is signed for the block after it, and every
@@ -318,7 +328,8 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
     try { notices = (stakeRecords.takeNotice(ctx) || []).map((n) => ({ kind: n.kind, txid: n.txid ?? null })); } catch { notices = []; }
     try { withdrawn = stakeRecords.takeWithdrawn(ctx) || []; } catch { withdrawn = []; }
   }
-  if (s.row !== 1) lastInForce = s.record ? { txid: s.record.txid, vout: Number(s.record.vout) } : null;
+  const pub = ctx.stakerPublicKey();
+  if (s.row !== 1 && pub) lastInForce = s.record ? { pub, txid: s.record.txid, vout: Number(s.record.vout) } : null;
   const rec = s.record ? { txid: s.record.txid, vout: Number(s.record.vout), signer: s.record.signer,
     atoms: String(s.record.atoms), confirmed: !!s.record.confirmed } : null;
   const w = s.waiting ? { txid: s.waiting.txid ?? null, signer: s.waiting.signer || null, kind: s.waiting.kind || 'join',
@@ -327,9 +338,14 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
   return { state: s.state, row: s.row ?? 1, record: rec, waiting: w, family, answer: s.answer || null,
            tip: s.tip ?? null, notices, withdrawn };
 }
-// The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js recordTxids).
+// The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js
+// recordTxids) and the fallback hint for findDelegation (`knownRecord`), scoped to its staking key.
 let lastInForce = null;
-setKnownRecords(() => (lastInForce ? [lastInForce] : []));
+setKnownRecords(() => {
+  const pub = currentStakerKey();
+  const r = validKnownRecord(lastInForce && pub && lastInForce.pub === pub ? lastInForce : null);
+  return r ? [r] : [];
+});
 // The transactions live notes name stay in the list of the wallet's own sends while the explorer
 // does not show them: a node may still mine them (engine.checkOwnSends).
 setKeptTxids(() => { try { return stakeRecords.liveNoteTxids(stakeCtx()); } catch { return []; } });
@@ -350,8 +366,9 @@ export function poolStepAllowed(st, step) {
 
 // Notes written under the earlier rules are migrated (or dropped) before every reading, by the
 // rule in src/stake-store.js (migrateOldNotes), from the wallet's own transactions and the explorer.
+// `walletTxList` is passed lazily so wallet transactions are not read unless an old note exists.
 async function migrateOldNotes(ctx) {
-  oldNotesPending = oldNotesPending || migrateNotes(ctx, walletTxList()).finally(() => { oldNotesPending = null; });
+  oldNotesPending = oldNotesPending || migrateNotes(ctx, walletTxList).finally(() => { oldNotesPending = null; });
   await oldNotesPending.catch(() => {});
 }
 let oldNotesPending = null;
@@ -530,12 +547,17 @@ export async function prepareSpendReview(rotateTo) {
   const id = newReviewId();
   recordReviews.set(id, { kind: plan.kind, plan, shown, pub: ctx.stakerPublicKey(), at: Date.now() });
   // Leaving while a join of this wallet still waits for the network: that join
-  // then puts the wallet in its pool, and the review says so.
+  // then puts the wallet in its pool, and the review says so. Read on a
+  // best-effort basis so an unavailable history page or 50+ unconfirmed
+  // transactions never block leaving a verified membership, while disclosing
+  // honestly when it could not be checked.
   let waiting = [];
+  let waitingUnchecked = false;
   if (!target) {
-    try { waiting = (await stakeRecords.waitingRecords(ctx, { except: record.txid })).map((w) => w.signer); } catch {}
+    try { waiting = (await stakeRecords.waitingRecords(ctx, { except: record.txid })).map((w) => w.signer); }
+    catch { waitingUnchecked = true; }
   }
-  return { id, ...shown, from: record.signer, waiting,
+  return { id, ...shown, from: record.signer, waiting, waitingUnchecked,
            [target ? 'keeps' : 'back']: String(target ? plan.kept : plan.back) };
 }
 
@@ -622,16 +644,23 @@ async function anchorOf(hash) {
 /// sent, what the popup says once) are kept per staking key: the extension's
 /// storage outlives a removed wallet and holds several.
 export function stakeCtx() {
-  const pub = getSigner().stakerPublicKey();
-  const store = keyedStore(globalThis.localStorage, pub);
+  const store = keyedStore(globalThis.localStorage, () => currentStakerKey());
   const policy = getPolicyHex();
   return {
     lwk,
     network: getNetwork(),
     mnemonic: () => { const m = getMnemonic(); if (!m) throw new Error('the wallet is locked'); return m; },
-    stakerPublicKey: () => pub,
-    stakerScript: () => stakerScript(pub),
+    stakerPublicKey: () => currentStakerKey(),
+    stakerScript: () => {
+      const p = currentStakerKey();
+      return p ? stakerScript(p) : null;
+    },
     esplora: (p) => fetch(ESPLORA + p, { cache: 'no-store' }),
+    delegation: (controller) => fetch(stakeRecords.explorerOrigin(ESPLORA) + '/delegation/' + controller, { cache: 'no-store' }),
+    knownRecord: () => {
+      const p = currentStakerKey();
+      return validKnownRecord(lastInForce && p && lastInForce.pub === p ? lastInForce : null);
+    },
     // Every staking transaction is applied to the wallet's view as it is sent (and kept for the
     // replay of the wallet's own sends until a scan returns it), as any payment of the wallet's is:
     // the coin a record spends is spent in the wallet's view from the moment it is sent. A join made
@@ -689,7 +718,7 @@ export function stakeCtx() {
     },
     unbondDepth: UNBOND_ANCHOR_DEPTH,
     store,
-    stakesKey: stakesKey(pub),
+    get stakesKey() { const p = currentStakerKey(); return p ? stakesKey(p) : null; },
   };
 }
 

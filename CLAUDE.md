@@ -399,7 +399,16 @@ token (already public in sequentia-web-wallet) — not a secret.
   which fails if a source text it replaces has changed. Every decision about a
   stake (where the chain holds one, where it stands, the unbond's and the
   withdrawal's transactions) is `vendor/stake-records.js`'s; `src/staking.js`
-  gives it the extension's context (`stakeCtx`). Joining, moving and leaving are
+  gives it the extension's context (`stakeCtx`): `delegation(controller)` reads
+  `/delegation/<controller>` from `stakeRecords.explorerOrigin(ESPLORA)` (the
+  same origin as `esplora`), `knownRecord()` returns the cached membership
+  reading for the active staking key when valid (`validKnownRecord`),
+  `stakerPublicKey()` and `stakerScript()` return `null` when no signer is
+  loaded, and `walletTxs` / `migrateOldNotes` read wallet transactions lazily
+  only when needed. Before a leave review opens (`prepareSpendReview`),
+  `waitingRecords` runs on a best-effort basis so a history error or 50+
+  unconfirmed transactions keep leaving available while disclosing
+  `STAKE_WORDS.leaveWaitingUnchecked` on the review card. Joining, moving and leaving are
   that module's too (`planJoin`/`executeJoin`/`sendJoin`, `planMove`/
   `executeMove`/`sendMove`, `planLeave`/`executeLeave`/`sendLeave`,
   `planUnbond`/`executeUnbond`, `planClaim`/`executeClaim`, `stakingState`,

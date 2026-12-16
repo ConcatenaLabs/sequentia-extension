@@ -45,6 +45,8 @@ export function dropLegacyJoins(base = globalThis.localStorage) {
 // The released extension's dropped join, said to the wallet it belonged to (or, where
 // its payment could not be read, to the first wallet opened).
 export function claimLegacyNotice(ctx, base = globalThis.localStorage) {
+  const pub = ctx.stakerPublicKey();
+  if (!pub) return;
   let held = [];
   try { held = JSON.parse(base.getItem(LEGACY_HELD) || '[]'); } catch { return; }
   if (!held.length) return;
@@ -52,7 +54,7 @@ export function claimLegacyNotice(ctx, base = globalThis.localStorage) {
   if (!mine.length) return;
   // As the shared module notes one (its notice list under the staking key: takeNotice says it once
   // the chain shows that join's record neither mined nor waiting).
-  const key = `${stakeRecords.NOTICE_KEY}.${ctx.stakerPublicKey()}`;
+  const key = `${stakeRecords.NOTICE_KEY}.${pub}`;
   let list = [];
   try { list = JSON.parse(ctx.store.getItem(key) || '[]'); } catch { list = []; }
   if (!Array.isArray(list)) list = [];
@@ -63,13 +65,25 @@ export function claimLegacyNotice(ctx, base = globalThis.localStorage) {
   if (rest.length) base.setItem(LEGACY_HELD, JSON.stringify(rest)); else base.removeItem(LEGACY_HELD);
 }
 
+/// Validate a cached/kept delegation record hint (`{ txid, vout }`): returns
+/// `{ txid, vout }` only when `txid` is 64 lowercase hex characters and `vout`
+/// is a non-negative integer, else `null`.
+export function validKnownRecord(r) {
+  if (!r || typeof r !== 'object') return null;
+  if (typeof r.txid !== 'string' || !/^[0-9a-f]{64}$/.test(r.txid)) return null;
+  const v = typeof r.vout === 'number'
+    ? r.vout
+    : (typeof r.vout === 'string' && /^\d+$/.test(r.vout) ? Number(r.vout) : NaN);
+  return Number.isInteger(v) && v >= 0 ? { txid: r.txid, vout: v } : null;
+}
+
 /// The store stake-records.js keeps its notes in. The last record sent and what the popup says
 /// once are kept by that module itself under each staking key (`<key>.<staker key>`); what earlier
 /// versions of the extension kept to finish a join (dropped at start: dropLegacyJoins) was kept
-/// per staking key here, and is read so.
+/// per staking key here, and is read so. `pub` may be a string or a getter function.
 const PER_KEY = new Set(LEGACY_KEYS);
 export function keyedStore(base, pub) {
-  const k = (key) => (PER_KEY.has(key) ? `${key}.${pub}` : key);
+  const k = (key) => (PER_KEY.has(key) ? `${key}.${typeof pub === 'function' ? (pub() || '') : pub}` : key);
   return {
     getItem: (key) => base.getItem(k(key)),
     setItem: (key, v) => base.setItem(k(key), v),
@@ -92,16 +106,19 @@ export function keyedStore(base, pub) {
 /// - When the explorer does not answer, the note stays as it was, for the next reading.
 /// Everything else in a note is kept (the shared module ignores the earlier rules' extra fields).
 /// Notes kept as one value by the shared module (its NOTES_KEY) are its own, and are not touched.
-/// `walletTxs`: [{ txid, hex }].
+/// `walletTxs`: [{ txid, hex }] or a lazy getter `() => [{ txid, hex }]` (only called when old notes exist).
 export async function migrateOldNotes(ctx, walletTxs = []) {
-  const key = (k) => `${k}.${ctx.stakerPublicKey()}`;
+  const pub = ctx.stakerPublicKey();
+  if (!pub) return 0;
+  const key = (k) => `${k}.${pub}`;
   const read = (k, d) => { try { const v = JSON.parse(ctx.store.getItem(key(k)) || 'null'); return v == null ? d : v; } catch { return d; } };
   const last = read(stakeRecords.LAST_RECORD_KEY, null);
   const earlier = read(stakeRecords.EARLIER_RECORDS_KEY, []);
   const all = [last, ...(Array.isArray(earlier) ? earlier : [])];
   const coinOk = (n) => n && n.spends && /^[0-9a-f]{64}$/.test(String(n.spends.txid)) && Number.isInteger(n.spends.vout);
   if (!all.some((n) => n && typeof n === 'object' && (!('payIns' in n) || !coinOk(n)))) return 0;
-  const txs = new Map((walletTxs || []).map((t) => [t.txid, t]));
+  const list = typeof walletTxs === 'function' ? walletTxs() : walletTxs;
+  const txs = new Map((list || []).map((t) => [t.txid, t]));
   const answer = async (path, as) => {
     try { const r = await ctx.esplora(path); if (r.ok) return as === 'text' ? (await r.text()).trim() : await r.json(); return r.status === 404 ? false : null; }
     catch { return null; }

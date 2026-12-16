@@ -38,8 +38,7 @@ const atoms = (v) => Math.round(Number(v) * 1e8);
 //
 // `/tx/<txid>` is 404 for a transaction no node it reads holds (never seen, evicted, replaced or
 // hidden), as the explorer answers. `/tx/<txid>/status` is 404 here for one too, where the
-// explorer answers 200 `{"confirmed":false}` for any id it does not have in a block: the staking
-// module (vendor/stake-records.js) reads a transaction's existence there until its next copy.
+// explorer answers 200 `{"confirmed":false}` for any id it does not have in a block.
 export function startEsploraShim({ rpc, port, pools = null }) {
   const call = (m, p) => rpcCall(rpc, m, p);
   let postsUntilFailure = 0, failKind = 'refused', tipHeightFails = false, feeRatesFail = false, failingPaths = null;
@@ -176,6 +175,16 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       let m;
       if (hold && /^\/(?:scripthash|address)\/[^/]+\/txs/.test(p)) { hold.seen(); await hold.gate; }
       if (p === '/pools/pools.json' && pools) return json(pools);
+      if (req.method === 'GET' && (m = p.match(/^\/delegation\/([^/]+)$/))) {
+        if (!/^0[23][0-9a-f]{64}$/.test(m[1])) return send(400, JSON.stringify({ error: 'invalid controller' }), 'application/json');
+        const before = await call('getbestblockhash');
+        const map = await call('getdelegationinfo');
+        const after = await call('getbestblockhash');
+        if (before !== after) return send(502, JSON.stringify({ error: 'tip moved during delegation snapshot' }), 'application/json');
+        const height = await call('getblockcount');
+        const signer = map && typeof map === 'object' && typeof map[m[1]] === 'string' ? map[m[1]].toLowerCase() : null;
+        return json({ controller: m[1], signer, tip: { height, hash: after }, age_s: 0 });
+      }
       // The box's fee exchange rates: the node's own (getfeeexchangerates), tSEQ keyed "bitcoin".
       if (p === '/feerates') return feeRatesFail ? send(503, 'unavailable') : json(await call('getfeeexchangerates'));
       // The box's anchor lookup: the Bitcoin height a Sequentia block is anchored to.

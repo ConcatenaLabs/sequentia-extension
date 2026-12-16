@@ -1608,7 +1608,8 @@ async function reviewSpend(rotateTo, note = null) {
     : reviewCard(SW.leaveTitle, SW.leaveBody,
         [NETWORK_ROW, [SW.rowPool, poolName(rv.from)], [SW.rowBack, SW.leaveBack(SW.atLeast(tseq(rv.back)))], [SW.rowFee, SW.atMost(tseq(rv.fee))],
          [SW.rowStake, SW.rowStakeStays],
-         ...(rv.waiting && rv.waiting.length ? [[SW.rowWaiting, SW.leaveWaiting(poolName(rv.waiting[0]))]] : [])], null, { ok: 'btnSpendConfirm', note });
+         ...(rv.waiting && rv.waiting.length ? [[SW.rowWaiting, SW.leaveWaiting(poolName(rv.waiting[0]))]]
+           : rv.waitingUnchecked ? [[SW.rowWaiting, SW.leaveWaitingUnchecked]] : [])], null, { ok: 'btnSpendConfirm', note });
   no.onclick = () => { rpc('stakeRecordDrop', { id: rv.id }).catch(() => {}); m.remove(); };
   ok.onclick = async () => {
     ok.disabled = no.disabled = true; st.className = 'status'; st.textContent = 'Signing & broadcasting…';

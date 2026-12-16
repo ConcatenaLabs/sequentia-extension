@@ -3,7 +3,7 @@
 // to the wallet it belonged to (src/stake-store.js). Run as the worker runs it, on a store.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dropLegacyJoins, claimLegacyNotice, keyedStore, migrateOldNotes } from '../src/stake-store.js';
+import { dropLegacyJoins, claimLegacyNotice, keyedStore, migrateOldNotes, validKnownRecord } from '../src/stake-store.js';
 import * as SR from '../vendor/stake-records.js';
 
 function memStore(init = {}) {
@@ -221,4 +221,140 @@ test('a refusal in either form reaches the module whole; a conflict in either gi
   let n; try { await broadcastVia(none)('00'); } catch (x) { n = x; }
   assert.equal(n, none);
   assert.equal(sendFailed({}, 'join', n, 7).code, 'no-answer');
+});
+
+test('validKnownRecord accepts only a 64-hex txid and non-negative integer vout', () => {
+  const txid = 'a'.repeat(64);
+  assert.deepEqual(validKnownRecord({ txid, vout: 0 }), { txid, vout: 0 });
+  assert.deepEqual(validKnownRecord({ txid, vout: 3, pub: A }), { txid, vout: 3 });
+  assert.deepEqual(validKnownRecord({ txid, vout: '2' }), { txid, vout: 2 });
+  for (const bad of [
+    null, undefined, 'x', {},
+    { txid: 'A'.repeat(64), vout: 0 },
+    { txid: 'a'.repeat(63), vout: 0 },
+    { txid: 'z'.repeat(64), vout: 0 },
+    { txid, vout: -1 },
+    { txid, vout: 1.5 },
+    { txid, vout: null },
+    { txid, vout: undefined },
+    { txid, vout: '' },
+    { txid, vout: false },
+    { txid, vout: true },
+    { txid, vout: ' 0 ' },
+  ]) {
+    assert.equal(validKnownRecord(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('migrateOldNotes and claimLegacyNotice stay lazy and safe when no wallet key is loaded', async () => {
+  const base = memStore();
+  let walletTxsCalls = 0;
+  const ctx = {
+    store: keyedStore(base, () => A),
+    stakerPublicKey: () => A,
+    stakerScript: () => scriptOf('44'),
+    esplora: async () => { throw new Error('should not be called'); },
+  };
+  assert.equal(await migrateOldNotes(ctx, () => { walletTxsCalls++; return []; }), 0);
+  assert.equal(walletTxsCalls, 0, 'walletTxs getter is not called when there are no old notes');
+
+  const lockedCtx = {
+    store: keyedStore(base, () => null),
+    stakerPublicKey: () => null,
+    stakerScript: () => null,
+    esplora: async () => { throw new Error('should not be called'); },
+  };
+  assert.equal(await migrateOldNotes(lockedCtx, () => { walletTxsCalls++; return []; }), 0);
+  assert.equal(walletTxsCalls, 0, 'locked wallet does not call walletTxs');
+  claimLegacyNotice(lockedCtx, base);
+});
+
+test('stakeCtx wires delegation from explorerOrigin(ESPLORA), knownRecord per key, lazy walletTxs, and null staker key when locked', async () => {
+  const fs = await import('node:fs');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+  // migrateOldNotes passes walletTxList lazily rather than invoking it eagerly.
+  assert.match(sliceFn('async function migrateOldNotes('), /migrateNotes\(ctx, walletTxList\)/);
+  assert.doesNotMatch(sliceFn('async function migrateOldNotes('), /migrateNotes\(ctx, walletTxList\(\)\)/);
+
+  const src = [
+    'const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");',
+    'const stakesKey = (pub) => "ext.stakes." + pub;',
+    sliceFn('function currentStakerKey('),
+    sliceFn('export function stakerScript(').replace(/^export /, ''),
+    sliceFn('export function stakeCtx(').replace(/^export /, ''),
+    'return { stakeCtx, setLast: (v) => { lastInForce = v; } };',
+  ].join('\n');
+
+  const makeHarness = ({ signer, esploraUrl, last = null, fetchFn = null, walletTxs = () => [] }) => {
+    const fetched = [];
+    const base = memStore();
+    let signerRef = signer;
+    const h = new Function(
+      'getSigner', 'getWollet', 'getMnemonic', 'getNetwork', 'getPolicyHex', 'withWollet',
+      'broadcastOwnHex', 'syncFresh', 'walletTxList', 'ownUnconfirmed',
+      'signAuthorization', 'planAuthorization', 'signPlannedAuthorization',
+      'btc', 'lwk', 'ESPLORA', 'BASE', 'RECORDS_V2_HEIGHT', 'UNBOND_ANCHOR_DEPTH',
+      'RATES', 'stakingFeeRate', 'stakingPolicyRate', 'statementRuleHeight', 'tipHeight',
+      'anchorOf', 'explorerWords', 'stakeRecords', 'keyedStore', 'validKnownRecord',
+      'fetch', 'globalThis', 'lastInForce',
+      src,
+    )(
+      () => signerRef, () => null, () => null, () => ({}), () => 'policy', (f) => f(),
+      async () => ({ txid: '0'.repeat(64) }), async () => {}, walletTxs, () => () => false,
+      async () => ({}), async () => ({}), async () => ({}),
+      { p2wpkh: () => ({ script: new Uint8Array(22) }) }, {}, esploraUrl, 'https://wrong-separate-origin.example', null, 2016,
+      { read: true }, () => 2000, () => 100000000, () => null, async () => 50,
+      async () => null, (m) => String(m), SR, keyedStore, validKnownRecord,
+      fetchFn || (async (url, opts) => { fetched.push({ url, opts }); return { ok: true, status: 200 }; }),
+      { localStorage: base }, last,
+    );
+    return { ...h, fetched, setSigner: (s) => { signerRef = s; } };
+  };
+
+  // 1. Locked / no signer: stakerPublicKey() and stakerScript() return null, never TypeError.
+  const locked = makeHarness({ signer: null, esploraUrl: 'https://explorer.example/api' });
+  const lockedCtx = locked.stakeCtx();
+  assert.equal(lockedCtx.stakerPublicKey(), null);
+  assert.equal(lockedCtx.stakerScript(), null);
+  assert.equal(lockedCtx.knownRecord(), null);
+  assert.equal(await SR.findDelegation(lockedCtx), null);
+
+  // 2. Unexpected TypeError from signer.stakerPublicKey() propagates (never swallowed as null).
+  const broken = makeHarness({
+    signer: { stakerPublicKey() { throw new TypeError('signer internal bug'); } },
+    esploraUrl: 'https://explorer.example/api',
+  });
+  const brokenCtx = broken.stakeCtx();
+  assert.throws(() => brokenCtx.stakerPublicKey(), /signer internal bug/);
+  await assert.rejects(() => SR.findDelegation(brokenCtx), /signer internal bug/);
+
+  // 3. delegation(controller) derives origin from ESPLORA via explorerOrigin, never from BASE.
+  let walletTxsCalls = 0;
+  const txid = 'b'.repeat(64);
+  const open = makeHarness({
+    signer: { stakerPublicKey: () => A },
+    esploraUrl: 'https://explorer.example/api/',
+    last: { pub: A, txid, vout: 1 },
+    walletTxs: () => { walletTxsCalls++; return []; },
+  });
+  const openCtx = open.stakeCtx();
+  await openCtx.delegation(A);
+  assert.equal(open.fetched.length, 1);
+  assert.equal(open.fetched[0].url, `https://explorer.example/delegation/${A}`);
+  assert.deepEqual(open.fetched[0].opts, { cache: 'no-store' });
+  assert.equal(walletTxsCalls, 0, 'constructing ctx and calling delegation does not invoke walletTxs');
+
+  // 4. knownRecord() returns valid { txid, vout } for active key only, null for other key or invalid record.
+  assert.deepEqual(openCtx.knownRecord(), { txid, vout: 1 });
+  open.setLast({ pub: B, txid, vout: 1 });
+  assert.equal(openCtx.knownRecord(), null, 'other wallet key record is never leaked');
+  open.setLast({ pub: A, txid: 'not-a-txid', vout: 0 });
+  assert.equal(openCtx.knownRecord(), null, 'invalid txid is rejected');
+  open.setLast({ pub: A, txid, vout: -1 });
+  assert.equal(openCtx.knownRecord(), null, 'negative vout is rejected');
 });
