@@ -191,7 +191,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       if ((m = p.match(/^\/anchor\/([0-9a-f]{64})$/))) return json({ anchorheight: (await call('getblockheader', [m[1]])).anchorheight });
       if (req.method === 'POST' && p === '/tx') {
         if (postsUntilFailure > 0 && --postsUntilFailure === 0) {
-          if (failKind === 'transient') return send(503, 'the explorer is unavailable');
+          if (failKind === 'transient') return send(502, 'the explorer is unavailable');
           return send(400, 'bad-txns-refused-by-the-regtest-stand-in');
         }
         // As this network's explorer answers a refusal: the last line of the node's own error, with
