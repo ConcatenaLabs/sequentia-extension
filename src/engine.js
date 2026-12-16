@@ -263,6 +263,7 @@ export async function ensureOpen() {
 
 export async function openFromPhrase(phrase) {
   await ensureWasm();
+  const prevPub = signer ? (() => { try { return signer.stakerPublicKey(); } catch { return null; } })() : null;
   mnemonic = phrase.trim().replace(/\s+/g, ' ');
   const m = new Mnemonic(mnemonic);
   signer = new Signer(m, network);
@@ -273,6 +274,8 @@ export async function openFromPhrase(phrase) {
   // The staking key is the signer's own (m/2/0 under its master key): a wrong one would have the
   // wallet count coins its signer cannot spend.
   wollet.checkStakingKey(signer);
+  const nextPub = (() => { try { return signer.stakerPublicKey(); } catch { return null; } })();
+  if (prevPub !== nextPub) { try { onWalletChange(); } catch {} }
   // The wallet's tag keys what is kept for each wallet (its mode, its leaf operator).
   try { await rememberWallet(tagOf(wollet.descriptor().toString())); } catch {}
   btcW = new BtcWallet(T4_API);
@@ -301,12 +304,16 @@ export async function randomMnemonic(words = 12) {
   return Mnemonic.fromRandom(words).toString();
 }
 
+let onWalletChange = () => {};
+export function setWalletChangeHook(fn) { onWalletChange = fn; }
+
 export function closeWallet() {
   signer = null; wollet = null; btcW = null; mnemonic = null;
   creditW = null; creditsOn = false;
   addrIndex = null; scannedOnce = false;
   _ownTxRing.length = 0;
   _dropped = [];
+  try { onWalletChange(); } catch {}
 }
 
 // ---- sync ----

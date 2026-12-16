@@ -223,11 +223,12 @@ test('a refusal in either form reaches the module whole; a conflict in either gi
   assert.equal(sendFailed({}, 'join', n, 7).code, 'no-answer');
 });
 
-test('validKnownRecord accepts only a 64-hex txid and non-negative integer vout', () => {
+test('validKnownRecord accepts only a 64-hex txid and non-negative safe integer vout', () => {
   const txid = 'a'.repeat(64);
   assert.deepEqual(validKnownRecord({ txid, vout: 0 }), { txid, vout: 0 });
   assert.deepEqual(validKnownRecord({ txid, vout: 3, pub: A }), { txid, vout: 3 });
   assert.deepEqual(validKnownRecord({ txid, vout: '2' }), { txid, vout: 2 });
+  assert.deepEqual(validKnownRecord({ txid, vout: Number.MAX_SAFE_INTEGER }), { txid, vout: Number.MAX_SAFE_INTEGER });
   for (const bad of [
     null, undefined, 'x', {},
     { txid: 'A'.repeat(64), vout: 0 },
@@ -235,6 +236,9 @@ test('validKnownRecord accepts only a 64-hex txid and non-negative integer vout'
     { txid: 'z'.repeat(64), vout: 0 },
     { txid, vout: -1 },
     { txid, vout: 1.5 },
+    { txid, vout: Number.MAX_SAFE_INTEGER + 1 },
+    { txid, vout: 1e20 },
+    { txid, vout: '9007199254740992' },
     { txid, vout: null },
     { txid, vout: undefined },
     { txid, vout: '' },
@@ -357,4 +361,253 @@ test('stakeCtx wires delegation from explorerOrigin(ESPLORA), knownRecord per ke
   assert.equal(openCtx.knownRecord(), null, 'invalid txid is rejected');
   open.setLast({ pub: A, txid, vout: -1 });
   assert.equal(openCtx.knownRecord(), null, 'negative vout is rejected');
+});
+
+test('cross-key race on lastInForce: key switch or lock mid-lookup never caches A under B, and lock clears lastInForce', async () => {
+  const fs = await import('node:fs');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const engine = fs.readFileSync(new URL('../src/engine.js', import.meta.url), 'utf8');
+  const sliceFn = (src, name) => {
+    const a = src.indexOf(name);
+    assert.ok(a >= 0, name);
+    return src.slice(a, src.indexOf('\n}\n', a) + 3);
+  };
+  const dropLineMatch = staking.match(/export function dropAllReviews\(\)[^\n]*/);
+  assert.ok(dropLineMatch, 'dropAllReviews present');
+
+  const src = [
+    'const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");',
+    'const stakesKey = (pub) => "ext.stakes." + pub;',
+    'const recordReviews = new Map();',
+    'const reviews = new Map();',
+    'let lastInForce = null;',
+    sliceFn(staking, 'function currentStakerKey('),
+    sliceFn(staking, 'export function stakerScript(').replace(/^export /, ''),
+    sliceFn(staking, 'export function stakeCtx(').replace(/^export /, ''),
+    sliceFn(staking, 'export async function findDelegation(').replace(/^export /, ''),
+    sliceFn(staking, 'export async function stakingStateNow(').replace(/^export /, ''),
+    dropLineMatch[0].replace(/^export /, ''),
+    'return { stakeCtx, findDelegation, stakingStateNow, dropAllReviews, getLast: () => lastInForce };',
+  ].join('\n');
+
+  const txA = 'a1'.repeat(32);
+  const txB = 'b2'.repeat(32);
+  let activeSigner = { stakerPublicKey: () => A };
+  let releaseFind = null;
+  let releaseState = null;
+  let findCtxPubAfterSwitch = null;
+  let stateCtxPubAfterSwitch = null;
+
+  const h = new Function(
+    'getSigner', 'getWollet', 'getMnemonic', 'getNetwork', 'getPolicyHex', 'withWollet',
+    'broadcastOwnHex', 'syncFresh', 'walletTxList', 'ownUnconfirmed',
+    'signAuthorization', 'planAuthorization', 'signPlannedAuthorization',
+    'btc', 'lwk', 'ESPLORA', 'BASE', 'RECORDS_V2_HEIGHT', 'UNBOND_ANCHOR_DEPTH',
+    'RATES', 'stakingFeeRate', 'stakingPolicyRate', 'statementRuleHeight', 'tipHeight',
+    'anchorOf', 'explorerWords', 'stakeRecords', 'keyedStore', 'validKnownRecord',
+    'supported', 'probeGroups', 'fetchPools', 'claimLegacyNotice', 'migrateOldNotes',
+    'fetch', 'globalThis',
+    src,
+  )(
+    () => activeSigner, () => null, () => null, () => ({}), () => 'policy', (f) => f(),
+    async () => ({ txid: '0'.repeat(64) }), async () => {}, () => [], () => () => false,
+    async () => ({}), async () => ({}), async () => ({}),
+    { p2wpkh: (b) => ({ script: b }) }, {}, 'https://explorer.example/api', 'https://explorer.example', null, 2016,
+    { read: true }, () => 2000, () => 100000000, () => null, async () => 50,
+    async () => null, (m) => String(m),
+    {
+      explorerOrigin: SR.explorerOrigin,
+      findDelegation: async (ctx) => {
+        await new Promise((r) => { releaseFind = r; });
+        findCtxPubAfterSwitch = ctx.stakerPublicKey();
+        return { txid: txA, vout: 0, signer: B, atoms: 1000n, confirmed: true };
+      },
+      stakingState: async (ctx) => {
+        await new Promise((r) => { releaseState = r; });
+        stateCtxPubAfterSwitch = ctx.stakerPublicKey();
+        return {
+          state: 'in-pool', row: 4,
+          record: { txid: txB, vout: 1, signer: B, atoms: 2000n, confirmed: true },
+          waiting: null, family: null, answer: null, tip: 10,
+        };
+      },
+      takeNotice: () => [],
+      takeWithdrawn: () => [],
+    },
+    keyedStore, validKnownRecord,
+    () => true, async () => [[], []], async () => null, () => {}, async () => {},
+    async () => ({ ok: true, status: 200 }),
+    { localStorage: memStore() },
+  );
+
+  // 1. findDelegation starts under key A, then active key switches to B before it resolves.
+  const pFind = h.findDelegation(null);
+  while (!releaseFind) await new Promise((r) => setTimeout(r, 0));
+  activeSigner = { stakerPublicKey: () => B };
+  releaseFind();
+  await pFind;
+  assert.equal(findCtxPubAfterSwitch, A, 'in-flight findDelegation ctx remains bound to key A');
+  assert.equal(h.stakeCtx().knownRecord(), null, 'key A record is never cached under key B');
+  assert.equal(h.getLast(), null, 'lastInForce is not written under switched key');
+
+  // 2. stakingStateNow starts under key A, then active key switches to B before it resolves.
+  activeSigner = { stakerPublicKey: () => A };
+  const pState = h.stakingStateNow(null);
+  while (!releaseState) await new Promise((r) => setTimeout(r, 0));
+  activeSigner = { stakerPublicKey: () => B };
+  releaseState();
+  await pState;
+  assert.equal(stateCtxPubAfterSwitch, A, 'in-flight stakingStateNow ctx remains bound to key A');
+  assert.equal(h.stakeCtx().knownRecord(), null, 'key A stakingState record is never cached under key B');
+  assert.equal(h.getLast(), null, 'lastInForce is not written under switched key');
+
+  // 3. Normal lookup under key A caches for A, then dropAllReviews clears lastInForce on lock.
+  activeSigner = { stakerPublicKey: () => A };
+  releaseFind = null;
+  const pOk = h.findDelegation(null);
+  while (!releaseFind) await new Promise((r) => setTimeout(r, 0));
+  releaseFind();
+  await pOk;
+  assert.deepEqual(h.stakeCtx().knownRecord(), { txid: txA, vout: 0 });
+  h.dropAllReviews();
+  assert.equal(h.getLast(), null, 'dropAllReviews clears lastInForce');
+  assert.equal(h.stakeCtx().knownRecord(), null, 'knownRecord is null after lock');
+
+  // 4. Engine closeWallet and openFromPhrase notify the wallet-change hook registered by staking.js.
+  assert.match(engine, /export function setWalletChangeHook\(/);
+  assert.match(sliceFn(engine, 'export function closeWallet('), /onWalletChange\(\)/);
+  assert.match(sliceFn(engine, 'export async function openFromPhrase('), /onWalletChange\(\)/);
+  assert.match(staking, /setWalletChangeHook\(dropAllReviews\)/);
+});
+
+test('oldNotesPending is scoped per staking key: pending key A migration does not block key B', async () => {
+  const fs = await import('node:fs');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const fnStart = staking.indexOf('async function migrateOldNotes(');
+  assert.ok(fnStart >= 0, 'migrateOldNotes present');
+  const fnSrc = staking.slice(fnStart, staking.indexOf('\n}\n', fnStart) + 3);
+  const declMatch = staking.match(/^(?:let|const) oldNotesPending = [^\n]+;/m);
+  assert.ok(declMatch, 'oldNotesPending declaration present');
+
+  const calls = [];
+  const resolvers = new Map();
+  let nextErr = null;
+  const migrateOldNotes = new Function('migrateNotes', 'walletTxList', `${declMatch[0]}\n${fnSrc}\nreturn migrateOldNotes;`)(
+    (ctx) => {
+      const pub = ctx.stakerPublicKey();
+      calls.push(pub);
+      if (!pub) return Promise.resolve(0);
+      if (nextErr) { const e = nextErr; nextErr = null; return Promise.reject(e); }
+      return new Promise((resolve) => { resolvers.set(pub, resolve); });
+    },
+    () => [],
+  );
+
+  const ctxA = { stakerPublicKey: () => A };
+  const ctxB = { stakerPublicKey: () => B };
+  const locked = { stakerPublicKey: () => null };
+
+  // Locked wallet returns immediately without starting a migration.
+  await migrateOldNotes(locked);
+  assert.deepEqual(calls, [], 'locked wallet does not start a migration');
+
+  // Key A starts migration (stays pending); second concurrent call for A deduplicates.
+  const pA1 = migrateOldNotes(ctxA);
+  const pA2 = migrateOldNotes(ctxA);
+  assert.deepEqual(calls, [A], 'concurrent calls for key A share one migration');
+
+  // Switch to key B while key A is still pending: key B MUST run its own migration and finish.
+  let bDone = false;
+  const pB = migrateOldNotes(ctxB).then(() => { bDone = true; });
+  assert.deepEqual(calls, [A, B], 'key B runs its own migration while key A is pending');
+  resolvers.get(B)(1);
+  await pB;
+  assert.equal(bDone, true, 'key B completes independently of pending key A');
+
+  // Key A is still pending; another call for A still joins A's pending promise.
+  const pA3 = migrateOldNotes(ctxA);
+  assert.deepEqual(calls, [A, B], 'deleting B did not clear pending A');
+  resolvers.get(A)(1);
+  await Promise.all([pA1, pA2, pA3]);
+
+  // Storage failure stays non-fatal; programming TypeError propagates cleanly.
+  nextErr = new Error('QuotaExceededError');
+  await migrateOldNotes(ctxA);
+  nextErr = new TypeError('unexpected programming bug');
+  await assert.rejects(() => migrateOldNotes(ctxA), /unexpected programming bug/);
+});
+
+test('locked wallet never reads or writes localStorage key "null" in readStakes, listStakes, or setStakeFlag', async () => {
+  const fs = await import('node:fs');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+
+  const src = [
+    'const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");',
+    'const stakesKey = (pub) => "ext.stakes." + pub;',
+    'let lastInForce = null;',
+    sliceFn('function currentStakerKey('),
+    sliceFn('export function stakerScript(').replace(/^export /, ''),
+    sliceFn('export function stakeCtx(').replace(/^export /, ''),
+    sliceFn('function readStakes('),
+    sliceFn('export async function listStakes(').replace(/^export /, ''),
+    sliceFn('export function setStakeFlag(').replace(/^export /, ''),
+    'return { stakeCtx, readStakes, listStakes, setStakeFlag };',
+  ].join('\n');
+
+  const reads = [];
+  const writes = [];
+  const backing = new Map([['null', JSON.stringify([{ txid: 'ff'.repeat(32), csv: 43200, atoms: '100' }])]]);
+  const spyStore = {
+    getItem: (k) => { reads.push(k); return backing.has(String(k)) ? backing.get(String(k)) : null; },
+    setItem: (k, v) => { writes.push({ k, v }); backing.set(String(k), String(v)); },
+    removeItem: (k) => { backing.delete(String(k)); },
+  };
+
+  let signerRef = null;
+  let findStakesCalls = 0;
+  const h = new Function(
+    'getSigner', 'getWollet', 'getMnemonic', 'getNetwork', 'getPolicyHex', 'withWollet',
+    'broadcastOwnHex', 'syncFresh', 'walletTxList', 'ownUnconfirmed',
+    'signAuthorization', 'planAuthorization', 'signPlannedAuthorization',
+    'btc', 'lwk', 'ESPLORA', 'BASE', 'RECORDS_V2_HEIGHT', 'UNBOND_ANCHOR_DEPTH',
+    'RATES', 'stakingFeeRate', 'stakingPolicyRate', 'statementRuleHeight', 'tipHeight',
+    'anchorOf', 'explorerWords', 'stakeRecords', 'keyedStore', 'validKnownRecord',
+    'lockWords', 'heldAtoms', 'fetch', 'globalThis',
+    src,
+  )(
+    () => signerRef, () => null, () => null, () => ({}), () => 'policy', (f) => f(),
+    async () => ({ txid: '0'.repeat(64) }), async () => {}, () => [], () => () => false,
+    async () => ({}), async () => ({}), async () => ({}),
+    { p2wpkh: (b) => ({ script: b }) }, {}, 'https://explorer.example/api', 'https://explorer.example', null, 2016,
+    { read: true }, () => 2000, () => 100000000, () => null, async () => 50,
+    async () => null, (m) => String(m),
+    {
+      unbondingSupported: () => true,
+      STAKE_CSVS: [43200],
+      findStakes: async () => { findStakesCalls++; return []; },
+      stakeState: async () => ({ state: 'bonded' }),
+      isTimeCsv: () => false,
+    },
+    keyedStore, validKnownRecord,
+    () => 'lock', () => 0n, async () => ({ ok: true, status: 200 }),
+    { localStorage: spyStore },
+  );
+
+  // Wallet is locked: stakesKey is null, readStakes returns [], listStakes & setStakeFlag no-op.
+  const lockedCtx = h.stakeCtx();
+  assert.equal(lockedCtx.stakesKey, null);
+  assert.deepEqual(h.readStakes(lockedCtx), []);
+  const listRes = await h.listStakes();
+  assert.deepEqual(listRes, { supported: true, stakes: [], tip: 0, counting: '0' });
+  const flagRes = h.setStakeFlag(['aa'.repeat(32)], true);
+  assert.equal(flagRes.ok, false);
+
+  assert.equal(findStakesCalls, 0, 'locked listStakes does not scan stakes');
+  assert.deepEqual(reads, [], 'locked wallet never calls getItem (including key "null")');
+  assert.deepEqual(writes, [], 'locked wallet never calls setItem (including key "null")');
 });

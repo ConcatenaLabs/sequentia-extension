@@ -354,3 +354,59 @@ test('waitingRecords rejects at 50 unconfirmed txs and succeeds at 49', async ()
   await assert.rejects(() => SR.waitingRecords(makeCtx(50)), /saturated/);
   assert.deepEqual(await SR.waitingRecords(makeCtx(49)), []);
 });
+
+test('esplora-shim /delegation derives tip height from getblockheader(before), immune to post-snapshot tip advance', async () => {
+  const http = await import('node:http');
+  const { startEsploraShim } = await import('./regtest/esplora-shim.mjs');
+
+  const H0 = '00'.repeat(32);
+  const H1 = '11'.repeat(32);
+  let tipCount = 1;
+  let bestHashCalls = 0;
+  const headerQueries = [];
+
+  const rpcServer = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const { id, method, params = [] } = JSON.parse(raw);
+    let result = null;
+    if (method === 'getblockcount') result = tipCount;
+    else if (method === 'getblockhash') result = params[0] === 0 ? H0 : H1;
+    else if (method === 'getblock') result = { hash: params[0], height: params[0] === H0 ? 0 : 1, tx: [] };
+    else if (method === 'getrawmempool') result = [];
+    else if (method === 'getbestblockhash') {
+      bestHashCalls++;
+      result = H1;
+      // Simulate a new block arriving right after the post-snapshot hash check completes.
+      if (bestHashCalls >= 2) tipCount = 2;
+    } else if (method === 'getdelegationinfo') {
+      result = { [ME]: P };
+    } else if (method === 'getblockheader') {
+      headerQueries.push(params[0]);
+      result = { hash: params[0], height: params[0] === H0 ? 0 : 1 };
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id, result, error: null }));
+  });
+
+  await new Promise((resolve) => rpcServer.listen(0, '127.0.0.1', resolve));
+  const rpcPort = rpcServer.address().port;
+  const probe = http.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const shimPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const shim = await startEsploraShim({ rpc: { url: `http://127.0.0.1:${rpcPort}`, auth: 'u:p' }, port: shimPort });
+  try {
+    const r = await fetch(`${shim.url}/delegation/${ME}`);
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(body.controller, ME);
+    assert.equal(body.signer, P);
+    assert.equal(body.tip.hash, H1);
+    assert.equal(body.tip.height, 1, 'tip.height must come from getblockheader(before), not post-snapshot getblockcount');
+    assert.deepEqual(headerQueries, [H1], 'getblockheader was queried for the confirmed snapshot hash');
+  } finally {
+    await shim.close();
+    await new Promise((resolve) => rpcServer.close(resolve));
+  }
+});

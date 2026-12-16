@@ -18,7 +18,7 @@ import { REVIEW_ENDED, explorerWords } from '../src/stake-texts.js';
 // The shared words for a step that ends: shown as they are, never as "Failed".
 const STEP_TEXTS = [STEP_CHANGED, RATES_NOT_READ, STEP_WAITS, LEAVE_UNAFFORDABLE, MOVE_UNAFFORDABLE, REFUSED_FEE, REFUSED_OTHER,
   BAD_POOL_KEY, STAKE_WORDS.couldNotRead, STAKE_WORDS.coinsNotRead, STAKE_WORDS.joinCoinsArriving, STAKE_WORDS.joinCoinsConfidential,
-  STAKE_WORDS.earlierHeld, STAKE_WORDS.noteFailed, STAKE_WORDS.signedDiffers, STAKE_WORDS.joinNotFamily, STAKE_WORDS.noAnswer];
+  STAKE_WORDS.joinFamiliesApart, STAKE_WORDS.earlierHeld, STAKE_WORDS.noteFailed, STAKE_WORDS.signedDiffers, STAKE_WORDS.joinNotFamily, STAKE_WORDS.noAnswer];
 import { NAME_WORDS, nameProblem } from '../vendor/lnaddr.js';
 import { receiveView, nameShown } from '../src/receive-view.js';
 import { makeReceiveWatch } from '../vendor/receive-watch.js';
@@ -1451,6 +1451,15 @@ function sendAllHomeButton(say) {
   b.onclick = async () => { b.disabled = true; try { await sendAllHome(say); } finally { b.disabled = false; } };
   return b;
 }
+function showStakeError(msg, e) {
+  msg.className = 'status err'; msg.textContent = stakeFailure(e.message).text;
+  // tSEQ held in confidential coins, or two waiting joins that share no coin: the way out under the sentence.
+  if (e.message === SW.joinCoinsConfidential || e.message === SW.joinFamiliesApart) {
+    const d = el('div'); d.style.marginTop = '6px';
+    d.appendChild(sendAllHomeButton((t) => { msg.textContent = t; }));
+    msg.appendChild(d);
+  }
+}
 function paintStakeStatus() {
   if (!STAKE || !STAKE.supported) return;
   const S = STAKE.staking || { state: 'unknown', row: 1 };
@@ -1472,6 +1481,8 @@ function paintStakeStatus() {
   }
   // The sentence the node's answer to a send added, until a reading at a later block.
   if (S.answer) lines.push('⚠ ' + S.answer);
+  // A reading whose own notes this browser would not save: the row stands, and is saved at the next reading.
+  if (S.unsaved) lines.push(SW.notSaved);
   const next = $('stakeNext'); next.innerHTML = '';
   const say = (t) => { $('stakeMsg').className = 'status err'; $('stakeMsg').textContent = t; };
   const button = (label, id, run, quiet) => {
@@ -1479,7 +1490,7 @@ function paintStakeStatus() {
     b.onclick = async () => {
       $('stakeMsg').className = 'status'; $('stakeMsg').textContent = '';
       b.disabled = true;
-      try { await run(); } catch (e) { say(stakeFailure(e.message).text); } finally { b.disabled = false; paintStakeStatus(); }
+      try { await run(); } catch (e) { showStakeError($('stakeMsg'), e); } finally { b.disabled = false; paintStakeStatus(); }
     };
     next.appendChild(b); return b;
   };
@@ -1645,13 +1656,7 @@ $('btnDelegate').onclick = async () => {
     if (STAKE && STAKE.delegation) await reviewSpend(target);
     else await reviewJoin(target);
   } catch (e) {
-    msg.className = 'status err'; msg.textContent = stakeFailure(e.message).text;
-    // tSEQ held in confidential coins: the way out under the sentence.
-    if (e.message === SW.joinCoinsConfidential) {
-      const d = el('div'); d.style.marginTop = '6px';
-      d.appendChild(sendAllHomeButton((t) => { msg.textContent = t; }));
-      msg.appendChild(d);
-    }
+    showStakeError(msg, e);
   }
   finally { paintStakeStatus(); }
 };

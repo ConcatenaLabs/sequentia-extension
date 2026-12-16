@@ -181,7 +181,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
         const map = await call('getdelegationinfo');
         const after = await call('getbestblockhash');
         if (before !== after) return send(502, JSON.stringify({ error: 'tip moved during delegation snapshot' }), 'application/json');
-        const height = await call('getblockcount');
+        const { height } = await call('getblockheader', [before]);
         const signer = map && typeof map === 'object' && typeof map[m[1]] === 'string' ? map[m[1]].toLowerCase() : null;
         return json({ controller: m[1], signer, tip: { height, hash: after }, age_s: 0 });
       }

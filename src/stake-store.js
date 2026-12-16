@@ -67,14 +67,14 @@ export function claimLegacyNotice(ctx, base = globalThis.localStorage) {
 
 /// Validate a cached/kept delegation record hint (`{ txid, vout }`): returns
 /// `{ txid, vout }` only when `txid` is 64 lowercase hex characters and `vout`
-/// is a non-negative integer, else `null`.
+/// is a non-negative safe integer, else `null`.
 export function validKnownRecord(r) {
   if (!r || typeof r !== 'object') return null;
   if (typeof r.txid !== 'string' || !/^[0-9a-f]{64}$/.test(r.txid)) return null;
   const v = typeof r.vout === 'number'
     ? r.vout
     : (typeof r.vout === 'string' && /^\d+$/.test(r.vout) ? Number(r.vout) : NaN);
-  return Number.isInteger(v) && v >= 0 ? { txid: r.txid, vout: v } : null;
+  return Number.isSafeInteger(v) && v >= 0 ? { txid: r.txid, vout: v } : null;
 }
 
 /// The store stake-records.js keeps its notes in. The last record sent and what the popup says

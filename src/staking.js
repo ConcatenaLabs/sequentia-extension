@@ -41,7 +41,7 @@ import { btc } from '../vendor/btc.js';
 import { BASE, ESPLORA, RECORDS_V2_HEIGHT, UNBOND_ANCHOR_DEPTH, ANCHOR_URL } from './config.js';
 import {
   getSigner, getWollet, getMnemonic, getNetwork, getPolicyHex, withWollet, signPset, broadcastOwnHex, syncFresh,
-  spendableCoins, setKnownRecords, setKeptTxids, walletTxList, ownUnconfirmed, withOwnTxsFreed, signPlannedPayment,
+  spendableCoins, setKnownRecords, setKeptTxids, setWalletChangeHook, walletTxList, ownUnconfirmed, withOwnTxsFreed, signPlannedPayment,
 } from './engine.js';
 import { stGet, stSet, fmtAtoms } from './util.js';
 import * as stakeRecords from '../vendor/stake-records.js';
@@ -174,11 +174,17 @@ async function probeGroups(board) {
 /// or consistency failure throws rather than claiming no pool.
 export async function findDelegation(board, { strict = false } = {}) {
   if (!supported()) return null;
-  const ctx = stakeCtx();
+  const pub = currentStakerKey();
+  const baseCtx = stakeCtx();
+  const ctx = {
+    ...baseCtx,
+    stakerPublicKey: () => pub,
+    stakerScript: () => (pub ? stakerScript(pub) : null),
+    knownRecord: () => validKnownRecord(lastInForce && pub && lastInForce.pub === pub ? lastInForce : null),
+  };
   const groups = await probeGroups(board);
   const rec = await stakeRecords.findDelegation({ ...ctx, hints: () => groups }, { strict });
-  const pub = ctx.stakerPublicKey();
-  if (pub) lastInForce = rec ? { pub, txid: rec.txid, vout: Number(rec.vout) } : null;
+  if (pub && currentStakerKey() === pub) lastInForce = rec ? { pub, txid: rec.txid, vout: Number(rec.vout) } : null;
   return rec;
 }
 
@@ -317,9 +323,16 @@ function statementRuleHeight() {
 /// them, the module's own inside a send included. Amounts as strings.
 export async function stakingStateNow(board = undefined, { notices: takeNotices = false } = {}) {
   if (!supported()) return { state: 'unknown', row: 1, notices: [], withdrawn: [] };
+  const pub = currentStakerKey();
   if (board === undefined) board = await fetchPools().catch(() => null);
   const groups = await probeGroups(board);
-  const ctx = { ...stakeCtx(), hints: () => groups };
+  const ctx = {
+    ...stakeCtx(),
+    stakerPublicKey: () => pub,
+    stakerScript: () => (pub ? stakerScript(pub) : null),
+    knownRecord: () => validKnownRecord(lastInForce && pub && lastInForce.pub === pub ? lastInForce : null),
+    hints: () => groups,
+  };
   claimLegacyNotice(ctx);
   await migrateOldNotes(ctx);
   const s = await stakeRecords.stakingState(ctx);
@@ -328,15 +341,16 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
     try { notices = (stakeRecords.takeNotice(ctx) || []).map((n) => ({ kind: n.kind, txid: n.txid ?? null })); } catch { notices = []; }
     try { withdrawn = stakeRecords.takeWithdrawn(ctx) || []; } catch { withdrawn = []; }
   }
-  const pub = ctx.stakerPublicKey();
-  if (s.row !== 1 && pub) lastInForce = s.record ? { pub, txid: s.record.txid, vout: Number(s.record.vout) } : null;
+  if (s.row !== 1 && pub && currentStakerKey() === pub) {
+    lastInForce = s.record ? { pub, txid: s.record.txid, vout: Number(s.record.vout) } : null;
+  }
   const rec = s.record ? { txid: s.record.txid, vout: Number(s.record.vout), signer: s.record.signer,
     atoms: String(s.record.atoms), confirmed: !!s.record.confirmed } : null;
   const w = s.waiting ? { txid: s.waiting.txid ?? null, signer: s.waiting.signer || null, kind: s.waiting.kind || 'join',
     atoms: s.waiting.atoms != null ? String(s.waiting.atoms) : null, unseen: !!s.waiting.unseen } : null;
   const family = s.family ? { id: s.family.id, row: s.family.row, signer: s.family.signer || null } : null;
   return { state: s.state, row: s.row ?? 1, record: rec, waiting: w, family, answer: s.answer || null,
-           tip: s.tip ?? null, notices, withdrawn };
+           unsaved: !!s.unsaved, tip: s.tip ?? null, notices, withdrawn };
 }
 // The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js
 // recordTxids) and the fallback hint for findDelegation (`knownRecord`), scoped to its staking key.
@@ -367,11 +381,19 @@ export function poolStepAllowed(st, step) {
 // Notes written under the earlier rules are migrated (or dropped) before every reading, by the
 // rule in src/stake-store.js (migrateOldNotes), from the wallet's own transactions and the explorer.
 // `walletTxList` is passed lazily so wallet transactions are not read unless an old note exists.
+const oldNotesPending = new Map();
 async function migrateOldNotes(ctx) {
-  oldNotesPending = oldNotesPending || migrateNotes(ctx, walletTxList).finally(() => { oldNotesPending = null; });
-  await oldNotesPending.catch(() => {});
+  const pub = ctx.stakerPublicKey();
+  if (!pub) return;
+  let pending = oldNotesPending.get(pub);
+  if (!pending) {
+    pending = migrateNotes(ctx, walletTxList).finally(() => {
+      if (oldNotesPending.get(pub) === pending) oldNotesPending.delete(pub);
+    });
+    oldNotesPending.set(pub, pending);
+  }
+  await pending.catch((e) => { if (e instanceof TypeError) throw e; });
 }
-let oldNotesPending = null;
 
 // Reviews: every staking step is planned without signing anything (the shared
 // module's plan*), from this worker's rates, and held here under a random id with
@@ -398,8 +420,9 @@ function takeReview(map, id, shown, keys) {
   map.delete(id);
   return r;
 }
-/// Every review is dropped: the wallet locked.
-export function dropAllReviews() { recordReviews.clear(); reviews.clear(); }
+/// Every review and cached membership is dropped: the wallet locked or switched.
+export function dropAllReviews() { recordReviews.clear(); reviews.clear(); lastInForce = null; }
+setWalletChangeHook(dropAllReviews);
 
 // The network's refusal of a stake's take-back or return, in plain words; anything else as it was.
 function plainRefusal(e) {
@@ -723,7 +746,9 @@ export function stakeCtx() {
 }
 
 function readStakes(ctx) {
-  try { return JSON.parse(ctx.store.getItem(ctx.stakesKey) || '[]'); } catch { return []; }
+  const key = ctx.stakesKey;
+  if (!key) return [];
+  try { return JSON.parse(ctx.store.getItem(key) || '[]'); } catch { return []; }
 }
 
 const STAKED_KEY = 'ext.staked';   // { [stakerKey]: { at, atoms, stakes, delegation, waiting } }
@@ -735,14 +760,17 @@ const STAKED_KEY = 'ext.staked';   // { [stakerKey]: { at, atoms, stakes, delega
 /// (`stakedSum`). Amounts are strings.
 export async function listStakes() {
   if (!stakeRecords.unbondingSupported(lwk)) return { supported: false, stakes: [] };
-  const ctx = stakeCtx();
+  const pub = currentStakerKey();
+  if (!pub) return { supported: true, stakes: [], tip: 0, counting: '0' };
+  const key = stakesKey(pub);
+  const ctx = { ...stakeCtx(), stakerPublicKey: () => pub, stakerScript: () => stakerScript(pub), stakesKey: key };
   try {
     const found = [];
     for (const csv of stakeRecords.STAKE_CSVS) found.push(...await stakeRecords.findStakes(ctx, csv));
     const cur = readStakes(ctx);
     const have = new Set(cur.map((s) => s.txid));
     const add = found.filter((f) => !have.has(f.txid));
-    if (add.length) ctx.store.setItem(ctx.stakesKey, JSON.stringify([...cur, ...add]));
+    if (add.length) ctx.store.setItem(key, JSON.stringify([...cur, ...add]));
   } catch { /* the explorer could not be read: the stakes kept here are still shown */ }
   const tip = await tipHeight();
   const out = [];
@@ -769,7 +797,7 @@ export async function listStakes() {
   }
   // A stake claimed back is in the wallet: it is forgotten here. Re-read before
   // writing, so a step recorded while this ran is kept.
-  if (claimed.size) ctx.store.setItem(ctx.stakesKey, JSON.stringify(readStakes(ctx).filter((s) => !claimed.has(s.txid))));
+  if (claimed.size) ctx.store.setItem(key, JSON.stringify(readStakes(ctx).filter((s) => !claimed.has(s.txid))));
   // What a join lends a pool: every stake of the key still counting (idle-stake.js
   // countingAtoms), for the pools' shares with this stake in them (shareWith).
   const counting = out.filter((x) => x.state === 'bonded' || x.state === 'unbondable').reduce((n, x) => n + BigInt(x.held), 0n);
@@ -916,7 +944,11 @@ export async function confirmStakeStep(id, shown, remember = null) {
 // question to ask, keeps the owner's answer once it is carried out, and names
 // the steps due for a stake set to be taken back. It signs nothing by itself.
 
-const askedOf = (ctx) => { try { return JSON.parse(ctx.store.getItem(idleStake.askedKey(ctx.stakerPublicKey())) || 'null'); } catch { return null; } };
+const askedOf = (ctx) => {
+  const pub = ctx.stakerPublicKey();
+  if (!pub) return null;
+  try { return JSON.parse(ctx.store.getItem(idleStake.askedKey(pub)) || 'null'); } catch { return null; }
+};
 
 /// The stakes kept, and their states read now ({ supported, stakes, states,
 /// complete, tip }): complete only when every stake was read.
@@ -986,8 +1018,10 @@ export async function delegationNow() {
 /// Set or clear the reminder of stakes set to be taken back (`withdraw`).
 export function setStakeFlag(txids, withdraw) {
   const ctx = stakeCtx();
+  const key = ctx.stakesKey;
+  if (!key) return { ok: false };
   const ids = new Set(txids);
-  ctx.store.setItem(ctx.stakesKey, JSON.stringify(readStakes(ctx).map((s) => {
+  ctx.store.setItem(key, JSON.stringify(readStakes(ctx).map((s) => {
     if (!ids.has(s.txid)) return s;
     if (withdraw) return { ...s, withdraw: true };
     const { withdraw: _w, ...rest } = s; return rest;
@@ -1000,7 +1034,9 @@ export function setStakeFlag(txids, withdraw) {
 /// `withdraw`, those stakes are set to be taken back.
 export function answerIdle({ txids, answer, withdraw = [] }) {
   const ctx = stakeCtx();
-  ctx.store.setItem(idleStake.askedKey(ctx.stakerPublicKey()), JSON.stringify(idleStake.recordAnswer(askedOf(ctx), txids, answer)));
+  const pub = ctx.stakerPublicKey();
+  if (!pub) return { ok: false };
+  ctx.store.setItem(idleStake.askedKey(pub), JSON.stringify(idleStake.recordAnswer(askedOf(ctx), txids, answer)));
   if (withdraw.length) setStakeFlag(withdraw, true);
   return { ok: true };
 }
