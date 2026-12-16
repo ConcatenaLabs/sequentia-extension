@@ -164,7 +164,7 @@ test('stakingStateNow surfaces unsaved and popup paintStakeStatus displays STAKE
   const stateSrc = sliceFn(staking, 'export async function stakingStateNow(').replace(/^export /, '');
   const stakingStateNow = new Function(
     'supported', 'currentStakerKey', 'fetchPools', 'probeGroups', 'stakeCtx', 'stakerScript',
-    'validKnownRecord', 'claimLegacyNotice', 'migrateOldNotes', 'stakeRecords', 'lastInForce',
+    'validKnownRecord', 'claimLegacyNotice', 'migrateOldNotes', 'stakeRecords', 'lastInForce', 'walletGen',
     `${stateSrc}\nreturn stakingStateNow;`,
   )(
     () => true,
@@ -178,6 +178,7 @@ test('stakingStateNow surfaces unsaved and popup paintStakeStatus displays STAKE
     async () => {},
     { stakingState: async () => nextState, takeNotice: () => [], takeWithdrawn: () => [] },
     null,
+    0,
   );
 
   nextState = { state: 'in-pool', row: 4, record: rec, unsaved: true, tip: 10 };

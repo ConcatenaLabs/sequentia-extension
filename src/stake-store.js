@@ -83,7 +83,7 @@ export function validKnownRecord(r) {
 /// per staking key here, and is read so. `pub` may be a string or a getter function.
 const PER_KEY = new Set(LEGACY_KEYS);
 export function keyedStore(base, pub) {
-  const k = (key) => (PER_KEY.has(key) ? `${key}.${typeof pub === 'function' ? (pub() || '') : pub}` : key);
+  const k = (key) => (PER_KEY.has(key) ? `${key}.${(typeof pub === 'function' ? pub() : pub) || ''}` : key);
   return {
     getItem: (key) => base.getItem(k(key)),
     setItem: (key, v) => base.setItem(k(key), v),

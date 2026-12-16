@@ -174,17 +174,12 @@ async function probeGroups(board) {
 /// or consistency failure throws rather than claiming no pool.
 export async function findDelegation(board, { strict = false } = {}) {
   if (!supported()) return null;
+  const gen = walletGen;
   const pub = currentStakerKey();
-  const baseCtx = stakeCtx();
-  const ctx = {
-    ...baseCtx,
-    stakerPublicKey: () => pub,
-    stakerScript: () => (pub ? stakerScript(pub) : null),
-    knownRecord: () => validKnownRecord(lastInForce && pub && lastInForce.pub === pub ? lastInForce : null),
-  };
+  const ctx = stakeCtx(pub);
   const groups = await probeGroups(board);
   const rec = await stakeRecords.findDelegation({ ...ctx, hints: () => groups }, { strict });
-  if (pub && currentStakerKey() === pub) lastInForce = rec ? { pub, txid: rec.txid, vout: Number(rec.vout) } : null;
+  if (walletGen === gen && pub && currentStakerKey() === pub) lastInForce = rec ? { pub, txid: rec.txid, vout: Number(rec.vout) } : null;
   return rec;
 }
 
@@ -323,26 +318,24 @@ function statementRuleHeight() {
 /// them, the module's own inside a send included. Amounts as strings.
 export async function stakingStateNow(board = undefined, { notices: takeNotices = false } = {}) {
   if (!supported()) return { state: 'unknown', row: 1, notices: [], withdrawn: [] };
+  const gen = walletGen;
   const pub = currentStakerKey();
   if (board === undefined) board = await fetchPools().catch(() => null);
   const groups = await probeGroups(board);
-  const ctx = {
-    ...stakeCtx(),
-    stakerPublicKey: () => pub,
-    stakerScript: () => (pub ? stakerScript(pub) : null),
-    knownRecord: () => validKnownRecord(lastInForce && pub && lastInForce.pub === pub ? lastInForce : null),
-    hints: () => groups,
-  };
+  const ctx = { ...stakeCtx(pub), hints: () => groups };
   claimLegacyNotice(ctx);
   await migrateOldNotes(ctx);
   const s = await stakeRecords.stakingState(ctx);
+  const sameSession = walletGen === gen && pub && currentStakerKey() === pub;
   let notices = [], withdrawn = [];
-  if (takeNotices) {
-    try { notices = (stakeRecords.takeNotice(ctx) || []).map((n) => ({ kind: n.kind, txid: n.txid ?? null })); } catch { notices = []; }
-    try { withdrawn = stakeRecords.takeWithdrawn(ctx) || []; } catch { withdrawn = []; }
-  }
-  if (s.row !== 1 && pub && currentStakerKey() === pub) {
-    lastInForce = s.record ? { pub, txid: s.record.txid, vout: Number(s.record.vout) } : null;
+  if (sameSession) {
+    if (takeNotices) {
+      try { notices = (stakeRecords.takeNotice(ctx) || []).map((n) => ({ kind: n.kind, txid: n.txid ?? null })); } catch { notices = []; }
+      try { withdrawn = stakeRecords.takeWithdrawn(ctx) || []; } catch { withdrawn = []; }
+    }
+    if (s.row !== 1) {
+      lastInForce = s.record ? { pub, txid: s.record.txid, vout: Number(s.record.vout) } : null;
+    }
   }
   const rec = s.record ? { txid: s.record.txid, vout: Number(s.record.vout), signer: s.record.signer,
     atoms: String(s.record.atoms), confirmed: !!s.record.confirmed } : null;
@@ -355,6 +348,10 @@ export async function stakingStateNow(board = undefined, { notices: takeNotices 
 // The membership last read in force: what a leave spends (engine stakeTxIds, stake-records.js
 // recordTxids) and the fallback hint for findDelegation (`knownRecord`), scoped to its staking key.
 let lastInForce = null;
+// Incremented on every lock, wallet removal, or staking-key switch (`dropAllReviews`), so an
+// in-flight lookup that started in an earlier session never updates `lastInForce`, consumes
+// one-time notices, or writes `ext.staked` even across an A -> B -> A switch.
+let walletGen = 0;
 setKnownRecords(() => {
   const pub = currentStakerKey();
   const r = validKnownRecord(lastInForce && pub && lastInForce.pub === pub ? lastInForce : null);
@@ -421,7 +418,7 @@ function takeReview(map, id, shown, keys) {
   return r;
 }
 /// Every review and cached membership is dropped: the wallet locked or switched.
-export function dropAllReviews() { recordReviews.clear(); reviews.clear(); lastInForce = null; }
+export function dropAllReviews() { walletGen++; recordReviews.clear(); reviews.clear(); lastInForce = null; }
 setWalletChangeHook(dropAllReviews);
 
 // The network's refusal of a stake's take-back or return, in plain words; anything else as it was.
@@ -484,6 +481,7 @@ export async function prepareJoinReview(signerPubkey) {
   if (now.row === 1) { const e = new Error(STAKE_WORDS.couldNotRead); e.code = 'not-now'; throw e; }
   if (!poolStepAllowed(now, 'join')) { const e = new Error(stakeRecords.STEP_WAITS); e.code = 'not-now'; throw e; }
   const family = now.row >= 6 && now.row <= 9 ? now.family : null;
+  const families = family ? now.families : undefined;
   await rememberSigner(target);
   // The coin is chosen from the wallet as a scan begun now finds it: a coin just paid
   // to the staking address is the wallet's only once a scan has seen it.
@@ -497,7 +495,7 @@ export async function prepareJoinReview(signerPubkey) {
   // missing says what the join needs, and the review says where the rest is: not in a block yet, in
   // confidential coins, or not held at all (with the figure that is short). Nothing is opened.
   let plan;
-  try { plan = await stakeRecords.planJoin(ctx, target, { keyCoin, family }); }
+  try { plan = await stakeRecords.planJoin(ctx, target, { keyCoin, family, families }); }
   catch (e) {
     if (!e || e.code !== 'join-short' || e.need == null) throw e;
     const where = stakeRecords.joinCoinsShort(joinCoins(), getPolicyHex(), e.need);
@@ -666,24 +664,19 @@ async function anchorOf(hash) {
 /// probed give it the board's signers as hints. The notes it keeps (the last record
 /// sent, what the popup says once) are kept per staking key: the extension's
 /// storage outlives a removed wallet and holds several.
-export function stakeCtx() {
-  const store = keyedStore(globalThis.localStorage, () => currentStakerKey());
+export function stakeCtx(pub = currentStakerKey()) {
+  const store = keyedStore(globalThis.localStorage, pub);
   const policy = getPolicyHex();
+  const sKey = pub ? stakesKey(pub) : null;
   return {
     lwk,
     network: getNetwork(),
     mnemonic: () => { const m = getMnemonic(); if (!m) throw new Error('the wallet is locked'); return m; },
-    stakerPublicKey: () => currentStakerKey(),
-    stakerScript: () => {
-      const p = currentStakerKey();
-      return p ? stakerScript(p) : null;
-    },
+    stakerPublicKey: () => pub,
+    stakerScript: () => (pub ? stakerScript(pub) : null),
     esplora: (p) => fetch(ESPLORA + p, { cache: 'no-store' }),
     delegation: (controller) => fetch(stakeRecords.explorerOrigin(ESPLORA) + '/delegation/' + controller, { cache: 'no-store' }),
-    knownRecord: () => {
-      const p = currentStakerKey();
-      return validKnownRecord(lastInForce && p && lastInForce.pub === p ? lastInForce : null);
-    },
+    knownRecord: () => validKnownRecord(lastInForce && pub && lastInForce.pub === pub ? lastInForce : null),
     // Every staking transaction is applied to the wallet's view as it is sent (and kept for the
     // replay of the wallet's own sends until a scan returns it), as any payment of the wallet's is:
     // the coin a record spends is spent in the wallet's view from the moment it is sent. A join made
@@ -741,7 +734,7 @@ export function stakeCtx() {
     },
     unbondDepth: UNBOND_ANCHOR_DEPTH,
     store,
-    get stakesKey() { const p = currentStakerKey(); return p ? stakesKey(p) : null; },
+    stakesKey: sKey,
   };
 }
 
@@ -763,7 +756,7 @@ export async function listStakes() {
   const pub = currentStakerKey();
   if (!pub) return { supported: true, stakes: [], tip: 0, counting: '0' };
   const key = stakesKey(pub);
-  const ctx = { ...stakeCtx(), stakerPublicKey: () => pub, stakerScript: () => stakerScript(pub), stakesKey: key };
+  const ctx = stakeCtx(pub);
   try {
     const found = [];
     for (const csv of stakeRecords.STAKE_CSVS) found.push(...await stakeRecords.findStakes(ctx, csv));
@@ -812,8 +805,9 @@ export async function listStakes() {
 /// (null when nothing was read yet). A reading that does not answer is never taken
 /// for "nothing": what was read before stands, or nothing is said.
 export async function stakedSum({ maxAgeMs = 5 * 60_000, board = undefined } = {}) {
-  let pub;
-  try { pub = getSigner().stakerPublicKey(); } catch { return null; }
+  const gen = walletGen;
+  const pub = currentStakerKey();
+  if (!pub) return null;
   const all = (await stGet('local', STAKED_KEY)) || {};
   const last = all[pub];
   if (last && Date.now() - last.at < maxAgeMs) return last;
@@ -826,6 +820,7 @@ export async function stakedSum({ maxAgeMs = 5 * 60_000, board = undefined } = {
     for (const s of l.stakes) stakes += BigInt(s.held);
   } catch { return last || null; }
   const st = await stakingStateNow(board);
+  if (walletGen !== gen || currentStakerKey() !== pub) return last || null;
   // A failed read keeps the last reading for the figures, ten minutes at most (KEPT_READING_MS):
   // past that, what it held may have been left or dropped elsewhere, and counting it could count the
   // same value twice. The pool card says the time it was read at.

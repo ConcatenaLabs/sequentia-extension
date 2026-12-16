@@ -333,9 +333,8 @@ test('stakeCtx wires delegation from explorerOrigin(ESPLORA), knownRecord per ke
     signer: { stakerPublicKey() { throw new TypeError('signer internal bug'); } },
     esploraUrl: 'https://explorer.example/api',
   });
-  const brokenCtx = broken.stakeCtx();
-  assert.throws(() => brokenCtx.stakerPublicKey(), /signer internal bug/);
-  await assert.rejects(() => SR.findDelegation(brokenCtx), /signer internal bug/);
+  assert.throws(() => broken.stakeCtx(), TypeError);
+  assert.throws(() => broken.stakeCtx(), /signer internal bug/);
 
   // 3. delegation(controller) derives origin from ESPLORA via explorerOrigin, never from BASE.
   let walletTxsCalls = 0;
@@ -381,6 +380,7 @@ test('cross-key race on lastInForce: key switch or lock mid-lookup never caches 
     'const recordReviews = new Map();',
     'const reviews = new Map();',
     'let lastInForce = null;',
+    'let walletGen = 0;',
     sliceFn(staking, 'function currentStakerKey('),
     sliceFn(staking, 'export function stakerScript(').replace(/^export /, ''),
     sliceFn(staking, 'export function stakeCtx(').replace(/^export /, ''),
@@ -610,4 +610,547 @@ test('locked wallet never reads or writes localStorage key "null" in readStakes,
   assert.equal(findStakesCalls, 0, 'locked listStakes does not scan stakes');
   assert.deepEqual(reads, [], 'locked wallet never calls getItem (including key "null")');
   assert.deepEqual(writes, [], 'locked wallet never calls setItem (including key "null")');
+});
+
+test('locked wallet touches zero localStorage keys in askedOf and answerIdle', async () => {
+  const fs = await import('node:fs');
+  const idleStake = await import('../vendor/idle-stake.js');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+  const askedStart = staking.indexOf('const askedOf = (ctx) => {');
+  assert.ok(askedStart >= 0, 'askedOf present');
+  const askedSrc = staking.slice(askedStart, staking.indexOf('};', askedStart) + 2);
+
+  const src = [
+    'const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");',
+    'const stakesKey = (pub) => "ext.stakes." + pub;',
+    'let lastInForce = null;',
+    sliceFn('function currentStakerKey('),
+    sliceFn('export function stakerScript(').replace(/^export /, ''),
+    sliceFn('export function stakeCtx(').replace(/^export /, ''),
+    sliceFn('function readStakes('),
+    sliceFn('export function setStakeFlag(').replace(/^export /, ''),
+    askedSrc,
+    sliceFn('export function answerIdle(').replace(/^export /, ''),
+    'return { stakeCtx, askedOf, answerIdle };',
+  ].join('\n');
+
+  const reads = [];
+  const writes = [];
+  const removes = [];
+  const askedNullKey = idleStake.askedKey(null);
+  const backing = new Map([
+    [askedNullKey, JSON.stringify({ ['aa'.repeat(32)]: { answer: 'later', at: 1 } })],
+    ['null', '[]'],
+  ]);
+  const spyStore = {
+    getItem: (k) => { reads.push(k); return backing.has(String(k)) ? backing.get(String(k)) : null; },
+    setItem: (k, v) => { writes.push({ k, v }); backing.set(String(k), String(v)); },
+    removeItem: (k) => { removes.push(k); backing.delete(String(k)); },
+  };
+
+  let signerRef = null;
+  const h = new Function(
+    'getSigner', 'getWollet', 'getMnemonic', 'getNetwork', 'getPolicyHex', 'withWollet',
+    'broadcastOwnHex', 'syncFresh', 'walletTxList', 'ownUnconfirmed',
+    'signAuthorization', 'planAuthorization', 'signPlannedAuthorization',
+    'btc', 'lwk', 'ESPLORA', 'BASE', 'RECORDS_V2_HEIGHT', 'UNBOND_ANCHOR_DEPTH',
+    'RATES', 'stakingFeeRate', 'stakingPolicyRate', 'statementRuleHeight', 'tipHeight',
+    'anchorOf', 'explorerWords', 'stakeRecords', 'idleStake', 'keyedStore', 'validKnownRecord',
+    'fetch', 'globalThis',
+    src,
+  )(
+    () => signerRef, () => null, () => null, () => ({}), () => 'policy', (f) => f(),
+    async () => ({ txid: '0'.repeat(64) }), async () => {}, () => [], () => () => false,
+    async () => ({}), async () => ({}), async () => ({}),
+    { p2wpkh: (b) => ({ script: b }) }, {}, 'https://explorer.example/api', 'https://explorer.example', null, 2016,
+    { read: true }, () => 2000, () => 100000000, () => null, async () => 50,
+    async () => null, (m) => String(m), SR, idleStake, keyedStore, validKnownRecord,
+    async () => ({ ok: true, status: 200 }),
+    { localStorage: spyStore },
+  );
+
+  const lockedCtx = h.stakeCtx();
+  assert.equal(h.askedOf(lockedCtx), null);
+  assert.deepEqual(
+    h.answerIdle({ txids: ['aa'.repeat(32)], answer: 'take-back', withdraw: ['aa'.repeat(32)] }),
+    { ok: false },
+  );
+  assert.deepEqual(reads, [], 'locked askedOf/answerIdle never calls getItem (including ...asked...null)');
+  assert.deepEqual(writes, [], 'locked askedOf/answerIdle never calls setItem (including ...asked...null)');
+  assert.deepEqual(removes, [], 'locked askedOf/answerIdle never calls removeItem');
+});
+
+test('prepareSpendReview held across A->B switch pins review to wallet A so confirmRecordReview under B throws REVIEW_MISMATCH', async () => {
+  const fs = await import('node:fs');
+  const { REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED } = await import('../src/stake-texts.js');
+  const { STAKE_WORDS } = await import('../vendor/stake-words.js');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+  const dropLine = staking.match(/export function dropAllReviews\(\)[^\n]*/)[0].replace(/^export /, '');
+  const shownKeysLine = staking.match(/function shownKeys\(r\)[^\n]*/)[0];
+  const asDelegLine = staking.match(/const asDeleg = [^\n]*/)[0];
+
+  const src = [
+    'const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");',
+    'const stakesKey = (pub) => "ext.stakes." + pub;',
+    'const recordReviews = new Map();',
+    'const reviews = new Map();',
+    'const REVIEW_MS = 10 * 60_000;',
+    'let lastInForce = null;',
+    'let walletGen = 0;',
+    'let seqId = 0;',
+    'const newReviewId = () => "rv-" + (++seqId);',
+    asDelegLine,
+    shownKeysLine,
+    sliceFn('function currentStakerKey('),
+    sliceFn('export function stakerScript(').replace(/^export /, ''),
+    sliceFn('export function stakeCtx(').replace(/^export /, ''),
+    sliceFn('function takeReview('),
+    dropLine,
+    sliceFn('export async function prepareSpendReview(').replace(/^export /, ''),
+    sliceFn('export async function confirmRecordReview(').replace(/^export /, ''),
+    'return { dropAllReviews, prepareSpendReview, confirmRecordReview, recordReviews };',
+  ].join('\n');
+
+  const POOL = '03' + '33'.repeat(32);
+  const REC_TX = 'a4'.repeat(32);
+  let activeSigner = { stakerPublicKey: () => A };
+  let activeMnemonic = 'phrase A';
+  let releaseSpendState = null;
+
+  const h = new Function(
+    'getSigner', 'getWollet', 'getMnemonic', 'getNetwork', 'getPolicyHex', 'withWollet',
+    'broadcastOwnHex', 'syncFresh', 'walletTxList', 'ownUnconfirmed',
+    'signAuthorization', 'planAuthorization', 'signPlannedAuthorization',
+    'btc', 'lwk', 'ESPLORA', 'BASE', 'RECORDS_V2_HEIGHT', 'UNBOND_ANCHOR_DEPTH',
+    'RATES', 'stakingFeeRate', 'stakingPolicyRate', 'statementRuleHeight', 'tipHeight',
+    'anchorOf', 'explorerWords', 'stakeRecords', 'keyedStore', 'validKnownRecord',
+    'STAKE_WORDS', 'REVIEW_GONE', 'REVIEW_MISMATCH', 'WALLET_LOCKED',
+    'freshRates', 'fetchPools', 'probeGroups', 'migrateOldNotes', 'poolStepAllowed',
+    'checkSigner', 'spendGuard', 'rememberSigner', 'reclaimAddress', 'stepWords',
+    'forgetStakedSum', 'fetch', 'globalThis',
+    src,
+  )(
+    () => activeSigner, () => null, () => activeMnemonic, () => ({}), () => 'policy', (f) => f(),
+    async () => ({ txid: '0'.repeat(64) }), async () => {}, () => [], () => () => false,
+    async () => ({}), async () => ({}), async () => ({}),
+    { p2wpkh: (b) => ({ script: b }) }, {}, 'https://explorer.example/api', 'https://explorer.example', null, 2016,
+    { read: true }, () => 2000, () => 100000000, () => null, async () => 50,
+    async () => null, (m) => String(m),
+    {
+      explorerOrigin: SR.explorerOrigin,
+      STEP_WAITS: SR.STEP_WAITS,
+      stakingState: async () => {
+        await new Promise((r) => { releaseSpendState = r; });
+        return { row: 4, state: 'in-pool', record: { txid: REC_TX, vout: 0, signer: POOL, atoms: 100000n, confirmed: true } };
+      },
+      planLeave: () => ({ kind: 'leave', back: 99000n, fee: 1000n }),
+      planMove: () => ({ kind: 'move', kept: 99000n, fee: 1000n }),
+      waitingRecords: async () => [],
+      findDelegation: async () => ({ txid: REC_TX, vout: 0, signer: POOL, atoms: 100000n, confirmed: true }),
+      executeLeave: async () => ({ feeAtoms: 1000n, vsize: 180, signing: 'v1', outValue: '99000' }),
+      sendLeave: async () => 'd7'.repeat(32),
+    },
+    keyedStore, validKnownRecord,
+    STAKE_WORDS, REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED,
+    async () => true, async () => null, async () => [[], []], async () => {}, () => true,
+    (s) => s, async () => {}, async () => {}, () => 'tb1qreclaim', (e) => e,
+    async () => {}, async () => ({ ok: true, status: 200 }),
+    { localStorage: memStore() },
+  );
+
+  const pPrep = h.prepareSpendReview(null);
+  while (!releaseSpendState) await new Promise((r) => setTimeout(r, 0));
+  activeSigner = { stakerPublicKey: () => B };
+  activeMnemonic = 'phrase B';
+  h.dropAllReviews();
+  releaseSpendState();
+  const rv = await pPrep;
+  assert.equal(h.recordReviews.get(rv.id).pub, A, 'review created during A->B switch remains pinned to wallet A');
+  await assert.rejects(
+    () => h.confirmRecordReview(rv.id, { kind: rv.kind, signer: rv.signer, record: rv.record, fee: rv.fee }),
+    new RegExp(REVIEW_MISMATCH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+    'confirming wallet A review under wallet B must throw REVIEW_MISMATCH',
+  );
+});
+
+test('mid-flight lock during confirmStakeStep never touches localStorage key "null"', async () => {
+  const fs = await import('node:fs');
+  const { REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED } = await import('../src/stake-texts.js');
+  const idleStake = await import('../vendor/idle-stake.js');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+  const dropLine = staking.match(/export function dropAllReviews\(\)[^\n]*/)[0].replace(/^export /, '');
+  const askedStart = staking.indexOf('const askedOf = (ctx) => {');
+  const askedSrc = staking.slice(askedStart, staking.indexOf('};', askedStart) + 2);
+
+  const src = [
+    'const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");',
+    'const stakesKey = (pub) => "ext.stakes." + pub;',
+    'const recordReviews = new Map();',
+    'const reviews = new Map();',
+    'const REVIEW_MS = 10 * 60_000;',
+    'let lastInForce = null;',
+    'let walletGen = 0;',
+    sliceFn('function currentStakerKey('),
+    sliceFn('export function stakerScript(').replace(/^export /, ''),
+    sliceFn('export function stakeCtx(').replace(/^export /, ''),
+    sliceFn('function readStakes('),
+    sliceFn('function takeReview('),
+    dropLine,
+    sliceFn('async function stakeStateOf('),
+    sliceFn('export async function confirmStakeStep(').replace(/^export /, ''),
+    sliceFn('export function setStakeFlag(').replace(/^export /, ''),
+    askedSrc,
+    sliceFn('export function answerIdle(').replace(/^export /, ''),
+    'return { dropAllReviews, confirmStakeStep, reviews };',
+  ].join('\n');
+
+  const STAKE_TX = 'b5'.repeat(32);
+  const UNBOND_TX = 'c6'.repeat(32);
+  const touchedKeys = [];
+  const backing = new Map([
+    [`ext.stakes.${A}`, JSON.stringify([{ txid: STAKE_TX, csv: 43200, atoms: '5000000000' }])],
+    ['null', JSON.stringify([{ txid: STAKE_TX, csv: 43200, atoms: '9999999999' }])],
+  ]);
+  const spyStore = {
+    getItem: (k) => { touchedKeys.push({ op: 'get', k }); return backing.has(String(k)) ? backing.get(String(k)) : null; },
+    setItem: (k, v) => { touchedKeys.push({ op: 'set', k }); backing.set(String(k), String(v)); },
+    removeItem: (k) => { touchedKeys.push({ op: 'rm', k }); backing.delete(String(k)); },
+  };
+
+  let activeSigner = { stakerPublicKey: () => A };
+  let activeMnemonic = 'phrase A';
+
+  const h = new Function(
+    'getSigner', 'getWollet', 'getMnemonic', 'getNetwork', 'getPolicyHex', 'withWollet',
+    'broadcastOwnHex', 'syncFresh', 'walletTxList', 'ownUnconfirmed',
+    'signAuthorization', 'planAuthorization', 'signPlannedAuthorization',
+    'btc', 'lwk', 'ESPLORA', 'BASE', 'RECORDS_V2_HEIGHT', 'UNBOND_ANCHOR_DEPTH',
+    'RATES', 'stakingFeeRate', 'stakingPolicyRate', 'statementRuleHeight', 'tipHeight',
+    'anchorOf', 'explorerWords', 'stakeRecords', 'idleStake', 'keyedStore', 'validKnownRecord',
+    'REVIEW_GONE', 'REVIEW_MISMATCH', 'WALLET_LOCKED',
+    'freshRates', 'plainRefusal', 'forgetStakedSum', 'fetch', 'globalThis',
+    src,
+  )(
+    () => activeSigner, () => null, () => activeMnemonic, () => ({}), () => 'policy', (f) => f(),
+    async () => ({ txid: UNBOND_TX }), async () => {}, () => [], () => () => false,
+    async () => ({}), async () => ({}), async () => ({}),
+    { p2wpkh: (b) => ({ script: b }) }, {}, 'https://explorer.example/api', 'https://explorer.example', null, 2016,
+    { read: true }, () => 2000, () => 100000000, () => null, async () => 50,
+    async () => null, (m) => String(m),
+    {
+      explorerOrigin: SR.explorerOrigin,
+      chainTip: async () => 100,
+      stakeState: async () => ({ state: 'unbondable', stake: { txid: STAKE_TX, vout: 0, value: '5000000000' } }),
+      executeUnbond: async () => {
+        activeSigner = null;
+        activeMnemonic = null;
+        h.dropAllReviews();
+        return { txid: UNBOND_TX, rawHex: '00', feeAtoms: 540n, vsize: 180, signing: 'v1' };
+      },
+      broadcastStep: SR.broadcastStep,
+    },
+    idleStake, keyedStore, validKnownRecord,
+    REVIEW_GONE, REVIEW_MISMATCH, WALLET_LOCKED,
+    async () => true, (e) => e, async () => {}, async () => ({ ok: true, status: 200 }),
+    { localStorage: spyStore },
+  );
+
+  const stepShown = { kind: 'unbond', txid: STAKE_TX, fee: '540' };
+  h.reviews.set('step-1', { kind: 'unbond', txid: STAKE_TX, plan: {}, shown: stepShown, pub: A, at: Date.now() });
+  const res = await h.confirmStakeStep('step-1', stepShown, { txids: [STAKE_TX], answer: 'take-back', withdraw: [STAKE_TX] });
+  assert.equal(res.txid, UNBOND_TX);
+  assert.equal(
+    touchedKeys.some((t) => t.k == null || String(t.k) === 'null' || String(t.k).endsWith('.null')),
+    false,
+    `locked confirmStakeStep must never touch key "null": ${JSON.stringify(touchedKeys)}`,
+  );
+  const savedA = JSON.parse(backing.get(`ext.stakes.${A}`));
+  assert.equal(savedA[0].unbond.txid, UNBOND_TX, 'broadcastStep still updates wallet A\'s pinned stakesKey');
+});
+
+test('walletGen blocks A->B->A session switches from repopulating lastInForce or consuming A\'s one-time notices', async () => {
+  const fs = await import('node:fs');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+  const dropLine = staking.match(/export function dropAllReviews\(\)[^\n]*/)[0].replace(/^export /, '');
+
+  const src = [
+    'const hexOf = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");',
+    'const stakesKey = (pub) => "ext.stakes." + pub;',
+    'const recordReviews = new Map();',
+    'const reviews = new Map();',
+    'let lastInForce = null;',
+    'let walletGen = 0;',
+    sliceFn('function currentStakerKey('),
+    sliceFn('export function stakerScript(').replace(/^export /, ''),
+    sliceFn('export function stakeCtx(').replace(/^export /, ''),
+    sliceFn('export async function findDelegation(').replace(/^export /, ''),
+    sliceFn('export async function stakingStateNow(').replace(/^export /, ''),
+    dropLine,
+    'return { findDelegation, stakingStateNow, dropAllReviews, getLast: () => lastInForce };',
+  ].join('\n');
+
+  const txA = 'e1'.repeat(32);
+  let activeSigner = { stakerPublicKey: () => A };
+  let releaseFind = null;
+  let releaseState = null;
+  let takeNoticeCalls = 0;
+  let takeWithdrawnCalls = 0;
+
+  const h = new Function(
+    'getSigner', 'getWollet', 'getMnemonic', 'getNetwork', 'getPolicyHex', 'withWollet',
+    'broadcastOwnHex', 'syncFresh', 'walletTxList', 'ownUnconfirmed',
+    'signAuthorization', 'planAuthorization', 'signPlannedAuthorization',
+    'btc', 'lwk', 'ESPLORA', 'BASE', 'RECORDS_V2_HEIGHT', 'UNBOND_ANCHOR_DEPTH',
+    'RATES', 'stakingFeeRate', 'stakingPolicyRate', 'statementRuleHeight', 'tipHeight',
+    'anchorOf', 'explorerWords', 'stakeRecords', 'keyedStore', 'validKnownRecord',
+    'supported', 'probeGroups', 'fetchPools', 'claimLegacyNotice', 'migrateOldNotes',
+    'fetch', 'globalThis',
+    src,
+  )(
+    () => activeSigner, () => null, () => null, () => ({}), () => 'policy', (f) => f(),
+    async () => ({ txid: '0'.repeat(64) }), async () => {}, () => [], () => () => false,
+    async () => ({}), async () => ({}), async () => ({}),
+    { p2wpkh: (b) => ({ script: b }) }, {}, 'https://explorer.example/api', 'https://explorer.example', null, 2016,
+    { read: true }, () => 2000, () => 100000000, () => null, async () => 50,
+    async () => null, (m) => String(m),
+    {
+      explorerOrigin: SR.explorerOrigin,
+      findDelegation: async () => {
+        await new Promise((r) => { releaseFind = r; });
+        return { txid: txA, vout: 0, signer: B, atoms: 1000n, confirmed: true };
+      },
+      stakingState: async () => {
+        await new Promise((r) => { releaseState = r; });
+        return {
+          state: 'in-pool', row: 4,
+          record: { txid: txA, vout: 0, signer: B, atoms: 2000n, confirmed: true },
+          waiting: null, family: null, answer: null, tip: 10,
+        };
+      },
+      takeNotice: () => { takeNoticeCalls++; return [{ kind: 'used', txid: txA }]; },
+      takeWithdrawn: () => { takeWithdrawnCalls++; return [txA]; },
+    },
+    keyedStore, validKnownRecord,
+    () => true, async () => [[], []], async () => null, () => {}, async () => {},
+    async () => ({ ok: true, status: 200 }),
+    { localStorage: memStore() },
+  );
+
+  // A -> B -> A during findDelegation does NOT repopulate lastInForce.
+  const pFind = h.findDelegation(null);
+  while (!releaseFind) await new Promise((r) => setTimeout(r, 0));
+  activeSigner = { stakerPublicKey: () => B };
+  h.dropAllReviews();
+  activeSigner = { stakerPublicKey: () => A };
+  h.dropAllReviews();
+  releaseFind();
+  await pFind;
+  assert.equal(h.getLast(), null, 'A->B->A findDelegation must not repopulate lastInForce');
+
+  // A -> B -> A during stakingStateNow({ notices: true }) does NOT repopulate lastInForce or consume notices.
+  const pState = h.stakingStateNow(null, { notices: true });
+  while (!releaseState) await new Promise((r) => setTimeout(r, 0));
+  activeSigner = { stakerPublicKey: () => B };
+  h.dropAllReviews();
+  activeSigner = { stakerPublicKey: () => A };
+  h.dropAllReviews();
+  releaseState();
+  const stateRes = await pState;
+  assert.equal(h.getLast(), null, 'A->B->A stakingStateNow must not repopulate lastInForce');
+  assert.equal(takeNoticeCalls, 0, 'A->B->A stakingStateNow must not consume A\'s one-time notices');
+  assert.equal(takeWithdrawnCalls, 0, 'A->B->A stakingStateNow must not consume A\'s withdrawn notices');
+  assert.deepEqual(stateRes.notices, []);
+  assert.deepEqual(stateRes.withdrawn, []);
+});
+
+test('stakedSum switched from A to B mid-flight does not store B\'s delegation under ext.staked[A]', async () => {
+  const fs = await import('node:fs');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+  const dropLine = staking.match(/export function dropAllReviews\(\)[^\n]*/)[0].replace(/^export /, '');
+
+  const src = [
+    'const STAKED_KEY = "ext.staked";',
+    'const KEPT_READING_MS = 10 * 60_000;',
+    'function keptReading(last) { return last && last.at && Date.now() - last.at <= KEPT_READING_MS ? last : null; }',
+    'const recordReviews = new Map();',
+    'const reviews = new Map();',
+    'let lastInForce = null;',
+    'let walletGen = 0;',
+    sliceFn('function currentStakerKey('),
+    dropLine,
+    sliceFn('export async function stakedSum(').replace(/^export /, ''),
+    'return { dropAllReviews, stakedSum };',
+  ].join('\n');
+
+  let activeSigner = { stakerPublicKey: () => A };
+  const lastA = { at: Date.now() - 600_000, atoms: '100', stakes: '100', delegation: '0', waiting: '0' };
+  const extStaked = { [A]: lastA };
+  let stSetCalls = 0;
+
+  const h = new Function(
+    'getSigner', 'stGet', 'stSet', 'listStakes', 'stakingStateNow',
+    src,
+  )(
+    () => activeSigner,
+    async (_area, key) => (key === 'ext.staked' ? { ...extStaked } : undefined),
+    async (_area, key, val) => { stSetCalls++; if (key === 'ext.staked') Object.assign(extStaked, val); },
+    async () => {
+      activeSigner = { stakerPublicKey: () => B };
+      h.dropAllReviews();
+      return { supported: true, stakes: [{ held: '100' }], tip: 10, counting: '100' };
+    },
+    async () => ({
+      state: 'in-pool', row: 4,
+      record: { txid: 'f9'.repeat(32), vout: 0, signer: A, atoms: '999000', confirmed: true },
+      waiting: null, family: null, answer: null, tip: 10,
+    }),
+  );
+
+  const sumRes = await h.stakedSum({ maxAgeMs: 1000, board: null });
+  assert.deepEqual(sumRes, lastA, 'mid-flight wallet switch returns prior reading without mixing wallets');
+  assert.equal(stSetCalls, 0, 'stakedSum must not write ext.staked after wallet switch');
+  assert.deepEqual(extStaked[A], lastA, 'ext.staked[A] must never store B\'s delegation');
+});
+
+test('background stakingOverview captures stakerKey before awaiting stakingStateNow', async () => {
+  const fs = await import('node:fs');
+  const bg = fs.readFileSync(new URL('../background.js', import.meta.url), 'utf8');
+  const ovStart = bg.indexOf("'stakingOverview': async () => {");
+  assert.ok(ovStart >= 0, 'stakingOverview handler present');
+  const ovEnd = bg.indexOf('\n  },', ovStart) + 4;
+  const ovBody = bg.slice(ovStart, ovEnd).replace("'stakingOverview': ", 'return ').replace(/,\s*$/, '');
+
+  const txA = 'e1'.repeat(32);
+  let bgSigner = { stakerPublicKey: () => A };
+  let keptCalled = 0;
+  const stakingOverview = new Function('engine', 'staking', ovBody)(
+    { ensureOpen: async () => true, getSigner: () => bgSigner },
+    {
+      WALLET_LOCKED_READ: 'locked',
+      supported: () => true,
+      fetchPools: async () => ({ pools: [] }),
+      freshRates: async () => true,
+      stakingStateNow: async () => {
+        bgSigner = { stakerPublicKey: () => B };
+        return { state: 'unknown', row: 1, record: null, notices: [{ kind: 'used', txid: txA }], withdrawn: [] };
+      },
+      keptReadingNow: async () => { keptCalled++; return { at: 123 }; },
+      warnings: () => [],
+      ratesState: () => ({ read: true, failed: false }),
+    },
+  );
+  const ov = await stakingOverview();
+  assert.equal(ov.stakerKey, A, 'stakingOverview returns wallet A\'s key even if wallet switches to B mid-flight');
+  assert.equal(keptCalled, 0, 'stakingOverview does not fetch wallet B\'s keptReadingNow for wallet A\'s overview');
+});
+
+test('prepareJoinReview forwards families to planJoin so two live join families reject with STAKE_WORDS.joinFamiliesApart', async () => {
+  const fs = await import('node:fs');
+  const { STAKE_WORDS } = await import('../vendor/stake-words.js');
+  const staking = fs.readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const sliceFn = (name) => {
+    const a = staking.indexOf(name);
+    assert.ok(a >= 0, name);
+    return staking.slice(a, staking.indexOf('\n}\n', a) + 3);
+  };
+  const prepSrc = sliceFn('export async function prepareJoinReview(').replace(/^export /, '');
+
+  const POOL1 = '03' + '22'.repeat(32);
+  const POOL2 = '02' + '33'.repeat(32);
+  const fam1 = {
+    id: '11'.repeat(32), row: 9, signer: POOL1, txids: ['11'.repeat(32)],
+    source: { coin: { txid: '21'.repeat(32), vout: 0, atoms: 100000n } },
+  };
+  const fam2 = {
+    id: '12'.repeat(32), row: 9, signer: POOL2, txids: ['12'.repeat(32)],
+    source: { coin: { txid: '22'.repeat(32), vout: 0, atoms: 100000n } },
+  };
+
+  let authCalls = [];
+  let authShouldFail = true;
+  const recordReviews = new Map();
+  const prepareJoinReview = new Function(
+    'requireSupport', 'freshRates', 'stakeCtx', 'checkSigner', 'probeGroups', 'fetchPools',
+    'migrateOldNotes', 'stakeRecords', 'STAKE_WORDS', 'poolStepAllowed', 'rememberSigner',
+    'syncFresh', 'joinCoins', 'getPolicyHex', 'fmtAtoms', 'newReviewId', 'recordReviews',
+    `${prepSrc}\nreturn prepareJoinReview;`,
+  )(
+    () => {},
+    async () => true,
+    () => ({
+      stakerPublicKey: () => A,
+      ratesRead: true,
+      feeRate: 2000,
+      policyRate: 100_000_000,
+      planAuthorization: async (_controller, _atoms, opts) => {
+        authCalls.push(opts);
+        if (authShouldFail) throw new Error('cannot spend both families together');
+        return { atoms: 100000n, fee: 500n, inputs: opts.must };
+      },
+    }),
+    (s) => s,
+    async () => [[], []],
+    async () => null,
+    async () => {},
+    {
+      ...SR,
+      stakingState: async () => ({
+        state: 'rejoin', row: 9, record: null, waiting: null,
+        family: fam1, families: [fam1, fam2],
+      }),
+    },
+    STAKE_WORDS,
+    () => true,
+    async () => {},
+    async () => {},
+    () => [],
+    () => 'policy',
+    (a) => String(a),
+    () => 'rv-join-1',
+    recordReviews,
+  );
+
+  // Two live join families whose coins cannot be combined reject with STAKE_WORDS.joinFamiliesApart.
+  await assert.rejects(
+    () => prepareJoinReview(POOL1),
+    (e) => e.message === STAKE_WORDS.joinFamiliesApart && e.code === 'families-apart',
+    'prepareJoinReview must forward families so planJoin rejects with joinFamiliesApart',
+  );
+  assert.equal(authCalls.length, 1, 'planJoin attempted a combined payment spending both families');
+  assert.deepEqual(authCalls[0].must, [
+    { txid: '21'.repeat(32), vout: 0 },
+    { txid: '22'.repeat(32), vout: 0 },
+  ]);
+
+  // When both families' coins can be combined, prepareJoinReview succeeds and includes both coins.
+  authCalls = [];
+  authShouldFail = false;
+  const rv = await prepareJoinReview(POOL1);
+  assert.equal(rv.again, true);
+  assert.equal(rv.coin, `${'21'.repeat(32)}:0,${'22'.repeat(32)}:0`);
 });

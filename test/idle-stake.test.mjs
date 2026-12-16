@@ -89,7 +89,7 @@ test('the pool card is the rule\'s R4: one row, its words and buttons from the s
 
 test('one model: every step is planned unsigned and signed on Confirm, as shown or not at all', () => {
   const j = fn(staking, 'export async function prepareJoinReview(');
-  assert.match(j, /stakeRecords\.planJoin\(ctx, target, \{ keyCoin, family \}\)/);
+  assert.match(j, /stakeRecords\.planJoin\(ctx, target, \{ keyCoin, family, families \}\)/);
   const code = (t) => t.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
   assert.doesNotMatch(code(j), /executeJoin|prepareJoin\(ctx|signPset|commitJoin/, 'a review signs nothing');
   const sp = fn(staking, 'export async function prepareSpendReview(');

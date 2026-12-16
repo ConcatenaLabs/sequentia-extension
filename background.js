@@ -512,18 +512,23 @@ const uiMethods = {
     // Where the wallet stands with pools, read from the chain and the mempool now (never
     // remembered): in a pool, leaving, a step waiting, none, or could not read. `notices`
     // are said once by the popup that receives them.
+    const signer = engine.getSigner();
+    if (!signer) throw new Error(staking.WALLET_LOCKED_READ);
+    const stakerKey = signer.stakerPublicKey();
     const st = await staking.stakingStateNow(board, { notices: true });
     const delegation = st.state === 'in-pool' || st.state === 'leaving' ? st.record : null;
+    const kept = st.state === 'unknown' && engine.getSigner()?.stakerPublicKey() === stakerKey
+      ? await staking.keptReadingNow() : null;
     return {
       supported: true,
       board,
       boardError,
       staking: st,
       // While it cannot be read, the last reading the balance keeps (ten minutes at most), and when.
-      kept: st.state === 'unknown' ? await staking.keptReadingNow() : null,
+      kept,
       delegation,
       warnings: staking.warnings(delegation, board),
-      stakerKey: engine.getSigner().stakerPublicKey(),
+      stakerKey,
       rates: staking.ratesState(),
     };
   },
