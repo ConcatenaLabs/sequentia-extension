@@ -541,7 +541,9 @@ policy server that derives the output script another way cannot break a
 legitimate transfer.
 
 The approval window shows what leaves the account, decoded from the transaction
-rather than described by the site.
+rather than described by the site. A transaction containing a confidential
+output, or any output whose asset or amount cannot be explicitly read, is
+refused before an approval is offered.
 
 ### `openampSignSupervision({ kind, asset, address?, txid, vout })` — approval per request
 `{ signature, xonly }`: the authorization for a supervised asset's freeze, pause

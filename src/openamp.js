@@ -12,6 +12,7 @@
 import { openampComputeAid, enclaveSighash, decodeEnclaveSpend, Address } from '../pkg/lwk_wasm.js';
 import { sha256 } from './btcsign.js';
 import { supervisionMessage, targetHash, PAUSE_TARGET } from './supervision.js';
+import { assertReadableSpendOutputs } from './openamp-spend.js';
 import { OPENAMP, ESPLORA } from './config.js';
 import * as A from './assets.js';
 import { getSigner, getNetwork } from './engine.js';
@@ -305,6 +306,7 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
   }
 
   const probe = decodeEnclaveSpend(txHex, [], []);
+  assertReadableSpendOutputs(probe);
   const addrFor = (a) => oampFetch('/v1/users/' + encodeURIComponent(a) +
     '/address?asset=' + encodeURIComponent(assetId));
   const spendAddr = await addrFor(spendAid);
@@ -337,6 +339,7 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
   }
 
   const effects = decodeEnclaveSpend(txHex, prevouts, [myScript]);
+  assertReadableSpendOutputs(effects);
   const outs = (effects.outputs || []).filter((o) => !o.is_fee);
   const meta = A.assetMeta('oamp:' + assetId);
   const paysRecipient = await checkRecipient(assetId, recipientAid, effects.outputs || []);
@@ -354,10 +357,10 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
     recipientAid: recipientAid || null,
     paysRecipient,
     leaving: outs.filter((o) => !o.mine).map((o) => ({
-      asset: o.asset || null, value: o.value != null ? String(o.value) : null,
+      asset: o.asset, value: String(o.value),
     })),
     change: outs.filter((o) => o.mine).length,
-    anyConfidential: !!effects.any_confidential,
+    anyConfidential: false,
   };
   return { id, review };
 }
