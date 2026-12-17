@@ -7,6 +7,7 @@
 // every 15s — each port message resets the service worker's 30-second idle
 // clock, so a multi-minute operation cannot be killed mid-flight.
 (() => {
+  if (!window.isSecureContext || window.origin === 'null' || !window.location || window.location.origin === 'null') return;
   const TAG = '__sequentiaWallet';
   let eventPort = null;
   let pinger = null;
@@ -75,7 +76,7 @@
   } catch {}
 
   window.addEventListener('message', (ev) => {
-    if (ev.source !== window || !ev.data || ev.data[TAG] === undefined) return;
+    if (ev.source !== window || ev.origin !== window.origin || !ev.data || ev.data[TAG] === undefined) return;
     const m = ev.data;
     if (m[TAG] === 'listen') { ensureEventPort(); return; }
     if (m[TAG] !== 'req') return;

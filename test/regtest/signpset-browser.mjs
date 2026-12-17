@@ -121,7 +121,7 @@ try {
     set(f, Buffer.from([0x03]), le64(200000)); d.outputs.push(f); set(d.global, Buffer.from([0x05]), Buffer.from([d.outputs.length]));
     await ask('signPset', { pset: serialize(d) });
     const { rows, blob } = await approval('two-fees', true);
-    check('two fees: You send 3.003 GOLD and the whole 0.003 GOLD fee', JSON.stringify(rows) === JSON.stringify([['You send', '3.003 GOLD'], ['Network fee', FEE('0.003 GOLD')]]), rows);
+    check('two fees: You send 3.003 GOLD, Payment 3 GOLD to other, and the whole 0.003 GOLD fee', JSON.stringify(rows) === JSON.stringify([['You send', '3.003 GOLD'], ['Payment', `3 GOLD to ${other}`], ['Network fee', FEE('0.003 GOLD')]]), rows);
     check('no PSET blob outside developer mode', !blob);
     const a = await answer();
     check('the page receives the signed PSET', a.ok && !!a.v.pset, a.ok ? undefined : a.e);

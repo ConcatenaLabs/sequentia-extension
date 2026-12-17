@@ -1,8 +1,9 @@
-// Injected into every page's MAIN world: exposes window.sequentia, the
+// Injected into allowed pages' MAIN world: exposes window.sequentia, the
 // Ambra (Sequentia network) wallet provider. Requests are relayed via window.postMessage to
 // the content script (isolated world), which forwards them to the extension.
 // Protocol: doc/PROVIDER.md.
 (() => {
+  if (!window.isSecureContext || window.origin === 'null' || !window.location || window.location.origin === 'null') return;
   if (window.sequentia && window.sequentia.isSequentia) return;
 
   const TAG = '__sequentiaWallet';
