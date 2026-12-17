@@ -195,7 +195,8 @@ test('gone spender: only unconfirmed spenders are asked at /tx/<id> with cache n
     'https://esplora.test/api/tx/' + x2,
   ]);
   for (const c of calls) {
-    assert.deepEqual(c.opts, { cache: 'no-store' });
+    assert.equal(c.opts.cache, 'no-store');
+    assert.ok(c.opts.signal instanceof AbortSignal, 'gone-spender fetch passes an AbortSignal timeout');
     assert.ok(!c.url.endsWith('/status'), 'never queries /tx/<id>/status');
   }
   // Because rebuild removed x2, nothing stays in _goneRead.
@@ -316,7 +317,7 @@ test('gone-spender edge invariant (b): an unreadable replay does NOT prune the g
   assert.deepEqual(guard.goneRead(), [x1]);
 });
 
-test('gone-spender guard: failed rebuild adds nothing; leaving candidate list drops guard', async () => {
+test('gone-spender guard: failed rebuild backs off and adds nothing; leaving candidate list drops guard', async () => {
   const coin = `${idOf('c9')}:0`;
   const s1 = idOf('a9'), x1 = idOf('b9');
   const h1 = makeRawTx([coin]);
@@ -325,8 +326,9 @@ test('gone-spender guard: failed rebuild adds nothing; leaving candidate list dr
   let w = fakeWollet({ held: [heldTx(x1, [coin], null)] });
   let failNext = true;
   let reads = 0;
+  let clock = 1_000_000;
 
-  const { createSyncGuard } = await import('../src/replay-guard.js');
+  const { createSyncGuard, REBUILD_BACKOFF_BASE_MS, REBUILD_BACKOFF_MAX_MS } = await import('../src/replay-guard.js');
   const guard = createSyncGuard({
     getWollet: () => w,
     ring,
@@ -338,17 +340,32 @@ test('gone-spender guard: failed rebuild adds nothing; leaving candidate list dr
       if (failNext) throw new Error('network cut');
     },
     warn: () => {},
+    now: () => clock,
   });
 
-  // Failed rebuild must NOT guard x1.
+  // Failed rebuild must NOT guard x1 and must engage backoff (30 s).
   await guard.afterScan(false);
   assert.equal(reads, 1);
   assert.deepEqual(guard.goneRead(), []);
+  assert.equal(guard.nextRebuildAt(), clock + REBUILD_BACKOFF_BASE_MS);
 
-  // Next sync succeeds and guards x1.
-  failNext = false;
+  // Immediate sync during backoff must NOT hammer rebuildFromEmpty.
+  clock += REBUILD_BACKOFF_BASE_MS - 1;
+  await guard.afterScan(false);
+  assert.equal(reads, 1, 'skipped during backoff');
+
+  // Second failure doubles backoff (60 s) and stays bounded by REBUILD_BACKOFF_MAX_MS.
+  clock += 1;
   await guard.afterScan(false);
   assert.equal(reads, 2);
+  assert.equal(guard.nextRebuildAt(), clock + Math.min(REBUILD_BACKOFF_MAX_MS, REBUILD_BACKOFF_BASE_MS * 2));
+
+  // Once backoff elapses, next sync succeeds, clears backoff, and guards x1.
+  clock = guard.nextRebuildAt();
+  failNext = false;
+  await guard.afterScan(false);
+  assert.equal(reads, 3);
+  assert.equal(guard.nextRebuildAt(), 0);
   assert.deepEqual(guard.goneRead(), [x1]);
 
   // Spender leaves held transactions -> dropped from guard.
@@ -356,10 +373,37 @@ test('gone-spender guard: failed rebuild adds nothing; leaving candidate list dr
   await guard.afterScan(false);
   assert.deepEqual(guard.goneRead(), []);
 
-  // Spender returns later -> read again.
+  // Spender returns later -> read again immediately (no backoff active).
   w = fakeWollet({ held: [heldTx(x1, [coin], null)] });
   await guard.afterScan(false);
-  assert.equal(reads, 3);
+  assert.equal(reads, 4);
+});
+
+test('aborted rebuild (wallet switched/closed returning false) does not poison guards or trigger backoff', async () => {
+  const coin = `${idOf('cb')}:0`;
+  const s1 = idOf('ab'), x1 = idOf('bb');
+  const h1 = makeRawTx([coin]);
+  const toTx = () => ({ txid: () => ({ toString: () => s1 }) });
+  const ring = [{ hex: h1, at: Date.now() }];
+  const w = fakeWollet({ held: [heldTx(x1, [coin], null)], utxos: [coin] });
+  let reads = 0;
+
+  const { createSyncGuard } = await import('../src/replay-guard.js');
+  const guard = createSyncGuard({
+    getWollet: () => w,
+    ring,
+    toTx,
+    esploraUrl: 'https://esplora.test/api',
+    fetchImpl: async () => ({ status: 404 }),
+    rebuildFromEmpty: async () => { reads++; return false; },
+    warn: () => {},
+  });
+
+  await guard.afterScan(false);
+  assert.equal(reads, 2); // gone-spender + double-count both attempted, both saw false
+  assert.deepEqual(guard.goneRead(), []);
+  assert.deepEqual(guard.rebuiltFor(), []);
+  assert.equal(guard.nextRebuildAt(), 0);
 });
 
 test('double-count guard: reconciles once per cause and preserves guard on unreadable wallet', async () => {

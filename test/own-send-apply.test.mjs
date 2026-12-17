@@ -36,16 +36,57 @@ function makeFundingHex(assetHex, spkHex, amount, seedByte = '11') {
     '00000000';
 }
 
+// Minimal in-memory IndexedDB stub matching src/engine.js's scan cache calls.
+const idbMap = new Map();
+const idbWrites = [];
+globalThis.indexedDB = {
+  open() {
+    const req = {};
+    const db = {
+      createObjectStore() {},
+      transaction() {
+        return {
+          objectStore() {
+            return {
+              get(k) {
+                const q = {};
+                queueMicrotask(() => { q.result = idbMap.get(k); q.onsuccess && q.onsuccess(); });
+                return q;
+              },
+              put(v, k) {
+                const q = {};
+                queueMicrotask(() => {
+                  idbMap.set(k, v);
+                  idbWrites.push({ key: k, val: v });
+                  q.onsuccess && q.onsuccess();
+                });
+                return q;
+              },
+            };
+          },
+        };
+      },
+    };
+    queueMicrotask(() => {
+      req.result = db;
+      req.onsuccess && req.onsuccess();
+    });
+    return req;
+  },
+};
+
 // Local in-memory Esplora stub backing src/engine.js's EsploraClient.
 const mockChain = {
   genesis: '',
   txByAddr: new Map(), // addr -> [{ txid, status }]
   rawById: new Map(),  // txid -> hex
   broadcasts: [],
+  onFetch: null,
   reset() {
     this.txByAddr.clear();
     this.rawById.clear();
     this.broadcasts.length = 0;
+    this.onFetch = null;
   },
   addTx(addr, txid, hex, status = { confirmed: false }) {
     this.rawById.set(txid, hex);
@@ -66,6 +107,7 @@ globalThis.fetch = async (url, opts) => {
     return r;
   };
   const p = u.replace(/^https?:\/\/[^/]+\/api/, '');
+  if (mockChain.onFetch) await mockChain.onFetch(p, method, u);
   if (method === 'POST' && p === '/tx') {
     const hex = (opts && opts.body) || (url && typeof url.text === 'function' ? await url.text() : '');
     const tx = new lwk.Transaction(String(hex).trim());
@@ -114,6 +156,8 @@ async function openFundedWallet(amount = 100_000_000n, seedByte = '11') {
   // Let any fire-and-forget background sync from a prior test finish before resetting.
   if (engine.isOpen()) { try { await engine.sync(); } catch {} }
   mockChain.reset();
+  idbMap.clear();
+  idbWrites.length = 0;
   engine.closeWallet();
   await engine.openFromPhrase(MNEMONIC);
   const w = engine.getWollet();
@@ -240,9 +284,17 @@ test('beaten own send is not re-applied over a conflicting tx returned by sync (
   // Now rivalTx leaves the mempool (404 on /tx/<rivalId> and absent from /address/<addr>/txs):
   // fullScan returns no update (SWK #119), so the gone-spender guard rebuilds from empty and
   // re-applies ownId cleanly!
+  const beforeWollet = engine.getWollet();
+  const beforeRebuilds = engine.getRebuildCount();
+  const cacheKey = 'upd:' + beforeWollet.descriptor().toString();
+  idbWrites.length = 0;
   mockChain.rawById.delete(rivalId);
   mockChain.txByAddr.set(addr0, (mockChain.txByAddr.get(addr0) || []).filter((t) => t.txid !== rivalId));
   await engine.syncFresh();
+  assert.notEqual(engine.getWollet(), beforeWollet, 'rebuildFromEmpty swapped in a fresh Wollet instance');
+  assert.equal(engine.getRebuildCount(), beforeRebuilds + 1, 'rebuildFromEmpty count incremented');
+  assert.ok(typeof idbMap.get(cacheKey) === 'string' && idbMap.get(cacheKey).length > 0,
+    'rebuildFromEmpty saved the from-empty Update directly as the scan-cache base');
   const afterGone = engine.utxosSerialized();
   assert.ok(!afterGone.some((u) => u.txid === rivalId), 'gone rival cleared by rebuildFromEmpty');
   assert.ok(afterGone.some((u) => u.txid === ownId), 'own send re-applied once rival is gone');
@@ -283,16 +335,270 @@ test('broadcastRaw with raw hex applies to wollet immediately and survives a sta
   assert.ok(utxos.some((u) => u.txid === extraTxid), 'newly scanned coin also present');
 });
 
-test('broadcastRaw with raw hex spending none of this wallet\'s coins changes nothing (#256)', async () => {
-  const { fundTxid } = await openFundedWallet(100_000_000n, '17');
-  const otherSpk = Buffer.from(otherWollet.address(1).address().toUnconfidential().scriptPubkey().bytes()).toString('hex');
-  const unrelatedHex = makeFundingHex(policy, otherSpk, 10_000_000n, '99');
+test('broadcastRaw with foreign hex (even paying this wallet) returns txid, leaves balance untouched, and cannot flood _ownTxRing', async () => {
+  const { fundTxid, addr0 } = await openFundedWallet(100_000_000n, '17');
+  // 1) Make one real own send so _ownTxRing holds 1 real entry.
+  const { txid: realOwnTxid } = await engine.sendToAddress({
+    chain: 'seq',
+    asset: policy,
+    amount: '15000000',
+    address: externalAddr,
+  });
+  const balAfterOwn = engine.availableFor(policy);
+  assert.equal(engine.ownTxRingSize(), 1);
 
-  const { txid } = await engine.broadcastRaw({ hex: unrelatedHex });
-  assert.equal(engine.hasSeqTx(txid), false, 'unrelated tx is not counted in wallet history');
-  assert.equal(engine.utxosSerialized().length, 1);
-  assert.equal(engine.utxosSerialized()[0].txid, fundTxid);
-  assert.equal(engine.availableFor(policy), 100_000_000n);
+  // 2) Broadcast 40 foreign transactions (> ring capacity 32), including ones paying THIS wallet's address!
+  const ownSpk = Buffer.from(engine.getWollet().address(1).address().toUnconfidential().scriptPubkey().bytes()).toString('hex');
+  const otherSpk = Buffer.from(otherWollet.address(1).address().toUnconfidential().scriptPubkey().bytes()).toString('hex');
+  for (let i = 0; i < 40; i++) {
+    const seed = (0x40 + i).toString(16).padStart(2, '0');
+    const spk = i % 2 === 0 ? ownSpk : otherSpk;
+    const foreignHex = makeFundingHex(policy, spk, 10_000_000n + BigInt(i), seed);
+    const expectedTxid = new lwk.Transaction(foreignHex).txid().toString();
+    const { txid } = await engine.broadcastRaw({ hex: foreignHex });
+    assert.equal(txid, expectedTxid, 'foreign broadcast still returns valid txid');
+    assert.equal(engine.hasSeqTx(txid), false, 'foreign tx is never injected into wallet history');
+  }
+
+  // Balance, UTXOs, and ring size are completely untouched (no phantom incoming funds, no ring flooding).
+  assert.equal(engine.ownTxRingSize(), 1, 'foreign broadcasts occupy zero slots in _ownTxRing');
+  assert.equal(engine.availableFor(policy), balAfterOwn, 'foreign broadcasts cannot inject phantom balance');
+
+  // 3) Trigger a stale scan (explorer adds an unrelated funding tx and still does not know realOwnTxid):
+  //    realOwnTxid MUST STILL be in _ownTxRing and survive the stale scan!
+  const addr2 = engine.getWollet().address(2).address().toUnconfidential();
+  const spk2 = Buffer.from(addr2.scriptPubkey().bytes()).toString('hex');
+  const extraHex = makeFundingHex(policy, spk2, 5_000_000n, '2a');
+  const extraTxid = new lwk.Transaction(extraHex).txid().toString();
+  mockChain.addTx(addr2.toString(), extraTxid, extraHex);
+  await engine.sync();
+
+  const utxos = engine.utxosSerialized();
+  assert.ok(!utxos.some((u) => u.txid === fundTxid), 'original spent coin stays spent (real own send was not evicted)');
+  assert.ok(utxos.some((u) => u.txid === realOwnTxid), 'real own send survived stale scan after 40 foreign broadcasts');
+  assert.ok(utxos.some((u) => u.txid === extraTxid));
+});
+
+// Helper to set up a gone-spender state ready to trigger rebuildFromEmpty on the next syncFresh().
+async function setupGoneSpenderState(seedByte) {
+  const { addr0 } = await openFundedWallet(100_000_000n, seedByte);
+  const w = engine.getWollet();
+  const s = engine.getSigner();
+  const rivalPset = net.txBuilder()
+    .addExplicitRecipient(new lwk.Address(externalAddr), 40_000_000n, net.policyAsset())
+    .feeRate(200)
+    .finish(w);
+  const rivalTx = w.finalize(s.sign(rivalPset)).extractTx();
+  const rivalId = rivalTx.txid().toString();
+  const rivalHex = rivalTx.toString();
+
+  await engine.sendToAddress({
+    chain: 'seq', asset: policy, amount: '20000000', address: externalAddr,
+  });
+  mockChain.addTx(addr0, rivalId, rivalHex);
+  await engine.syncFresh();
+  // Remove rival from explorer so the next sync triggers gone-spender -> rebuildFromEmpty.
+  mockChain.rawById.delete(rivalId);
+  mockChain.txByAddr.set(addr0, (mockChain.txByAddr.get(addr0) || []).filter((t) => t.txid !== rivalId));
+  return { addr0, rivalId };
+}
+
+test('wallet close during in-flight rebuildFromEmpty discards old wollet and keeps wallet locked', async () => {
+  const { addr0, rivalId } = await setupGoneSpenderState('2b');
+  const rebuildsBefore = engine.getRebuildCount();
+  let sawGone404 = false;
+  let paused = false;
+  let releaseRebuild;
+  let rebuildEntered;
+  const enteredPromise = new Promise((r) => { rebuildEntered = r; });
+  const gatePromise = new Promise((r) => { releaseRebuild = r; });
+
+  mockChain.onFetch = async (p) => {
+    if (p === '/tx/' + rivalId) { sawGone404 = true; return; }
+    if (sawGone404 && !paused && p === `/address/${addr0}/txs`) {
+      paused = true;
+      rebuildEntered();
+      await gatePromise;
+    }
+  };
+
+  const syncPromise = engine.syncFresh();
+  await enteredPromise;
+
+  // Lock/close wallet while rebuildFromEmpty is awaiting fullScan!
+  const writesBeforeClose = idbWrites.length;
+  engine.closeWallet();
+  assert.equal(engine.isOpen(), false);
+  assert.equal(engine.getWollet(), null);
+
+  // Let rebuildFromEmpty's fullScan finish.
+  releaseRebuild();
+  await syncPromise;
+
+  // Wallet MUST remain locked, old wollet discarded, rebuild count unchanged, no post-close IDB write.
+  assert.equal(engine.isOpen(), false, 'locked wallet stays locked after in-flight rebuild completes');
+  assert.equal(engine.getWollet(), null, 'discarded wollet never written back after closeWallet');
+  assert.equal(engine.getRebuildCount(), rebuildsBefore, 'aborted rebuild does not increment rebuild count');
+  assert.equal(idbWrites.length, writesBeforeClose, 'aborted rebuild touches no IndexedDB entry');
+});
+
+test('wallet switch during in-flight rebuildFromEmpty preserves new wallet identity and cache', async () => {
+  const { addr0, rivalId } = await setupGoneSpenderState('2c');
+  const oldDesc = engine.getWollet().descriptor().toString();
+  const rebuildsBefore = engine.getRebuildCount();
+  let sawGone404 = false;
+  let paused = false;
+  let releaseRebuild;
+  let rebuildEntered;
+  const enteredPromise = new Promise((r) => { rebuildEntered = r; });
+  const gatePromise = new Promise((r) => { releaseRebuild = r; });
+
+  mockChain.onFetch = async (p) => {
+    if (p === '/tx/' + rivalId) { sawGone404 = true; return; }
+    if (sawGone404 && !paused && p === `/address/${addr0}/txs`) {
+      paused = true;
+      rebuildEntered();
+      await gatePromise;
+    }
+  };
+
+  const syncPromise = engine.syncFresh();
+  await enteredPromise;
+
+  // Switch to OTHER_MNEMONIC while rebuildFromEmpty for MNEMONIC is still in flight!
+  const otherDesc = otherWollet.descriptor().toString();
+  const otherCacheKey = 'upd:' + otherDesc;
+  idbMap.set(otherCacheKey, 'sentinel-new-wallet-cache');
+  await engine.openFromPhrase(OTHER_MNEMONIC);
+  const newWollet = engine.getWollet();
+  assert.equal(newWollet.descriptor().toString(), otherDesc);
+  assert.notEqual(otherDesc, oldDesc);
+
+  // Release the old wallet's in-flight rebuildFromEmpty.
+  releaseRebuild();
+  await syncPromise;
+
+  // New wallet's wollet instance, identity, and IndexedDB cache entry must be completely untouched.
+  assert.equal(engine.getWollet(), newWollet, 'new wallet wollet instance not clobbered by old rebuild');
+  assert.equal(engine.getWollet().descriptor().toString(), otherDesc, 'new wallet descriptor preserved');
+  assert.equal(idbMap.get(otherCacheKey), 'sentinel-new-wallet-cache', 'new wallet scan cache untouched');
+  assert.equal(engine.getRebuildCount(), rebuildsBefore, 'aborted rebuild does not increment rebuild count');
+});
+
+test('holdOwnTx respects wallet generation so a mid-broadcast switch cannot pollute the new wallet ring', async () => {
+  await openFundedWallet(100_000_000n, '2d');
+  const w = engine.getWollet();
+  const s = engine.getSigner();
+  const pset = net.txBuilder()
+    .addExplicitRecipient(new lwk.Address(externalAddr), 10_000_000n, net.policyAsset())
+    .feeRate(100)
+    .finish(w);
+  const tx = w.finalize(s.sign(pset)).extractTx();
+  const oldGen = engine.getWalletGen();
+
+  // Switch wallet mid-broadcast (like contracts.signShown capturing gen before await broadcast).
+  await engine.openFromPhrase(OTHER_MNEMONIC);
+  assert.notEqual(engine.getWalletGen(), oldGen);
+  assert.equal(engine.ownTxRingSize(), 0);
+
+  const ok = engine.holdOwnTx(tx, 'contracts.signShown', oldGen);
+  assert.equal(ok, false, 'stale-generation holdOwnTx refused');
+  assert.equal(engine.ownTxRingSize(), 0, 'new wallet own-tx ring stays clean');
+
+  // Post-broadcast extract failure logs cleanly and returns false without throwing.
+  const warns = [];
+  const origWarn = console.warn;
+  console.warn = (...a) => warns.push(a.join(' '));
+  try {
+    const bad = { extractTx() { throw new Error('corrupt pset'); } };
+    assert.equal(engine.holdOwnTx(bad, 'confirmSend', engine.getWalletGen()), false);
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.ok(warns.some((m) => /ownTx extract failed \(confirmSend\).*corrupt pset/.test(m)));
+});
+
+test('stale wollet after rebuildFromEmpty: dex/market live covenant hooks apply to the rebuilt wollet', async () => {
+  const { fundTxid, addr0 } = await openFundedWallet(100_000_000n, '2e');
+  const dex = await import('../src/dex.js');
+  const staleWollet = engine.getWollet();
+
+  // Create live covenant hooks BEFORE a rebuildFromEmpty swaps engine's wollet!
+  const hooks = dex.makeLiveCovenantHooks({
+    receiveAddress: () => addr0,
+    fee: { asset: policy, atoms: '500' },
+    where: 'dex.covenantFill',
+  });
+
+  // Trigger a genuine rebuildFromEmpty by introducing and removing a rival spender.
+  const s = engine.getSigner();
+  const rivalPset = net.txBuilder()
+    .addExplicitRecipient(new lwk.Address(externalAddr), 40_000_000n, net.policyAsset())
+    .feeRate(200)
+    .finish(staleWollet);
+  const rivalTx = staleWollet.finalize(s.sign(rivalPset)).extractTx();
+  const rivalId = rivalTx.txid().toString();
+  await engine.sendToAddress({ chain: 'seq', asset: policy, amount: '10000000', address: externalAddr });
+  mockChain.addTx(addr0, rivalId, rivalTx.toString());
+  await engine.syncFresh();
+  mockChain.rawById.delete(rivalId);
+  mockChain.txByAddr.set(addr0, (mockChain.txByAddr.get(addr0) || []).filter((t) => t.txid !== rivalId));
+  await engine.syncFresh();
+
+  const liveWollet = engine.getWollet();
+  assert.notEqual(liveWollet, staleWollet, 'rebuildFromEmpty replaced the Wollet instance');
+
+  // Build a spend on the LIVE wollet (spending the change coin from the earlier send) and
+  // broadcast it through the hooks created BEFORE the rebuild.
+  const spendPset = net.txBuilder()
+    .addExplicitRecipient(new lwk.Address(externalAddr), 5_000_000n, net.policyAsset())
+    .feeRate(100)
+    .finish(liveWollet);
+  const spendTx = liveWollet.finalize(s.sign(spendPset)).extractTx();
+  const spendTxid = spendTx.txid().toString();
+
+  const broadcastTxid = await hooks.broadcast(spendTx.toString());
+  assert.equal(broadcastTxid, spendTxid);
+
+  // Applied to LIVE wollet immediately (and NOT stuck on staleWollet).
+  assert.equal(engine.hasSeqTx(spendTxid), true, 'live wollet immediately holds covenant broadcast');
+  assert.ok(engine.utxosSerialized().some((u) => u.txid === spendTxid), 'live wollet sees covenant change UTXO');
+  assert.ok(!engine.utxosSerialized().some((u) => u.txid === fundTxid));
+});
+
+test('credit-wollet sweep replay survives a stale credit scan', async () => {
+  await openFundedWallet(100_000_000n, '2f');
+  engine.watchCredits(true);
+  const cw = engine.creditWollet();
+  assert.ok(cw);
+  const creditAddr0 = cw.address(0).address().toUnconfidential();
+  const creditSpk0 = Buffer.from(creditAddr0.scriptPubkey().bytes()).toString('hex');
+  const creditFundHex = makeFundingHex(policy, creditSpk0, 50_000_000n, '3a');
+  const creditFundTxid = new lwk.Transaction(creditFundHex).txid().toString();
+  mockChain.addTx(creditAddr0.toString(), creditFundTxid, creditFundHex);
+
+  await engine.syncFresh();
+  assert.ok(cw.utxos().some((u) => u.outpoint().txid().toString() === creditFundTxid), 'credit wollet holds funded credit coin');
+
+  // Sweep the credit to the main wallet.
+  const { txid: sweepTxid } = await engine.sweepCredit(policy, '40000000');
+  assert.ok(!cw.utxos().some((u) => u.outpoint().txid().toString() === creditFundTxid), 'swept credit coin removed immediately');
+
+  // Simulate a stale credit scan: explorer returns a second unrelated credit coin at index 1
+  // so fullScan(cw) produces a real Update `cu`, while STILL not knowing about sweepTxid.
+  const creditAddr1 = cw.address(1).address().toUnconfidential();
+  const creditSpk1 = Buffer.from(creditAddr1.scriptPubkey().bytes()).toString('hex');
+  const extraCreditHex = makeFundingHex(policy, creditSpk1, 5_000_000n, '3b');
+  const extraCreditTxid = new lwk.Transaction(extraCreditHex).txid().toString();
+  mockChain.addTx(creditAddr1.toString(), extraCreditTxid, extraCreditHex);
+
+  await engine.syncFresh();
+
+  // Because sync() replays _ownTxRing onto cw after cw.applyUpdate(cu), creditFundTxid stays spent!
+  const cwUtxoIds = cw.utxos().map((u) => u.outpoint().txid().toString());
+  assert.ok(!cwUtxoIds.includes(creditFundTxid), 'swept credit coin stays spent across stale credit scan');
+  assert.ok(cwUtxoIds.includes(extraCreditTxid), 'newly scanned credit coin is visible');
+  assert.ok(cwUtxoIds.includes(sweepTxid), 'sweep change coin stays held on credit wollet');
 });
 
 test('applyOwnTx extracts PSETs and logs failures cleanly instead of swallowing them (#254)', async () => {
@@ -313,22 +619,28 @@ test('applyOwnTx extracts PSETs and logs failures cleanly instead of swallowing 
   assert.match(warnings[0], /applyTransaction failed \(test-fail\):.*boom/);
 });
 
-test('every send/broadcast path in src/ extracts Transaction and never swallows applyTransaction errors (#254)', () => {
+test('every send/broadcast path in src/ extracts Transaction safely, logs errors, and avoids stale wollet captures', () => {
   const engineSrc = readFileSync(new URL('../src/engine.js', import.meta.url), 'utf8');
   const dexSrc = readFileSync(new URL('../src/dex.js', import.meta.url), 'utf8');
+  const marketSrc = readFileSync(new URL('../src/market.js', import.meta.url), 'utf8');
 
-  // No direct applyTransaction(finalized) or empty catch around applyTransaction anywhere in engine.js / dex.js.
+  // No direct applyTransaction(finalized), empty catch around applyTransaction or reapplyOwnTxs.
   assert.doesNotMatch(engineSrc, /applyTransaction\s*\(\s*finalized\s*\)/);
   assert.doesNotMatch(dexSrc, /applyTransaction\s*\(\s*finalized\s*\)/);
   assert.doesNotMatch(engineSrc, /applyTransaction[\s\S]{0,60}catch\s*\{\s*\}/);
   assert.doesNotMatch(dexSrc, /applyTransaction[\s\S]{0,60}catch\s*\{\s*\}/);
+  assert.doesNotMatch(engineSrc, /reapplyOwnTxs\([^)]*\)[\s;]*\}\s*catch\s*\{\s*\}/);
 
-  // All expected call sites route through applyOwnTx on extracted transactions.
+  // Neither dex.js nor market.js passes a static `wollet: engine.getWollet()` into covenant hooks.
+  assert.doesNotMatch(dexSrc, /\bwollet\s*:\s*engine\.getWollet\(\)/);
+  assert.doesNotMatch(marketSrc, /\bwollet\s*:\s*engine\.getWollet\(\)/);
+
+  // All expected call sites route through applyOwnTx/holdOwnTx on extracted transactions.
   for (const label of [
     'confirmSend', 'sendToAddress', 'sweepCredit(credit)', 'sweepCredit',
     'speedUpSeq', 'broadcastRaw(pset)', 'broadcastRaw(hex)',
   ]) {
-    assert.ok(engineSrc.includes(`'${label}'`), `engine.js has applyOwnTx site: ${label}`);
+    assert.ok(engineSrc.includes(`'${label}'`), `engine.js has apply/hold site: ${label}`);
   }
-  assert.ok(dexSrc.includes("'dex.liftSameChain'"), 'dex.js has applyOwnTx site: dex.liftSameChain');
+  assert.ok(dexSrc.includes("'dex.liftSameChain'"), 'dex.js has holdOwnTx site: dex.liftSameChain');
 });

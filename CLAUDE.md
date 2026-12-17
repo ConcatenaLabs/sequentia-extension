@@ -32,15 +32,21 @@ wasm. Read this before changing anything.
   for them), is told the scripts of the wallet's own receive addresses (`engine.ownCloseScripts`,
   through `vendor/seqln.js` `setOwnCloseScripts`), so a close another device of the wallet started
   does not stop the node.
-- **Own-tx ring**: every Sequentia broadcast (PSET or raw hex) extracts the
-  `Transaction`, applies it to the wollet directly (logging failures rather than
-  swallowing them), and notes it in the own-tx ring. After every `applyUpdate`,
-  recent own broadcasts the scan did not return are re-applied in one pass
-  (`replayPlan` in `vendor/own-txs.js`): never one the wollet already holds, and
-  never one whose coin another held transaction spends. After a scan with no
-  update, unconfirmed spenders of unapplied sends are checked at `/tx/<id>` and
-  a 404 triggers one read from empty; double-counted coins trigger one read from
-  empty (`src/replay-guard.js`).
+- **Own-tx ring**: every Sequentia broadcast that spends a coin of the open
+  wallet (PSET or raw hex) extracts the `Transaction` safely, applies it to the
+  live wollet directly (logging failures rather than swallowing them), and notes
+  it in the own-tx ring; foreign raw broadcasts spending no wallet coin are
+  relayed without touching the wollet or ring. After every `applyUpdate` (on
+  both the main and maker-credit wollets), recent own broadcasts the scan did
+  not return are re-applied in one pass (`replayPlan` in `vendor/own-txs.js`):
+  never one the wollet already holds, and never one whose coin another held
+  transaction spends. After a scan with no update, unconfirmed spenders of
+  unapplied sends are checked at `/tx/<id>` (with a bounded timeout) and a 404
+  triggers one read from empty; double-counted coins trigger one read from empty
+  (`src/replay-guard.js`, with bounded exponential backoff on rebuild failure).
+  Rebuilds and post-broadcast holds check the wallet generation so a lock or
+  wallet switch mid-flight discards stale state, and a completed rebuild saves
+  its from-empty update directly as the scan-cache base.
 - **Scan cache**: IndexedDB persists exactly ONE kind of Update — one computed
   against an EMPTY wollet (from a throwaway scan), aged out weekly. Never
   persist a mid-session incremental update.
