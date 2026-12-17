@@ -30,7 +30,7 @@
 import * as wasmMod from '../pkg/lwk_wasm.js';
 import * as seqob from '../vendor/seqob.js';
 import { settleFill, planFillFromMatched, planPlaceOrder, postExisting, planRefund, orderFromCovenantTerms } from '../vendor/covenant-order.js';
-import { makeCovenantHooks, makerPayout, revHexStr } from '../vendor/covenant-fill-host.js';
+import { makerPayout, revHexStr } from '../vendor/covenant-fill-host.js';
 import { orderExpiryTime, lockState } from '../vendor/covenant-flow.js';
 import { secp256k1 } from '../vendor/btc.js';
 import * as A from './assets.js';
@@ -456,21 +456,21 @@ async function fillOne(s, payAsset, feeAtoms) {
     if (!txid) throw new Error('the maker\'s swap was not broadcast');
     return { txid };
   }
-  const transparent = engine.rawAddress(false).toString();
-  const hooks = makeCovenantHooks({
-    wasm: wasmMod,
-    wollet: engine.getWollet(),
-    network: engine.getNetwork(),
-    mnemonic: engine.getMnemonic(),
-    esploraFetch: (path, init) => fetch(ESPLORA + path, init),
-    receiveAddress: () => transparent,
-    fee: { asset: payAsset, atoms: feeAtoms.toString() },
-    noteOwnTx: engine.noteOwn,
-    // An order whose maker kept a key of its own can be withdrawn before this fill
-    // lands; the fill then does nothing, and nothing of this wallet moves.
-    opts: { makerCancellableOK: true },
+  const gen = engine.getWalletGen();
+  const res = await engine.withWollet(async () => {
+    if (!engine.getWollet() || engine.getWalletGen() !== gen) throw new Error('the wallet was locked or switched');
+    const transparent = engine.rawAddress(false).toString();
+    const hooks = dex.makeLiveCovenantHooks({
+      receiveAddress: () => transparent,
+      fee: { asset: payAsset, atoms: feeAtoms.toString() },
+      // An order whose maker kept a key of its own can be withdrawn before this fill
+      // lands; the fill then does nothing, and nothing of this wallet moves.
+      opts: { makerCancellableOK: true },
+      where: 'market.fillOne',
+      gen,
+    });
+    return settleFill(synthOf(s), hooks);
   });
-  const res = await engine.withWollet(() => settleFill(synthOf(s), hooks));
   return { txid: res.txid };
 }
 
@@ -710,21 +710,27 @@ export async function prepareCancel(origin, params) {
     detail: 'The order leaves the book, and what is left of it returns to this wallet.',
   };
   const exec = async () => {
+    const gen = engine.getWalletGen();
     const [txid, vout] = prog.restsAt.split(':');
+    const payout = makerPayout(engine.getSigner(), engine.getNetwork(), rec.maker_index);
     const order = {
       assetA: revHexStr(rec.sell), assetB: revHexStr(rec.want), rateNum: big(rec.rate_num), rateDen: big(rec.rate_den),
       minLot: big(rec.min_lot), expiryLocktime: rec.expiry,
-      makerProg: makerPayout(engine.getSigner(), engine.getNetwork(), rec.maker_index).program, makerVer: 1,
-      makerX: makerPayout(engine.getSigner(), engine.getNetwork(), rec.maker_index).internalKey,
+      makerProg: payout.program, makerVer: 1,
+      makerX: payout.internalKey,
     };
     const recipe = { ...planRefund(order, { txid, vout: Number(vout), locked: prog.holds }), covenantAsset: rec.sell, makerKeyPath: rec.maker_path };
-    const transparent = engine.rawAddress(false).toString();
-    const hooks = makeCovenantHooks({
-      wasm: wasmMod, wollet: engine.getWollet(), network: engine.getNetwork(), mnemonic: engine.getMnemonic(),
-      esploraFetch: (path, init) => fetch(ESPLORA + path, init), receiveAddress: () => transparent,
-      fee: { asset: rec.sell, atoms: fee.toString() }, noteOwnTx: engine.noteOwn,
+    const refundTxid = await engine.withWollet(async () => {
+      if (!engine.getWollet() || engine.getWalletGen() !== gen) throw new Error('the wallet was locked or switched');
+      const transparent = engine.rawAddress(false).toString();
+      const hooks = dex.makeLiveCovenantHooks({
+        receiveAddress: () => transparent,
+        fee: { asset: rec.sell, atoms: fee.toString() },
+        where: 'market.refund',
+        gen,
+      });
+      return hooks.broadcast((await hooks.buildCovenantRefundTx(recipe)).rawHex);
     });
-    const refundTxid = await engine.withWollet(async () => hooks.broadcast((await hooks.buildCovenantRefundTx(recipe)).rawHex));
     await R.updateOrder(rec.id, { withdrawn_txid: refundTxid, withdrawn_at: Date.now() });
     try { seqob.setSeqobBase(RELAY); await seqob.signAndCancel(rec.offer_id, await orderKey(rec.id)); } catch { /* the relay drops it once the coin is spent */ }
     engine.sync().catch(() => {});

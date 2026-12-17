@@ -8,6 +8,7 @@
 import * as engine from './engine.js';
 import * as perms from './permissions.js';
 import * as openamp from './openamp.js';
+import { buildOpenampSpendDisplay } from './openamp-spend.js';
 import * as ln from './ln.js';
 import * as dex from './dex.js';
 import * as market from './market.js';
@@ -377,44 +378,11 @@ export async function handleDappRequest(origin, method, params = {}) {
       // is recomputed here from the explorer's prevouts and this wallet's own
       // enclave leaf, and the decoded effects below are what the user approves.
       // Unlocked is required up front because the review has to be built before
-      // there is anything to show.
+      // there is anything to show. Any confidential or unreadable output is
+      // refused before any approval is offered.
       await requireUnlockedAndConnected(origin);
       const { id, review } = await openamp.prepareSpend(params);
-      const rows = [];
-      if (review.recipientAid) {
-        rows.push(['Recipient account', review.recipientAid]);
-        rows.push(['Recipient checked', review.paysRecipient === true
-          ? 'yes — an output pays this account'
-          : review.paysRecipient === false
-            ? 'NO — no output pays this account'
-            : 'could not be checked']);
-      }
-      rows.push(['Asset', review.ticker || 'restricted asset']);
-      rows.push(['Inputs you sign', String(review.inputs)]);
-      const claw = review.leaf === 'claw';
-      if (claw) rows.unshift(['Swept from', review.fromAid]);
-      const display = {
-        text: claw
-          ? origin + ' asks you to authorize a clawback: a disclosed seizure of another holder\u2019s' +
-            ' balance in this asset, which you can only do as its issuer.'
-          : origin + ' asks you to co-sign a restricted-asset transfer out of your OpenAMP account.',
-        rows,
-        // An enclave spend can carry outputs in another asset (a converted fee),
-        // so resolve each one on its own: as a restricted asset first, then as
-        // an ordinary Sequentia asset.
-        deltas: claw
-          ? []
-          : review.leaving.map((o) => {
-              let m = A.assetMeta('oamp:' + (o.asset || ''));
-              if (m.ticker === '?') m = A.assetMeta(o.asset || '');
-              return { ticker: m.ticker, atoms: '-' + (o.value ?? '0'), precision: m.precision || 0 };
-            }),
-      };
-      if (review.paysRecipient === false) {
-        display.warning = 'No output of this transaction pays the account the site named. Do not approve unless you know why.';
-      } else if (review.anyConfidential) {
-        display.warning = 'Part of this transaction is confidential and could not be read. Only approve it if you trust this site.';
-      }
+      const display = buildOpenampSpendDisplay(origin, review, A.assetMeta);
       return requestApproval(origin, 'openampSignSpend', display, async () => {
         await ensureOpenOrThrow();
         return openamp.completeSpend(id);

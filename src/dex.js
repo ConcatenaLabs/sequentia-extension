@@ -160,7 +160,8 @@ export async function prepareOnchainFill({ mount = 'chain', base, quote, offerId
 // explicit coins; on the confidential book, blinded. Resolves to the txid.
 export async function liftSameChain(o, q, fee, { mount = 'chain', confidential = false } = {}) {
   seqob.setSeqobBase(MOUNTS[mount]);
-  const wollet = engine.getWollet(), signer = engine.getSigner(), client = engine.getClient();
+  const gen = engine.getWalletGen();
+  const client = engine.getClient();
   // Transparent by default: on the on-chain book the swap receives at the
   // usual (unconfidential) address and every output of this wallet's half is
   // explicit; the confidential book receives at the blinded form, which the
@@ -168,6 +169,8 @@ export async function liftSameChain(o, q, fee, { mount = 'chain', confidential =
   const receiveAddr = engine.rawAddress(confidential);
   let sreq = null;
   const buildRequest = async () => engine.withWollet(async () => {
+    const wollet = engine.getWollet();
+    if (!wollet || engine.getWalletGen() !== gen) throw new Error('the wallet was locked or switched');
     sreq = wollet.seqdexSwapRequest(
       new AssetId(q.payAsset), q.payAtoms,
       new AssetId(q.recvAsset), q.recvAtoms,
@@ -177,6 +180,8 @@ export async function liftSameChain(o, q, fee, { mount = 'chain', confidential =
     return sreq.toJson();
   });
   const finalizeAccept = async (acc) => engine.withWollet(async () => {
+    const wollet = engine.getWollet(), signer = engine.getSigner();
+    if (!wollet || !signer || engine.getWalletGen() !== gen) throw new Error('the wallet was locked or switched');
     const pset = new Pset(acc.transaction);
     // Nothing is signed until the maker's answer is the swap this wallet
     // proposed: its inputs untouched, no other coin spent, every output of
@@ -189,13 +194,57 @@ export async function liftSameChain(o, q, fee, { mount = 'chain', confidential =
     const strippedB64 = stripBip32(signed.toString());
     const finalized = wollet.finalize(new Pset(strippedB64));
     const txid = await client.broadcast(finalized);
-    try { wollet.applyTransaction(finalized); } catch {}
-    engine.noteOwn(finalized);
+    engine.holdOwnTx(finalized, 'dex.liftSameChain', gen);
     return { transaction: strippedB64, txid: txid.toString() };
   });
   // lift resolves to the settled txid.
   const txid = await seqob.lift(o, q.take, fee.feeAsset, { buildRequest, finalizeAccept, onStatus: say });
   return (typeof txid === 'string' ? txid : txid && txid.txid) || null;
+}
+
+// Build covenant-fill/refund hooks that always read the live wollet from engine
+// (never a stale reference captured before an await or rebuildFromEmpty) and
+// apply+note broadcasts cleanly through engine.holdOwnTx.
+export function makeLiveCovenantHooks({
+  receiveAddress,
+  fee,
+  onStatus,
+  opts,
+  where = 'covenant',
+  gen = engine.getWalletGen(),
+}) {
+  const assertGen = () => {
+    if (engine.getWalletGen() !== gen) {
+      throw new Error('Wallet changed during covenant fill');
+    }
+  };
+  const ctx = {
+    wasm: wasmMod,
+    get wollet() { assertGen(); return engine.getWollet(); },
+    get network() { return engine.getNetwork(); },
+    get mnemonic() { assertGen(); return engine.getMnemonic(); },
+    esploraFetch: (path, init) => fetch(ESPLORA + path, init),
+    receiveAddress,
+    fee,
+    onStatus,
+    opts,
+  };
+  const base = makeCovenantHooks(ctx);
+  return {
+    ...base,
+    broadcast: async (rawHex) => {
+      assertGen();
+      const res = await ctx.esploraFetch('/tx', { method: 'POST', body: rawHex });
+      const txt = (await res.text()).trim();
+      if (!res.ok) throw new Error(`broadcast failed: ${txt}`);
+      try {
+        engine.holdOwnTx(new wasmMod.Transaction(rawHex), where, gen);
+      } catch (e) {
+        console.warn(`[covenant] holdOwnTx failed (${where}):`, (e && e.message) || e);
+      }
+      return txt;
+    },
+  };
 }
 
 // What of `asset` this wallet holds in the clear (explicit coins).
@@ -260,29 +309,21 @@ async function prepareCovenantFill(o, takeBase) {
   // Covenant fills are all-explicit transactions: receive and change go to the
   // TRANSPARENT address (a blinded output could never balance the introspected
   // explicit amounts).
+  const gen = engine.getWalletGen();
   const transparentAddr = engine.rawAddress(false).toString();
-  const ctx = {
+  const probeHooks = makeCovenantHooks({
     wasm: wasmMod,
-    wollet: engine.getWollet(),
     network: engine.getNetwork(),
-    mnemonic: engine.getMnemonic(),
     esploraFetch: (path, init) => fetch(ESPLORA + path, init),
-    receiveAddress: () => transparentAddr,
-    fee: { asset: fee.asset, atoms: fee.atoms.toString() },
-    noteOwnTx: engine.noteOwn,
-    onStatus: say,
-    // The live maker fleet re-quotes, so its covenants keep a key-path cancel
-    // (non-NUMS internal key). For the TAKER that is availability risk, not
-    // fund risk: the fill is one atomic transaction, and a maker cancel merely
-    // voids the order. Opt in, and disclose it on the approval sheet.
-    opts: { makerCancellableOK: true },
-  };
-  const hooks = makeCovenantHooks(ctx);
+  });
 
   // Verify against the funded UTXO and derive the consensus-exact amounts for
   // the approval sheet (the recipe, not our display math, is what settles).
   const ct = synth.covenant;
-  const spkHex = await hooks.fetchUtxoSpk(ct.covenant_txid || ct.covenantTxid, ct.covenant_vout ?? ct.covenantVout ?? 0);
+  const spkHex = await probeHooks.fetchUtxoSpk(ct.covenant_txid || ct.covenantTxid, ct.covenant_vout ?? ct.covenantVout ?? 0);
+  if (engine.getWalletGen() !== gen || !engine.getWollet()) {
+    throw new Error('Wallet changed while approval was pending');
+  }
   const recipe = planFillFromMatched(synth, spkHex, { makerCancellableOK: true });
   const payAsset = revHexStr(recipe.creditAsset);
   const recvAsset = revHexStr(recipe.covenantAsset);
@@ -331,11 +372,32 @@ async function prepareCovenantFill(o, takeBase) {
   };
 
   const exec = async () => {
-    for (const e of explicitize) {
-      say('Making your blinded ' + A.assetMeta(e.asset).ticker + ' spendable for the fill…');
-      await engine.sendToAddress({ chain: 'seq', asset: e.asset, amount: e.amount.toString(), address: transparentAddr });
+    if (engine.getWalletGen() !== gen) {
+      throw new Error('Wallet changed while approval was pending');
     }
-    const res = await engine.withWollet(() => covSettleFill(synth, hooks));
+    for (const e of explicitize) {
+      if (engine.getWalletGen() !== gen) {
+        throw new Error('Wallet changed while approval was pending');
+      }
+      say('Making your blinded ' + A.assetMeta(e.asset).ticker + ' spendable for the fill…');
+      await engine.sendToAddress({ chain: 'seq', asset: e.asset, amount: e.amount.toString(), address: transparentAddr }, gen);
+    }
+    const res = await engine.withWollet(async () => {
+      if (!engine.getWollet() || engine.getWalletGen() !== gen) throw new Error('the wallet was locked or switched');
+      // The live maker fleet re-quotes, so its covenants keep a key-path cancel
+      // (non-NUMS internal key). For the TAKER that is availability risk, not
+      // fund risk: the fill is one atomic transaction, and a maker cancel merely
+      // voids the order. Opt in, and disclose it on the approval sheet.
+      const hooks = makeLiveCovenantHooks({
+        receiveAddress: () => transparentAddr,
+        fee: { asset: fee.asset, atoms: fee.atoms.toString() },
+        onStatus: say,
+        opts: { makerCancellableOK: true },
+        where: 'dex.covenantFill',
+        gen,
+      });
+      return covSettleFill(synth, hooks);
+    });
     engine.sync().catch(() => {});
     return {
       txid: res.txid || null,

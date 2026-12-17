@@ -25,7 +25,8 @@ import { ESPLORA, T4_API, DEFAULT_FEERATE, BTC_FEERATE } from './config.js';
 import { parseAtoms, fmtAtoms, stGet, stSet } from './util.js';
 import { stripBip32 } from './psetbytes.js';
 import { allowList, refusalWords, kitRefusal, UNREADABLE } from './psetscope.js';
-import { reapplyUnseen } from '../vendor/own-txs.js';
+import { reapplyUnseen, txInputs, walletInputs } from '../vendor/own-txs.js';
+import { ownTx, applyOwnTx, createSyncGuard } from './replay-guard.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
 
@@ -40,6 +41,8 @@ let creditW = null, creditsOn = false;
 let addrIndex = null;
 let btcScanState = { balanceSats: 0n, externalNext: 0, changeNext: 0 };
 let scannedOnce = false;
+let _walletGen = 0;
+let _rebuildCount = 0;
 const GAP = 20;
 
 // ---- wollet exclusivity queue ----
@@ -54,16 +57,95 @@ export function withWollet(fn) {
 const _ownTxRing = [];
 function noteOwnTx(finalized) {
   try {
-    const hex = finalized && finalized.toString ? String(finalized.toString()) : null;
+    const tx = ownTx(finalized);
+    const hex = tx && tx.toString ? String(tx.toString()) : null;
     if (!hex || !/^[0-9a-f]+$/i.test(hex)) return;
+    if (_ownTxRing.some((e) => e.hex === hex)) return;
     _ownTxRing.push({ hex, at: Date.now() });
     while (_ownTxRing.length > 32) _ownTxRing.shift();
   } catch {}
 }
-// Only those the scan has not returned: given a transaction the wollet already holds, the kit
-// makes spendable again a change output the leaf wallet or another device spent since
-// (vendor/own-txs.js).
-function reapplyOwnTxs() { reapplyUnseen(wollet, _ownTxRing, (hex) => new Transaction(hex)); }
+// Only those the scan has not returned, and never one whose coin another
+// transaction the wallet holds spends (vendor/own-txs.js replayPlan).
+function reapplyOwnTxs(w = wollet) { reapplyUnseen(w, _ownTxRing, (hex) => new Transaction(hex)); }
+
+// Whether `tx` spends at least one coin belonging to `w` (an unspent coin or an
+// input of an unconfirmed transaction the wallet holds). Used to keep foreign
+// raw broadcasts out of the wallet's coin view and own-tx ring.
+function spendsWalletCoin(w, tx) {
+  if (!w || !tx) return false;
+  const hex = tx && tx.toString ? String(tx.toString()) : null;
+  const ins = hex ? txInputs(hex) : null;
+  if (!ins || !ins.length) return false;
+  const wanted = new Set(ins.map((c) => c.toLowerCase()));
+  try {
+    for (const u of w.utxos()) {
+      const op = u.outpoint();
+      if (wanted.has((op.txid().toString() + ':' + op.vout()).toLowerCase())) return true;
+    }
+    for (const t of w.transactions()) {
+      if (t.height() != null) continue;
+      for (const c of walletInputs(t)) {
+        if (wanted.has(c.toLowerCase())) return true;
+      }
+    }
+  } catch (e) {
+    console.warn('[engine] spendsWalletCoin check failed:', (e && e.message) || e);
+  }
+  return false;
+}
+
+// Rebuild the Sequentia wollet from empty into a fresh instance, swapping it in
+// only once the scan and replay complete. Runs inside sync()'s withWollet turn.
+// Returns false if the wallet was closed or switched while the scan ran.
+async function rebuildFromEmpty() {
+  const gen = _walletGen;
+  const entrySigner = signer;
+  const entryNetwork = network;
+  const entryCacheKey = wolletKey();
+  if (!entrySigner || !entryNetwork) return false;
+  const w = new Wollet(entryNetwork, entrySigner.wpkhSlip77Descriptor());
+  const u = await client.fullScan(w);
+  if (_walletGen !== gen || signer !== entrySigner) return false;
+  if (u) w.applyUpdate(u);
+  try { reapplyOwnTxs(w); } catch (e) { console.warn('[engine] reapplyOwnTxs failed (rebuildFromEmpty):', (e && e.message) || e); }
+  if (u) {
+    try {
+      const b64 = u.serializeEncryptedBase64(w.descriptor());
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      await idbPut(entryCacheKey, b64);
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      await idbPut(entryCacheKey + ':at', Date.now());
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      _cacheRestored = false; _cachePersisted = true;
+    } catch (e) {
+      console.warn('[engine] scan cache base persist failed (rebuildFromEmpty):', (e && e.message) || e);
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      _cacheRestored = false; _cachePersisted = false;
+    }
+  } else {
+    try {
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      await idbPut(entryCacheKey, null);
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      await idbPut(entryCacheKey + ':at', null);
+    } catch {}
+    if (_walletGen !== gen || signer !== entrySigner) return false;
+    _cacheRestored = false; _cachePersisted = false;
+  }
+  wollet = w;
+  _rebuildCount++;
+  return true;
+}
+
+const _syncGuard = createSyncGuard({
+  getWollet: () => wollet,
+  getWalletGen: () => _walletGen,
+  ring: _ownTxRing,
+  toTx: (hex) => new Transaction(hex),
+  esploraUrl: ESPLORA,
+  rebuildFromEmpty,
+});
 
 // ---- IndexedDB scan-state cache (instant cold start) ----
 const IDB_NAME = 'swk-wallet', IDB_STORE = 'scan';
@@ -104,29 +186,39 @@ function wolletKey() {
 let _cacheRestored = false, _cachePersisted = false;
 const CACHE_BASE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 async function restoreWolletState() {
+  const gen = _walletGen;
+  const entryWollet = wollet;
+  const entryKey = wolletKey();
+  if (!entryWollet) return false;
   try {
-    const at = Number(await idbGet(wolletKey() + ':at') || 0);
+    const at = Number(await idbGet(entryKey + ':at') || 0);
+    if (_walletGen !== gen || wollet !== entryWollet) return false;
     if (at && Date.now() - at > CACHE_BASE_MAX_AGE_MS) {
-      await idbPut(wolletKey(), null); await idbPut(wolletKey() + ':at', null);
+      await idbPut(entryKey, null); await idbPut(entryKey + ':at', null);
       return false;
     }
-    const b64 = await idbGet(wolletKey());
-    if (!b64) return false;
-    wollet.applyUpdate(Update.deserializeDecryptedBase64(b64, wollet.descriptor()));
-    try { reapplyOwnTxs(); } catch {}
+    const b64 = await idbGet(entryKey);
+    if (!b64 || _walletGen !== gen || wollet !== entryWollet) return false;
+    entryWollet.applyUpdate(Update.deserializeDecryptedBase64(b64, entryWollet.descriptor()));
+    try { reapplyOwnTxs(entryWollet); } catch (e) { console.warn('[engine] reapplyOwnTxs failed (restoreWolletState):', (e && e.message) || e); }
     _cacheRestored = true;
     return true;
   } catch { return false; }
 }
 async function refreshScanCacheBase() {
-  if (_cacheRestored || _cachePersisted) return;
+  if (_cacheRestored || _cachePersisted || !signer || !wollet) return;
+  const gen = _walletGen;
+  const entrySigner = signer;
+  const entryNetwork = network;
+  const entryCacheKey = wolletKey();
   try {
-    const w2 = new Wollet(network, signer.wpkhSlip77Descriptor());
-    const u2 = await withWollet(() => client.fullScan(w2));
-    if (!u2) return;
-    await idbPut(wolletKey(), u2.serializeEncryptedBase64(w2.descriptor()));
-    await idbPut(wolletKey() + ':at', Date.now());
-    _cachePersisted = true;
+    const w2 = new Wollet(entryNetwork, entrySigner.wpkhSlip77Descriptor());
+    const u2 = await withWollet(() => (_walletGen === gen && signer === entrySigner ? client.fullScan(w2) : null));
+    if (!u2 || _walletGen !== gen || signer !== entrySigner) return;
+    await idbPut(entryCacheKey, u2.serializeEncryptedBase64(w2.descriptor()));
+    if (_walletGen !== gen || signer !== entrySigner) return;
+    await idbPut(entryCacheKey + ':at', Date.now());
+    if (_walletGen === gen && signer === entrySigner) _cachePersisted = true;
   } catch {}
 }
 
@@ -164,22 +256,30 @@ export async function ensureOpen() {
 
 export async function openFromPhrase(phrase) {
   await ensureWasm();
+  const gen = ++_walletGen;
   mnemonic = phrase.trim().replace(/\s+/g, ' ');
   const m = new Mnemonic(mnemonic);
   signer = new Signer(m, network);
   wollet = new Wollet(network, signer.wpkhSlip77Descriptor());
-  // The wallet's tag keys what is kept for each wallet (its mode, its leaf operator).
-  try { await rememberWallet(tagOf(wollet.descriptor().toString())); } catch {}
+  creditW = null; creditsOn = false;
   btcW = new BtcWallet(T4_API);
   addrIndex = null;
   scannedOnce = false;
   _cacheRestored = false; _cachePersisted = false;
+  _syncing = null;
+  _ownTxRing.length = 0;
+  _syncGuard.reset();
+  // The wallet's tag keys what is kept for each wallet (its mode, its leaf operator).
+  try { await rememberWallet(tagOf(wollet.descriptor().toString())); } catch {}
+  if (_walletGen !== gen || !wollet) return;
   await restoreWolletState();
+  if (_walletGen !== gen || !wollet) return;
   // Restore the receive index across service-worker restarts: a fresh worker
   // otherwise serves addresses from the (possibly stale) restored scan view
   // and can hand out an already-used address before the first sync.
   try {
     const s = await stGet('local', 'ext.addrIndex');
+    if (_walletGen !== gen || !wollet) return;
     if (s && s.desc === wollet.descriptor().toString() && Number.isInteger(s.index)) addrIndex = shownReceiveIndex(s.index, unifiedNextUnused());
   } catch {}
 }
@@ -196,10 +296,14 @@ export async function randomMnemonic(words = 12) {
 }
 
 export function closeWallet() {
+  _walletGen++;
   signer = null; wollet = null; btcW = null; mnemonic = null;
   creditW = null; creditsOn = false;
   addrIndex = null; scannedOnce = false;
+  _cacheRestored = false; _cachePersisted = false;
+  _syncing = null;
   _ownTxRing.length = 0;
+  _syncGuard.reset();
 }
 
 // ---- sync ----
@@ -207,20 +311,42 @@ let _syncing = null;
 export async function sync() {
   if (!wollet) throw new Error('wallet is locked');
   if (_syncing) return _syncing;   // coalesce concurrent callers into one pass
-  _syncing = (async () => {
+  const gen = _walletGen;
+  const run = (async () => {
     try {
-      const upd = await withWollet(() => client.fullScan(wollet));
-      if (upd) {
-        await withWollet(async () => { wollet.applyUpdate(upd); reapplyOwnTxs(); });
-      }
+      await withWollet(async () => {
+        if (_walletGen !== gen || !wollet) return;
+        const entryWollet = wollet;
+        const upd = await client.fullScan(entryWollet);
+        if (_walletGen !== gen || wollet !== entryWollet) return;
+        if (upd) {
+          entryWollet.applyUpdate(upd);
+          try { reapplyOwnTxs(entryWollet); } catch (e) { console.warn('[engine] reapplyOwnTxs failed (sync):', (e && e.message) || e); }
+        }
+        await _syncGuard.afterScan(!!upd, gen);
+      });
+      if (_walletGen !== gen || !wollet) return;
       if (creditsOn) {
         try {
-          const cw = creditWollet();
-          const cu = await withWollet(() => client.fullScan(cw));
-          if (cu) await withWollet(async () => { cw.applyUpdate(cu); });
+          await withWollet(async () => {
+            if (_walletGen !== gen || !wollet) return;
+            const cw = creditWollet();
+            if (!cw) return;
+            const cu = await client.fullScan(cw);
+            if (_walletGen !== gen || creditW !== cw) return;
+            if (cu) {
+              cw.applyUpdate(cu);
+              try { reapplyOwnTxs(cw); } catch (e) { console.warn('[engine] reapplyOwnTxs failed (credit):', (e && e.message) || e); }
+            }
+          });
         } catch (e) { console.warn('[engine] maker credits not scanned:', (e && e.message) || e); }
       }
-      try { btcScanState = await btcScanRaw(); } catch {}
+      if (_walletGen !== gen || !wollet) return;
+      try {
+        const btcRes = await btcScanRaw();
+        if (_walletGen === gen && wollet) btcScanState = btcRes;
+      } catch {}
+      if (_walletGen !== gen || !wollet) return;
       refreshScanCacheBase();   // off-path; no-op once a base exists
       scannedOnce = true;
       // Past anything used on either chain; an address New code moved to stays while it is unused,
@@ -230,10 +356,11 @@ export async function sync() {
       await stSet('local', 'ext.balCache', serializeBalances());
       await stSet('local', 'ext.lastSyncAt', Date.now());
     } finally {
-      _syncing = null;
+      if (_syncing === run) _syncing = null;
     }
   })();
-  return _syncing;
+  _syncing = run;
+  return run;
 }
 
 // A sync whose scan starts now: one already running began before whatever the caller
@@ -400,6 +527,24 @@ export function isConfidentialAddress(text) {
 // Track a self-broadcast tx from another module (the DEX fill path).
 export function noteOwn(finalized) { noteOwnTx(finalized); }
 
+// Hold and note a self-broadcast Transaction (or finalized PSET) on the wallet.
+// Safe to call after broadcast: a wallet lock/switch or extract failure logs cleanly
+// and never reports an already-broadcast transaction as failed.
+export function holdOwnTx(txOrPset, where = 'holdOwnTx', expectedGen = null) {
+  if (!wollet) return false;
+  if (expectedGen != null && _walletGen !== expectedGen) return false;
+  let tx;
+  try {
+    tx = ownTx(txOrPset);
+  } catch (e) {
+    console.warn(`[engine] ownTx extract failed (${where}):`, (e && e.message) || e);
+    return false;
+  }
+  const ok = applyOwnTx(wollet, tx, where);
+  noteOwnTx(tx);
+  return ok;
+}
+
 // ---- fee application (any-asset fees, open fee market) ----
 function applyFee(b, feeHex) {
   if (feeHex && feeHex !== POLICY_HEX) return b.feeRate(DEFAULT_FEERATE).feeAsset(new AssetId(feeHex), A.feeRateFor(feeHex));
@@ -541,11 +686,11 @@ export async function confirmSend(id) {
   prepared.delete(id);
   if (e.kind === 'seq') {
     const txid = await withWollet(async () => {
+      const gen = _walletGen;
       const signed = signer.sign(e.pset);
       const finalized = wollet.finalize(signed);
       const t = await client.broadcast(finalized);
-      try { wollet.applyTransaction(finalized); } catch {}
-      noteOwnTx(finalized);
+      holdOwnTx(finalized, 'confirmSend', gen);
       return t;
     });
     sync().catch(() => {});
@@ -562,9 +707,17 @@ export function dropPrepared(id) { prepared.delete(id); }
 
 // Send used by Lightning channel funding (no review modal — the LN flow shows
 // its own progress). chain 'btc' | 'seq'.
-export async function sendToAddress({ chain, asset, amount, address }) {
+export async function sendToAddress({ chain, asset, amount, address, expectedGen: optExpectedGen }, expectedGenArg = null) {
+  const expectedGen = optExpectedGen != null ? optExpectedGen : expectedGenArg;
+  if (expectedGen != null && _walletGen !== expectedGen) {
+    throw new Error('Wallet changed while send was queued');
+  }
   if (chain === 'btc') {
+    if (!btcW) throw new Error('wallet is locked');
     const p = await btcW.prepare(mnemonic, address, BigInt(amount), BTC_FEERATE);
+    if (expectedGen != null && _walletGen !== expectedGen) {
+      throw new Error('Wallet changed while send was queued');
+    }
     const txid = await btcW.broadcast(p.hex);
     return { txid: String(txid) };
   }
@@ -576,12 +729,19 @@ export async function sendToAddress({ chain, asset, amount, address }) {
   // must never need a different one; movability is gated on it being priced).
   b = applyFee(b, asset);
   return withWollet(async () => {
+    if (expectedGen != null && _walletGen !== expectedGen) {
+      throw new Error('Wallet changed while send was queued');
+    }
+    if (!wollet || !signer) throw new Error('wallet is locked');
+    const gen = _walletGen;
     const pset = b.finish(wollet);
     const signed = signer.sign(pset);
     const finalized = wollet.finalize(signed);
+    if (expectedGen != null && _walletGen !== expectedGen) {
+      throw new Error('Wallet changed while send was queued');
+    }
     const txid = await client.broadcast(finalized);
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    holdOwnTx(finalized, 'sendToAddress', gen);
     return { txid: txid.toString() };
   });
 }
@@ -601,13 +761,21 @@ export async function sweepCredit(asset, amount) {
   let b = network.txBuilder().addExplicitRecipient(to, BigInt(amount), new AssetId(asset));
   b = applyFee(b, asset);
   return withWollet(async () => {
+    const gen = _walletGen;
     const pset = b.finish(cw);
     const signed = signer.sign(pset);
     const finalized = cw.finalize(signed);
     const txid = await client.broadcast(finalized);
-    try { cw.applyTransaction(finalized); } catch {}
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    if (_walletGen === gen) {
+      try {
+        const tx = ownTx(finalized);
+        if (creditW === cw) applyOwnTx(cw, tx, 'sweepCredit(credit)');
+        if (wollet) applyOwnTx(wollet, tx, 'sweepCredit');
+        noteOwnTx(tx);
+      } catch (e) {
+        console.warn('[engine] ownTx extract failed (sweepCredit):', (e && e.message) || e);
+      }
+    }
     return { txid: txid.toString() };
   });
 }
@@ -654,13 +822,13 @@ async function speedUpSeq(txid, targetKvb) {
   const hex = paid && priced(paid) ? paid : Object.keys(wollet.balance().toJSON()).find(priced);
   if (!hex) throw new Error('The wallet holds no asset a producer prices, so this cannot be sped up.');
   return withWollet(async () => {
+    const gen = _walletGen;
     const rate = wollet.cpfpSuggestedFeerate(new Txid(txid), targetKvb);
     let b = wollet.cpfpOf(new Txid(txid));
     b = hex === POLICY_HEX ? b.feeRate(rate) : b.feeRate(rate).feeAsset(new AssetId(hex), A.feeRateFor(hex));
     const finalized = wollet.finalize(signer.sign(b.finish(wollet)));
     const child = (await client.broadcast(finalized)).toString();
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    holdOwnTx(finalized, 'speedUpSeq', gen);
     return { child, feeAsset: hex };
   });
 }
@@ -958,19 +1126,36 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
   if (chain === 'bitcoin') return { txid: String(await btcW.broadcast(hex)) };
   if (psetB64) {
     return withWollet(async () => {
+      if (!wollet) throw new Error('wallet is locked');
+      const gen = _walletGen;
       const finalized = wollet.finalize(new Pset(psetB64));
       const txid = await client.broadcast(finalized);
-      // The wallet holds what it sent at once, and the own-tx ring keeps it: both
-      // take the transaction (finalize answers a PSET).
-      const tx = finalized.extractTx();
-      try { wollet.applyTransaction(tx); } catch {}
-      noteOwnTx(tx);
+      // Only hold and note transactions that actually spend at least one coin
+      // belonging to the currently open wallet; foreign broadcasts cannot flood
+      // the own-tx ring or inject phantom unconfirmed receipts.
+      if (_walletGen === gen && wollet) {
+        try {
+          const tx = ownTx(finalized);
+          if (spendsWalletCoin(wollet, tx)) {
+            applyOwnTx(wollet, tx, 'broadcastRaw(pset)');
+            noteOwnTx(tx);
+          }
+        } catch (e) {
+          console.warn('[engine] ownTx extract failed (broadcastRaw(pset)):', (e && e.message) || e);
+        }
+      }
       return { txid: txid.toString() };
     });
   }
   return withWollet(async () => {
+    if (!wollet) throw new Error('wallet is locked');
+    const gen = _walletGen;
     const tx = new Transaction(hex);
     const txid = await client.broadcastTx(tx);
+    if (_walletGen === gen && wollet && spendsWalletCoin(wollet, tx)) {
+      applyOwnTx(wollet, tx, 'broadcastRaw(hex)');
+      noteOwnTx(tx);
+    }
     return { txid: txid.toString() };
   });
 }
@@ -980,4 +1165,7 @@ export function getSigner() { return signer; }
 export function getWollet() { return wollet; }
 export function getNetwork() { return network; }
 export function getClient() { return client; }
+export function getWalletGen() { return _walletGen; }
+export function getRebuildCount() { return _rebuildCount; }
+export function ownTxRingSize() { return _ownTxRing.length; }
 export function fmt(atoms, hex) { return fmtAtoms(atoms, A.assetMeta(hex).precision || 0); }
