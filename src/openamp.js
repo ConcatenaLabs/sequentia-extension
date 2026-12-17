@@ -12,7 +12,7 @@
 import { openampComputeAid, enclaveSighash, decodeEnclaveSpend, Address } from '../pkg/lwk_wasm.js';
 import { sha256 } from './btcsign.js';
 import { supervisionMessage, targetHash, PAUSE_TARGET } from './supervision.js';
-import { assertReadableSpendOutputs } from './openamp-spend.js';
+import { assertReadableSpendOutputs, summarizeSpendEffects } from './openamp-spend.js';
 import { OPENAMP, ESPLORA } from './config.js';
 import * as A from './assets.js';
 import { getSigner, getNetwork } from './engine.js';
@@ -165,6 +165,7 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
   const draft = await oampFetch('/v1/transfers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
   if (!draft || !draft.tx || !Array.isArray(draft.to_sign)) throw new Error('malformed transfer draft');
   const probe = decodeEnclaveSpend(draft.tx, [], []);
+  assertReadableSpendOutputs(probe);
   const addr = await oampFetch('/v1/users/' + encodeURIComponent(OAMP_AID) + '/address?asset=' + encodeURIComponent(assetId));
   const leaf = addr.transfer_leaf, control = addr.transfer_control, myScript = addr.script_pubkey;
   if (!leaf || !control) throw new Error('enclave address is missing the transfer leaf/control');
@@ -178,6 +179,7 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
     localDigests[s.input] = local;
   }
   const effects = decodeEnclaveSpend(draft.tx, prevouts, [myScript]);
+  assertReadableSpendOutputs(effects);
 
   const id = 'o' + (++draftSeq) + '.' + Date.now();
   drafts.set(id, { draft, localDigests, assetId, recipientAid, atoms: atoms.toString(), at: Date.now() });
@@ -192,10 +194,10 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
     convertFee: (draft.convert_atoms != null && BigInt(draft.convert_atoms) > 0n) ? String(draft.convert_atoms) : null,
     networkFee: draft.fee_sats != null ? String(draft.fee_sats) : null,
     spending: (effects.my_inputs_spent || []).length,
-    outputs: (effects.outputs || []).filter((o) => !o.is_fee).map((o) => ({
-      asset: o.asset || null, value: o.value != null ? String(o.value) : null, mine: !!o.mine,
+    outputs: (effects.outputs || []).map((o) => ({
+      asset: o.asset, value: String(o.value), mine: !!o.mine, isFee: !!o.is_fee,
     })),
-    anyConfidential: !!effects.any_confidential,
+    anyConfidential: false,
   };
   return { id, review };
 }
@@ -339,7 +341,13 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
   }
 
   const effects = decodeEnclaveSpend(txHex, prevouts, [myScript]);
-  assertReadableSpendOutputs(effects);
+  const signedIndices = list.map((s) => Number(s.input));
+  const summary = summarizeSpendEffects(effects, {
+    leaf: path,
+    signedInputs: signedIndices,
+    fromScript: spendAddr.script_pubkey,
+    prevouts,
+  });
   const outs = (effects.outputs || []).filter((o) => !o.is_fee);
   const meta = A.assetMeta('oamp:' + assetId);
   const paysRecipient = await checkRecipient(assetId, recipientAid, effects.outputs || []);
@@ -356,9 +364,11 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
     inputs: list.length,
     recipientAid: recipientAid || null,
     paysRecipient,
-    leaving: outs.filter((o) => !o.mine).map((o) => ({
-      asset: o.asset, value: String(o.value),
-    })),
+    netDeltas: summary.netDeltas,
+    fees: summary.fees,
+    seized: summary.seized,
+    received: summary.received,
+    leaving: summary.leaving,
     change: outs.filter((o) => o.mine).length,
     anyConfidential: false,
   };

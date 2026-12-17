@@ -20,11 +20,16 @@ const ASSET = 'c8eccacf0953e1931cd31e434d8319101cc36e6c38b0e2104d8687552fae3e40'
 const revHex = (h) => h.match(/../g).reverse().join('');
 const u64be = (n) => BigInt(n).toString(16).padStart(16, '0');
 
-// Build a minimal Elements tx with explicit outputs.
-function makeExplicitTxHex(prevTxid, prevVout, outputs) {
-  const vBuf = Buffer.alloc(4);
-  vBuf.writeUInt32LE(prevVout, 0);
-  let h = '02000000' + '00' + '01' + revHex(prevTxid) + vBuf.toString('hex') + '00' + 'ffffffff';
+const FEE_ASSET = '11'.repeat(32);
+
+// Build a minimal Elements tx with arbitrary inputs and explicit outputs.
+function makeMultiInputExplicitTxHex(inputs, outputs) {
+  let h = '02000000' + '00' + inputs.length.toString(16).padStart(2, '0');
+  for (const inp of inputs) {
+    const vBuf = Buffer.alloc(4);
+    vBuf.writeUInt32LE(inp.vout, 0);
+    h += revHex(inp.txid) + vBuf.toString('hex') + '00' + 'ffffffff';
+  }
   h += outputs.length.toString(16).padStart(2, '0');
   for (const o of outputs) {
     const spk = o.script || '';
@@ -32,6 +37,11 @@ function makeExplicitTxHex(prevTxid, prevVout, outputs) {
     h += '01' + revHex(o.asset) + '01' + u64be(o.value) + '00' + spkLen + spk;
   }
   return h + '00000000';
+}
+
+// Build a minimal Elements tx with explicit outputs.
+function makeExplicitTxHex(prevTxid, prevVout, outputs) {
+  return makeMultiInputExplicitTxHex([{ txid: prevTxid, vout: prevVout }], outputs);
 }
 
 // Build a minimal Elements tx where output 0 has a confidential asset + value commitment.
@@ -49,9 +59,11 @@ function makeConfidentialTxHex(prevTxid, prevVout, recipientSpk, feeAsset) {
     '00000000';
 }
 
-const fakeAssetMeta = (k) => (k === 'oamp:' + ASSET || k === ASSET
-  ? { ticker: 'RUSD', precision: 2 }
-  : { ticker: '?', precision: 0 });
+const fakeAssetMeta = (k) => {
+  if (k === 'oamp:' + ASSET || k === ASSET) return { ticker: 'RUSD', precision: 2 };
+  if (k === 'oamp:' + FEE_ASSET || k === FEE_ASSET) return { ticker: 'tSEQ', precision: 8 };
+  return { ticker: '?', precision: 0 };
+};
 
 test('assertReadableSpendOutputs refuses confidential or unreadable outputs and allows explicit outputs', async () => {
   const { assertReadableSpendOutputs } = await import('../src/openamp-spend.js');
@@ -125,17 +137,121 @@ test('buildOpenampSpendDisplay refuses confidential/unreadable reviews instead o
   );
 });
 
-test('end-to-end provider-router openampSignSpend refuses confidential tx before approval and signs valid explicit tx', async () => {
-  const prevTxid = '22'.repeat(32);
+test('summarizeSpendEffects + buildOpenampSpendDisplay: explicit fee outflow, third-party inputs, and clawback amounts', async () => {
+  const { summarizeSpendEffects, buildOpenampSpendDisplay } = await import('../src/openamp-spend.js');
+  const lwk = await import('../pkg/lwk_wasm.js');
+  await lwk.default({ module_or_path: wasmBytes });
   const mySpk = '5120' + '66'.repeat(32);
   const recipientSpk = '5120' + '77'.repeat(32);
+  const thirdSpk = '5120' + '88'.repeat(32);
+  const holderSpk = '5120' + '99'.repeat(32);
+
+  // 1) Hostile explicit fee drain: user spends 5000 RUSD and ALL 5000 goes to explicit fee output.
+  const feeDrainHex = makeExplicitTxHex('31'.repeat(32), 0, [
+    { asset: ASSET, value: 5000n, script: '' },
+  ]);
+  const feeDrainPrevouts = [{ asset: ASSET, value: 5000n, script: mySpk }];
+  const feeDrainEffects = lwk.decodeEnclaveSpend(feeDrainHex, feeDrainPrevouts, [mySpk]);
+  const feeDrainSummary = summarizeSpendEffects(feeDrainEffects, { signedInputs: [0], prevouts: feeDrainPrevouts });
+  const feeDrainDisp = buildOpenampSpendDisplay('https://evil.example', {
+    leaf: 'transfer', fromAid: 'a'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 1,
+    recipientAid: null, paysRecipient: null, ...feeDrainSummary, anyConfidential: false,
+  }, fakeAssetMeta);
+  assert.deepEqual(feeDrainDisp.deltas, [{ ticker: 'RUSD', atoms: '-5000', precision: 2 }], 'hostile fee drain appears as full user outflow');
+  assert.equal(feeDrainDisp.fee, '50 RUSD', 'explicit fee is displayed');
+
+  // 2) Multi-party converted-fee transfer: third-party funds 1500 tSEQ (500 fee + 1000 change),
+  //    user spends 5000 RUSD (2500 recipient + 2400 change + 100 convert fee).
+  const multiHex = makeMultiInputExplicitTxHex(
+    [{ txid: '32'.repeat(32), vout: 0 }, { txid: '33'.repeat(32), vout: 0 }],
+    [
+      { asset: ASSET, value: 2500n, script: recipientSpk },
+      { asset: ASSET, value: 2400n, script: mySpk },
+      { asset: ASSET, value: 100n, script: thirdSpk },
+      { asset: FEE_ASSET, value: 500n, script: '' },
+      { asset: FEE_ASSET, value: 1000n, script: thirdSpk },
+    ],
+  );
+  const multiPrevouts = [
+    { asset: ASSET, value: 5000n, script: mySpk },
+    { asset: FEE_ASSET, value: 1500n, script: thirdSpk },
+  ];
+  const multiEffects = lwk.decodeEnclaveSpend(multiHex, multiPrevouts, [mySpk]);
+  const multiSummary = summarizeSpendEffects(multiEffects, { signedInputs: [0], prevouts: multiPrevouts });
+  const multiDisp = buildOpenampSpendDisplay('https://site.example', {
+    leaf: 'transfer', fromAid: 'a'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 1,
+    recipientAid: 'b'.repeat(40), paysRecipient: true, ...multiSummary, anyConfidential: false,
+  }, fakeAssetMeta);
+  // True user net outflow is 5000 - 2400 = -2600 RUSD; third-party's 1000 tSEQ change is NOT attributed as user loss!
+  assert.deepEqual(multiDisp.deltas, [{ ticker: 'RUSD', atoms: '-2600', precision: 2 }]);
+  assert.equal(multiDisp.fee, '0.000005 tSEQ');
+
+  // 3) Clawback seizing 5000 RUSD from holder to issuer (4500 to issuer, 500 explicit fee).
+  const clawToIssuerHex = makeExplicitTxHex('34'.repeat(32), 0, [
+    { asset: ASSET, value: 4500n, script: mySpk },
+    { asset: ASSET, value: 500n, script: '' },
+  ]);
+  const clawPrevouts = [{ asset: ASSET, value: 5000n, script: holderSpk }];
+  const clawEffects = lwk.decodeEnclaveSpend(clawToIssuerHex, clawPrevouts, [mySpk]);
+  const clawSummary = summarizeSpendEffects(clawEffects, {
+    leaf: 'claw', signedInputs: [0], fromScript: holderSpk, prevouts: clawPrevouts,
+  });
+  const clawDisp = buildOpenampSpendDisplay('https://issuer.example', {
+    leaf: 'claw', fromAid: 'c'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 1,
+    recipientAid: null, paysRecipient: null, ...clawSummary, anyConfidential: false,
+  }, fakeAssetMeta);
+  assert.deepEqual(clawDisp.deltas, [{ ticker: 'RUSD', atoms: '4500', precision: 2 }], 'clawback displays seized receipt rather than deltas: []');
+  assert.ok(clawDisp.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'), 'clawback shows explicit seized amount row');
+  assert.equal(clawDisp.fee, '5 RUSD');
+
+  // 4) Clawback sweeping to a third-party address (0 to issuer, 4500 to recipient, 500 fee).
+  const clawOtherHex = makeExplicitTxHex('35'.repeat(32), 0, [
+    { asset: ASSET, value: 4500n, script: recipientSpk },
+    { asset: ASSET, value: 500n, script: '' },
+  ]);
+  const clawOtherEffects = lwk.decodeEnclaveSpend(clawOtherHex, clawPrevouts, [mySpk]);
+  const clawOtherSummary = summarizeSpendEffects(clawOtherEffects, {
+    leaf: 'claw', signedInputs: [0], fromScript: holderSpk, prevouts: clawPrevouts,
+  });
+  const clawOtherDisp = buildOpenampSpendDisplay('https://issuer.example', {
+    leaf: 'claw', fromAid: 'c'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 1,
+    recipientAid: 'b'.repeat(40), paysRecipient: true, ...clawOtherSummary, anyConfidential: false,
+  }, fakeAssetMeta);
+  assert.deepEqual(clawOtherDisp.deltas, [{ ticker: 'RUSD', atoms: '-4500', precision: 2 }]);
+  assert.ok(clawOtherDisp.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'));
+  assert.equal(clawOtherDisp.fee, '5 RUSD');
+
+  // 5) Clawback where entire seized input goes to explicit fee -> still non-empty deltas.
+  const clawFeeOnlyHex = makeExplicitTxHex('36'.repeat(32), 0, [
+    { asset: ASSET, value: 5000n, script: '' },
+  ]);
+  const clawFeeEffects = lwk.decodeEnclaveSpend(clawFeeOnlyHex, clawPrevouts, [mySpk]);
+  const clawFeeSummary = summarizeSpendEffects(clawFeeEffects, {
+    leaf: 'claw', signedInputs: [0], fromScript: holderSpk, prevouts: clawPrevouts,
+  });
+  const clawFeeDisp = buildOpenampSpendDisplay('https://issuer.example', {
+    leaf: 'claw', fromAid: 'c'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 1,
+    recipientAid: null, paysRecipient: null, ...clawFeeSummary, anyConfidential: false,
+  }, fakeAssetMeta);
+  assert.deepEqual(clawFeeDisp.deltas, [{ ticker: 'RUSD', atoms: '-5000', precision: 2 }]);
+  assert.equal(clawFeeDisp.fee, '50 RUSD');
+});
+
+test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enforce readability, fee outflow, and clawback amounts', async () => {
+  const prevTxid = '22'.repeat(32);
+  const holderPrevTxid = '23'.repeat(32);
+  const mySpk = '5120' + '66'.repeat(32);
+  const recipientSpk = '5120' + '77'.repeat(32);
+  const holderSpk = '5120' + '99'.repeat(32);
   const recipientAid = 'b'.repeat(40);
+  const holderAid = 'c'.repeat(40);
   // Minimal valid taproot leaf + control block (33 bytes: version 0xc0 + 32-byte internal key).
   const leafScript = '51'; // OP_1
   const controlBlock = 'c0' + '11'.repeat(32);
 
   let myAid = '';
   let forbidApproval = false;
+  let nextTransferDraft = null;
   const openedTabs = [];
   chrome.tabs.create = async (opts) => {
     openedTabs.push(opts);
@@ -158,6 +274,9 @@ test('end-to-end provider-router openampSignSpend refuses confidential tx before
       myAid = lwkMod.openampComputeAid(body.pubkeys);
       return json({ aid: myAid });
     }
+    if (u.includes('/openamp/v1/transfers') && opts && opts.method === 'POST') {
+      return json(nextTransferDraft);
+    }
     if (u.includes('/openamp/v1/assets')) return json({ assets: [{ id: ASSET, ticker: 'RUSD', precision: 2 }] });
     if (u.includes('/openamp/v1/users/' + myAid + '/address')) {
       return json({ script_pubkey: mySpk, transfer_leaf: leafScript, transfer_control: controlBlock });
@@ -165,9 +284,15 @@ test('end-to-end provider-router openampSignSpend refuses confidential tx before
     if (u.includes('/openamp/v1/users/' + recipientAid + '/address')) {
       return json({ script_pubkey: recipientSpk });
     }
+    if (u.includes('/openamp/v1/users/' + holderAid + '/address')) {
+      return json({ script_pubkey: holderSpk, claw_leaf: leafScript, claw_control: controlBlock });
+    }
     if (u.includes('/openamp/v1/users/' + myAid)) return json({ categories: [], frozen: false });
     if (u.includes('/api/tx/' + prevTxid)) {
       return json({ vout: [{ asset: ASSET, value: 5000, scriptpubkey: mySpk }] });
+    }
+    if (u.includes('/api/tx/' + holderPrevTxid)) {
+      return json({ vout: [{ asset: ASSET, value: 5000, scriptpubkey: holderSpk }] });
     }
     return json({ error: 'not found' }, 404);
   };
@@ -185,6 +310,25 @@ test('end-to-end provider-router openampSignSpend refuses confidential tx before
   assert.equal(await openamp.oampInit(), true);
   await permissions.grant('https://site.example');
 
+  async function runApproved(reqPromise, inspect) {
+    const before = openedTabs.length;
+    for (let i = 0; i < 40 && openedTabs.length === before; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(openedTabs.length, before + 1, 'approval modal opened');
+    const approvalId = new URL(openedTabs[openedTabs.length - 1].url).searchParams.get('id');
+    const shown = approvals.pendingApproval(approvalId);
+    try {
+      inspect(shown);
+      approvals.decideApproval(approvalId, true);
+    } catch (e) {
+      approvals.decideApproval(approvalId, false);
+      await reqPromise.catch(() => {});
+      throw e;
+    }
+    return reqPromise;
+  }
+
   // 1) Confidential output spend -> rejected BEFORE any approval window opens and NO signature returned.
   const confHex = makeConfidentialTxHex(prevTxid, 0, recipientSpk, ASSET);
   const tabsBefore = openedTabs.length;
@@ -201,32 +345,80 @@ test('end-to-end provider-router openampSignSpend refuses confidential tx before
   forbidApproval = false;
   assert.equal(openedTabs.length, tabsBefore, 'no approval modal opened for confidential spend');
 
-  // 2) Valid explicit spend -> opens approval with readable amounts and returns co-signature on approval.
+  // 2) Valid explicit spend (5000 in -> 2500 recipient + 2000 change + 500 explicit fee):
+  //    net user outflow is -3000 RUSD (includes the 500 explicit fee) and explicit fee is shown.
   const expHex = makeExplicitTxHex(prevTxid, 0, [
     { asset: ASSET, value: 2500n, script: recipientSpk },
     { asset: ASSET, value: 2000n, script: mySpk },
     { asset: ASSET, value: 500n, script: '' },
   ]);
-  const pendingPromise = handleDappRequest('https://site.example', 'openampSignSpend', {
-    asset: ASSET,
-    tx: expHex,
-    toSign: [{ input: 0, pubkey: openamp.xonly() }],
-    recipientAid,
-  });
-
-  // Wait for the approval tab to open and approve it.
-  for (let i = 0; i < 40 && openedTabs.length === tabsBefore; i++) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  assert.equal(openedTabs.length, tabsBefore + 1, 'approval modal opened for explicit spend');
-  const approvalId = new URL(openedTabs[openedTabs.length - 1].url).searchParams.get('id');
-  const shown = approvals.pendingApproval(approvalId);
-  assert.deepEqual(shown.display.deltas, [{ ticker: 'RUSD', atoms: '-2500', precision: 2 }]);
-  assert.equal(shown.display.warning, undefined);
-  approvals.decideApproval(approvalId, true);
-
-  const res = await pendingPromise;
+  const res = await runApproved(
+    handleDappRequest('https://site.example', 'openampSignSpend', {
+      asset: ASSET,
+      tx: expHex,
+      toSign: [{ input: 0, pubkey: openamp.xonly() }],
+      recipientAid,
+    }),
+    (shown) => {
+      assert.deepEqual(shown.display.deltas, [{ ticker: 'RUSD', atoms: '-3000', precision: 2 }]);
+      assert.equal(shown.display.fee, '5 RUSD');
+      assert.equal(shown.display.warning, undefined);
+    },
+  );
   assert.ok(res && res.sigs && /^[0-9a-f]{128}$/i.test(res.sigs['0']), 'valid 64-byte BIP340 co-signature returned');
+
+  // 3) End-to-end clawback: shows seized amount row, non-empty deltas, and explicit fee.
+  const clawHex = makeExplicitTxHex(holderPrevTxid, 0, [
+    { asset: ASSET, value: 4500n, script: mySpk },
+    { asset: ASSET, value: 500n, script: '' },
+  ]);
+  const clawRes = await runApproved(
+    handleDappRequest('https://site.example', 'openampSignSpend', {
+      asset: ASSET,
+      tx: clawHex,
+      toSign: [{ input: 0, pubkey: openamp.xonly() }],
+      leaf: 'claw',
+      fromAid: holderAid,
+    }),
+    (shown) => {
+      assert.deepEqual(shown.display.deltas, [{ ticker: 'RUSD', atoms: '4500', precision: 2 }]);
+      assert.ok(shown.display.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'));
+      assert.equal(shown.display.fee, '5 RUSD');
+    },
+  );
+  assert.ok(clawRes && clawRes.sigs && /^[0-9a-f]{128}$/i.test(clawRes.sigs['0']));
+
+  // 4) Wallet's own prepareTransfer refuses confidential outputs too!
+  nextTransferDraft = {
+    id: 'draft-conf',
+    tx: confHex,
+    to_sign: [{ input: 0, sighash: '00'.repeat(32) }],
+  };
+  await assert.rejects(
+    () => openamp.prepareTransfer(ASSET, recipientAid, '2500'),
+    /confidential.*refusing to sign/i,
+  );
+
+  // 5) Wallet's own prepareTransfer accepts valid explicit outputs and verifies sighash.
+  const genesis = engine.getNetwork().genesisBlockHash();
+  const expectedDigest = lwkMod.enclaveSighash(
+    expHex,
+    0,
+    [{ asset: ASSET, value: 5000n, script: mySpk }],
+    leafScript,
+    controlBlock,
+    genesis,
+  );
+  nextTransferDraft = {
+    id: 'draft-ok',
+    tx: expHex,
+    to_sign: [{ input: 0, sighash: expectedDigest }],
+    fee_sats: 500,
+  };
+  const prep = await openamp.prepareTransfer(ASSET, recipientAid, '2500');
+  assert.equal(prep.review.anyConfidential, false);
+  assert.ok(prep.review.outputs.some((o) => o.isFee && o.value === '500'), 'prepareTransfer keeps explicit fee output in review');
+  openamp.dropTransfer(prep.id);
 });
 
 test('provider-router openampSignSpend has no confidential warning fallback or -0 mapping', () => {
