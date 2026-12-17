@@ -35,6 +35,7 @@ export const REBUILD_BACKOFF_MAX_MS = 5 * 60_000;
 
 export function createSyncGuard({
   getWollet,
+  getWalletGen = null,
   ring,
   toTx,
   esploraUrl,
@@ -59,6 +60,10 @@ export function createSyncGuard({
   // or unreachable explorer is not hammered on every sync.
   let _failStreak = 0;
   let _nextRebuildAt = 0;
+
+  function staleGen(expectedGen) {
+    return expectedGen != null && typeof getWalletGen === 'function' && getWalletGen() !== expectedGen;
+  }
 
   function inBackoff() {
     return _nextRebuildAt > now();
@@ -93,11 +98,13 @@ export function createSyncGuard({
 
   // First candidate spender not in _goneRead that the explorer answers 404 for
   // at /tx/<id> (any other status or network error is not "gone").
-  async function spenderGone() {
+  async function spenderGone(expectedGen = null) {
+    if (staleGen(expectedGen)) return null;
     const cand = goneCandidates();
     if (!cand) return null;
     for (const id of [..._goneRead]) if (!cand.has(id)) _goneRead.delete(id);
     for (const id of cand) {
+      if (staleGen(expectedGen)) return null;
       if (_goneRead.has(id)) continue;
       let timer = null;
       try {
@@ -110,6 +117,7 @@ export function createSyncGuard({
           opts.signal = ac.signal;
         }
         const r = await fetchImpl(esploraUrl + '/tx/' + id, opts);
+        if (staleGen(expectedGen)) return null;
         if (r.status === 404) return id;
       } catch {} finally {
         if (timer != null) clearTimeout(timer);
@@ -121,19 +129,20 @@ export function createSyncGuard({
   // After a scan with no update: a spender gone from the explorer triggers one
   // read from empty. Each gone spender that survives the read is added to
   // _goneRead without clearing other guarded spenders.
-  async function readForGoneSpender() {
-    if (inBackoff()) return false;
-    const gone = await spenderGone();
-    if (!gone) return false;
+  async function readForGoneSpender(expectedGen = null) {
+    if (staleGen(expectedGen) || inBackoff()) return false;
+    const gone = await spenderGone(expectedGen);
+    if (!gone || staleGen(expectedGen)) return false;
     warn('[sync] a transaction the wallet holds is no longer at the explorer (' + gone.slice(0, 8) + '…): reading the wallet again from empty');
     try {
       const rebuilt = await rebuildFromEmpty();
-      if (rebuilt === false) return false;
+      if (rebuilt === false || staleGen(expectedGen)) return false;
       clearBackoff();
       const still = goneCandidates();
       if (still && still.has(gone)) _goneRead.add(gone);
       return true;
     } catch (e) {
+      if (staleGen(expectedGen)) return false;
       recordRebuildFailure();
       warn('[sync] the read from empty did not finish; retrying after backoff:', (e && e.message) || e);
       return false;
@@ -142,7 +151,8 @@ export function createSyncGuard({
 
   // After every scan: a coin the kit counts twice triggers a read from empty
   // unless a complete read already left that exact cause behind.
-  async function checkDoubleCount() {
+  async function checkDoubleCount(expectedGen = null) {
+    if (staleGen(expectedGen)) return false;
     const w = getWollet();
     if (!w) return false;
     let causes = null;
@@ -158,7 +168,7 @@ export function createSyncGuard({
     warn('[sync] coins counted unspent that the wallet spends, reading the wallet again from empty:', causes);
     try {
       const rebuilt = await rebuildFromEmpty();
-      if (rebuilt === false) return false;
+      if (rebuilt === false || staleGen(expectedGen)) return false;
       clearBackoff();
       const wAfter = getWollet();
       if (!wAfter) return false;
@@ -167,16 +177,18 @@ export function createSyncGuard({
       for (const c of after) _rebuiltFor.add(c);
       return true;
     } catch (e) {
+      if (staleGen(expectedGen)) return false;
       recordRebuildFailure();
       warn('[sync] the read from empty did not finish; retrying after backoff:', (e && e.message) || e);
       return false;
     }
   }
 
-  async function afterScan(hasUpdate) {
-    if (!hasUpdate) await readForGoneSpender();
-    if (!getWollet()) return;
-    await checkDoubleCount();
+  async function afterScan(hasUpdate, expectedGen = null) {
+    if (staleGen(expectedGen)) return;
+    if (!hasUpdate) await readForGoneSpender(expectedGen);
+    if (staleGen(expectedGen) || !getWollet()) return;
+    await checkDoubleCount(expectedGen);
   }
 
   function reset() {

@@ -599,9 +599,22 @@ function reviewModal(prep) {
     kv.push(['→ ' + r.addr, fmtAtoms(r.atoms, meta.precision) + ' ' + meta.ticker]);
   }
   if (rv.recipientAid) {
+    const fmtReviewAmt = (asset, val) => {
+      const m = (rv.assetId && asset.toLowerCase() === rv.assetId.toLowerCase())
+        ? { ticker: rv.ticker, precision: rv.precision }
+        : (OV.rows.find((x) => x.key === 'oamp:' + asset || x.key === asset)
+          || { ticker: asset === OV.policyHex ? 'tSEQ' : asset.slice(0, 8) + '…', precision: asset === OV.policyHex ? 8 : 0 });
+      return fmtAtoms(val, m.precision || 0) + ' ' + m.ticker;
+    };
     kv.push(['Recipient AID', rv.recipientAid]);
     kv.push(['Amount', fmtAtoms(rv.atoms, rv.precision) + ' ' + rv.ticker]);
     if (rv.convertFee) kv.push(['Fee (in-asset)', fmtAtoms(rv.convertFee, rv.precision) + ' ' + rv.ticker]);
+    if (Array.isArray(rv.fees) && rv.fees.length) {
+      kv.push(['Network fee', rv.fees.map((f) => fmtReviewAmt(f.asset, f.value)).join(', ')]);
+    }
+    if (Array.isArray(rv.netDeltas) && rv.netDeltas.length) {
+      kv.push(['Net balance change', rv.netDeltas.map((d) => fmtReviewAmt(d.asset, d.delta)).join(', ')]);
+    }
     kv.push(['Spending', rv.spending + ' enclave output(s)']);
   }
   if (rv.feeAssetHex && rv.feeAssetHex !== 'BTC') {

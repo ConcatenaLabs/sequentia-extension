@@ -204,7 +204,8 @@ test('summarizeSpendEffects + buildOpenampSpendDisplay: explicit fee outflow, th
   assert.ok(clawDisp.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'), 'clawback shows explicit seized amount row');
   assert.equal(clawDisp.fee, '5 RUSD');
 
-  // 4) Clawback sweeping to a third-party address (0 to issuer, 4500 to recipient, 500 fee).
+  // 4) Clawback sweeping to a third-party address (0 to issuer, 4500 to recipient, 500 fee):
+  //    third-party output is shown in its own row, NOT as '-4500' issuer loss in deltas.
   const clawOtherHex = makeExplicitTxHex('35'.repeat(32), 0, [
     { asset: ASSET, value: 4500n, script: recipientSpk },
     { asset: ASSET, value: 500n, script: '' },
@@ -217,11 +218,13 @@ test('summarizeSpendEffects + buildOpenampSpendDisplay: explicit fee outflow, th
     leaf: 'claw', fromAid: 'c'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 1,
     recipientAid: 'b'.repeat(40), paysRecipient: true, ...clawOtherSummary, anyConfidential: false,
   }, fakeAssetMeta);
-  assert.deepEqual(clawOtherDisp.deltas, [{ ticker: 'RUSD', atoms: '-4500', precision: 2 }]);
+  assert.deepEqual(clawOtherDisp.deltas, [], 'third-party output is NOT mislabeled as issuer loss in deltas');
   assert.ok(clawOtherDisp.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'));
+  assert.ok(clawOtherDisp.rows.some(([k, v]) => k === 'Recipient / Third-party outputs' && v === '45 RUSD'));
   assert.equal(clawOtherDisp.fee, '5 RUSD');
 
-  // 5) Clawback where entire seized input goes to explicit fee -> still non-empty deltas.
+  // 5) Clawback where entire seized holder input goes to explicit fee (0 issuer inputs/outputs):
+  //    seized amount and network fee are shown cleanly; issuer net delta is empty.
   const clawFeeOnlyHex = makeExplicitTxHex('36'.repeat(32), 0, [
     { asset: ASSET, value: 5000n, script: '' },
   ]);
@@ -233,15 +236,54 @@ test('summarizeSpendEffects + buildOpenampSpendDisplay: explicit fee outflow, th
     leaf: 'claw', fromAid: 'c'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 1,
     recipientAid: null, paysRecipient: null, ...clawFeeSummary, anyConfidential: false,
   }, fakeAssetMeta);
-  assert.deepEqual(clawFeeDisp.deltas, [{ ticker: 'RUSD', atoms: '-5000', precision: 2 }]);
+  assert.deepEqual(clawFeeDisp.deltas, []);
+  assert.ok(clawFeeDisp.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'));
   assert.equal(clawFeeDisp.fee, '50 RUSD');
+
+  // 6) Clawback with issuer-funded fee input AND third-party output:
+  //    Input 0: holder 5000 RUSD; Input 1: issuer 1000 tSEQ (even if both are in signedInputs!).
+  //    Outputs: 5000 RUSD to third-party recipient, 500 tSEQ explicit fee, 500 tSEQ change to issuer.
+  const clawIssuerFeeHex = makeMultiInputExplicitTxHex(
+    [{ txid: '37'.repeat(32), vout: 0 }, { txid: '38'.repeat(32), vout: 0 }],
+    [
+      { asset: ASSET, value: 5000n, script: recipientSpk },
+      { asset: FEE_ASSET, value: 500n, script: '' },
+      { asset: FEE_ASSET, value: 500n, script: mySpk },
+    ],
+  );
+  const clawIssuerFeePrevouts = [
+    { asset: ASSET, value: 5000n, script: holderSpk },
+    { asset: FEE_ASSET, value: 1000n, script: mySpk },
+  ];
+  const clawIssuerFeeEffects = lwk.decodeEnclaveSpend(clawIssuerFeeHex, clawIssuerFeePrevouts, [mySpk]);
+  const clawIssuerFeeSummary = summarizeSpendEffects(clawIssuerFeeEffects, {
+    leaf: 'claw', signedInputs: [0, 1], fromScript: holderSpk, prevouts: clawIssuerFeePrevouts,
+  });
+  assert.deepEqual(clawIssuerFeeSummary.seized, [{ asset: ASSET, value: '5000' }],
+    'issuer fee input is NOT mislabeled as seized');
+  assert.deepEqual(clawIssuerFeeSummary.netDeltas, [{ asset: FEE_ASSET, delta: '-500' }],
+    'issuer net delta is strictly mine outputs minus mine inputs (-500 tSEQ)');
+  const clawIssuerFeeDisp = buildOpenampSpendDisplay('https://issuer.example', {
+    leaf: 'claw', fromAid: 'c'.repeat(40), ticker: 'RUSD', precision: 2, inputs: 2,
+    recipientAid: 'b'.repeat(40), paysRecipient: true, ...clawIssuerFeeSummary, anyConfidential: false,
+  }, fakeAssetMeta);
+  assert.deepEqual(clawIssuerFeeDisp.deltas, [{ ticker: 'tSEQ', atoms: '-500', precision: 8 }],
+    'third-party 5000 RUSD output is NOT shown as issuer loss; only issuer -500 tSEQ fee delta appears');
+  assert.ok(clawIssuerFeeDisp.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'),
+    'Seized amount contains ONLY holder RUSD, never issuer tSEQ');
+  assert.ok(clawIssuerFeeDisp.rows.some(([k, v]) => k === 'Recipient / Third-party outputs' && v === '50 RUSD'),
+    'Third-party output is shown separately');
+  assert.equal(clawIssuerFeeDisp.fee, '0.000005 tSEQ');
 });
 
 test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enforce readability, fee outflow, and clawback amounts', async () => {
   const prevTxid = '22'.repeat(32);
   const holderPrevTxid = '23'.repeat(32);
+  const thirdPrevTxid = '24'.repeat(32);
+  const issuerFeePrevTxid = '25'.repeat(32);
   const mySpk = '5120' + '66'.repeat(32);
   const recipientSpk = '5120' + '77'.repeat(32);
+  const thirdSpk = '5120' + '88'.repeat(32);
   const holderSpk = '5120' + '99'.repeat(32);
   const recipientAid = 'b'.repeat(40);
   const holderAid = 'c'.repeat(40);
@@ -293,6 +335,12 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
     }
     if (u.includes('/api/tx/' + holderPrevTxid)) {
       return json({ vout: [{ asset: ASSET, value: 5000, scriptpubkey: holderSpk }] });
+    }
+    if (u.includes('/api/tx/' + thirdPrevTxid)) {
+      return json({ vout: [{ asset: FEE_ASSET, value: 1500, scriptpubkey: thirdSpk }] });
+    }
+    if (u.includes('/api/tx/' + issuerFeePrevTxid)) {
+      return json({ vout: [{ asset: FEE_ASSET, value: 1000, scriptpubkey: mySpk }] });
     }
     return json({ error: 'not found' }, 404);
   };
@@ -388,6 +436,35 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
   );
   assert.ok(clawRes && clawRes.sigs && /^[0-9a-f]{128}$/i.test(clawRes.sigs['0']));
 
+  // 3b) End-to-end clawback with issuer-funded fee input + third-party output:
+  //     issuer's fee input is NOT seized, third-party output is NOT shown as issuer loss in deltas.
+  const clawIssuerFeeHex = makeMultiInputExplicitTxHex(
+    [{ txid: holderPrevTxid, vout: 0 }, { txid: issuerFeePrevTxid, vout: 0 }],
+    [
+      { asset: ASSET, value: 5000n, script: recipientSpk },
+      { asset: FEE_ASSET, value: 500n, script: '' },
+      { asset: FEE_ASSET, value: 500n, script: mySpk },
+    ],
+  );
+  const clawIssuerFeeRes = await runApproved(
+    handleDappRequest('https://site.example', 'openampSignSpend', {
+      asset: ASSET,
+      tx: clawIssuerFeeHex,
+      toSign: [{ input: 0, pubkey: openamp.xonly() }],
+      recipientAid,
+      leaf: 'claw',
+      fromAid: holderAid,
+    }),
+    (shown) => {
+      assert.ok(shown.display.rows.some(([k, v]) => k === 'Seized amount' && v === '50 RUSD'));
+      assert.ok(shown.display.rows.some(([k, v]) => k === 'Recipient / Third-party outputs' && v === '50 RUSD'));
+      assert.equal(shown.display.deltas.length, 1);
+      assert.equal(shown.display.deltas[0].atoms, '-500');
+      assert.ok(shown.display.fee && shown.display.fee.includes('500'));
+    },
+  );
+  assert.ok(clawIssuerFeeRes && clawIssuerFeeRes.sigs && /^[0-9a-f]{128}$/i.test(clawIssuerFeeRes.sigs['0']));
+
   // 4) Wallet's own prepareTransfer refuses confidential outputs too!
   nextTransferDraft = {
     id: 'draft-conf',
@@ -399,7 +476,7 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
     /confidential.*refusing to sign/i,
   );
 
-  // 5) Wallet's own prepareTransfer accepts valid explicit outputs and verifies sighash.
+  // 5) Wallet's own prepareTransfer surfaces decoded explicit fee outflow even when server claims fee_sats: 0!
   const genesis = engine.getNetwork().genesisBlockHash();
   const expectedDigest = lwkMod.enclaveSighash(
     expHex,
@@ -410,15 +487,57 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
     genesis,
   );
   nextTransferDraft = {
-    id: 'draft-ok',
+    id: 'draft-ok-lied-fee',
     tx: expHex,
     to_sign: [{ input: 0, sighash: expectedDigest }],
-    fee_sats: 500,
+    fee_sats: 0,
+    convert_atoms: 0,
   };
   const prep = await openamp.prepareTransfer(ASSET, recipientAid, '2500');
   assert.equal(prep.review.anyConfidential, false);
+  assert.equal(prep.review.networkFee, '500', 'decoded explicit fee overrides server fee_sats: 0');
+  assert.deepEqual(prep.review.fees, [{ asset: ASSET, value: '500' }]);
+  assert.deepEqual(prep.review.netDeltas, [{ asset: ASSET, delta: '-3000' }]);
+  assert.equal(prep.review.convertFee, null);
   assert.ok(prep.review.outputs.some((o) => o.isFee && o.value === '500'), 'prepareTransfer keeps explicit fee output in review');
   openamp.dropTransfer(prep.id);
+
+  // 6) Wallet's own prepareTransfer with converted fee: surfaces both decoded explicit fee and decoded convertFee
+  //    even when server claims fee_sats: 0 and convert_atoms: 0.
+  const convHex = makeMultiInputExplicitTxHex(
+    [{ txid: prevTxid, vout: 0 }, { txid: thirdPrevTxid, vout: 0 }],
+    [
+      { asset: ASSET, value: 2500n, script: recipientSpk },
+      { asset: ASSET, value: 2400n, script: mySpk },
+      { asset: ASSET, value: 100n, script: thirdSpk },
+      { asset: FEE_ASSET, value: 500n, script: '' },
+      { asset: FEE_ASSET, value: 1000n, script: thirdSpk },
+    ],
+  );
+  const convDigest = lwkMod.enclaveSighash(
+    convHex,
+    0,
+    [
+      { asset: ASSET, value: 5000n, script: mySpk },
+      { asset: FEE_ASSET, value: 1500n, script: thirdSpk },
+    ],
+    leafScript,
+    controlBlock,
+    genesis,
+  );
+  nextTransferDraft = {
+    id: 'draft-conv-lied',
+    tx: convHex,
+    to_sign: [{ input: 0, sighash: convDigest }],
+    fee_sats: 0,
+    convert_atoms: 0,
+  };
+  const convPrep = await openamp.prepareTransfer(ASSET, recipientAid, '2500');
+  assert.equal(convPrep.review.networkFee, '500', 'decoded explicit network fee surfaced despite fee_sats: 0');
+  assert.deepEqual(convPrep.review.fees, [{ asset: FEE_ASSET, value: '500' }]);
+  assert.deepEqual(convPrep.review.netDeltas, [{ asset: ASSET, delta: '-2600' }]);
+  assert.equal(convPrep.review.convertFee, '100', 'decoded in-asset convert fee surfaced despite convert_atoms: 0');
+  openamp.dropTransfer(convPrep.id);
 });
 
 test('provider-router openampSignSpend has no confidential warning fallback or -0 mapping', () => {

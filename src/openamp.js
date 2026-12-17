@@ -172,14 +172,42 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
   const prevouts = await resolvePrevouts(probe.inputs || []);
   const genesis = getNetwork().genesisBlockHash();
   const localDigests = {};
+  const signedIndices = [];
   for (const s of draft.to_sign) {
-    const local = enclaveSighash(draft.tx, s.input, prevouts, leaf, control, genesis);
+    const idx = Number(s.input);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= (probe.inputs || []).length) {
+      throw new Error('input ' + s.input + ' is not an input of this transaction');
+    }
+    const local = enclaveSighash(draft.tx, idx, prevouts, leaf, control, genesis);
     if (String(local).toLowerCase() !== String(s.sighash || '').toLowerCase())
-      throw new Error('sighash mismatch at input ' + s.input + '; refusing to sign');
-    localDigests[s.input] = local;
+      throw new Error('sighash mismatch at input ' + idx + '; refusing to sign');
+    localDigests[idx] = local;
+    signedIndices.push(idx);
   }
   const effects = decodeEnclaveSpend(draft.tx, prevouts, [myScript]);
-  assertReadableSpendOutputs(effects);
+  const summary = summarizeSpendEffects(effects, {
+    leaf: 'transfer',
+    signedInputs: signedIndices,
+    prevouts,
+  });
+
+  // Derive fees and net outflow strictly from the decoded transaction (never
+  // trusting the server's claimed draft.fee_sats or draft.convert_atoms).
+  const assetKey = assetId.toLowerCase();
+  const assetDeltaEntry = summary.netDeltas.find((d) => d.asset.toLowerCase() === assetKey);
+  const assetNetOutflow = assetDeltaEntry && BigInt(assetDeltaEntry.delta) < 0n ? -BigInt(assetDeltaEntry.delta) : 0n;
+  const assetExplicitFee = summary.fees.reduce(
+    (sum, f) => (f.asset.toLowerCase() === assetKey ? sum + BigInt(f.value) : sum),
+    0n,
+  );
+  const decodedConvertAtoms = assetNetOutflow > atoms + assetExplicitFee
+    ? assetNetOutflow - atoms - assetExplicitFee
+    : 0n;
+  const decodedNetworkFee = summary.fees.length === 1
+    ? summary.fees[0].value
+    : summary.fees.length > 1
+      ? summary.fees.map((f) => f.value).join('+')
+      : null;
 
   const id = 'o' + (++draftSeq) + '.' + Date.now();
   drafts.set(id, { draft, localDigests, assetId, recipientAid, atoms: atoms.toString(), at: Date.now() });
@@ -187,12 +215,15 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
 
   const review = {
     network: 'OpenAMP restricted asset (enclave ledger)',
+    assetId,
     recipientAid,
     atoms: atoms.toString(),
     ticker: meta.ticker,
     precision: meta.precision,
-    convertFee: (draft.convert_atoms != null && BigInt(draft.convert_atoms) > 0n) ? String(draft.convert_atoms) : null,
-    networkFee: draft.fee_sats != null ? String(draft.fee_sats) : null,
+    convertFee: decodedConvertAtoms > 0n ? decodedConvertAtoms.toString() : null,
+    networkFee: decodedNetworkFee,
+    fees: summary.fees,
+    netDeltas: summary.netDeltas,
     spending: (effects.my_inputs_spent || []).length,
     outputs: (effects.outputs || []).map((o) => ({
       asset: o.asset, value: String(o.value), mine: !!o.mine, isFee: !!o.is_fee,

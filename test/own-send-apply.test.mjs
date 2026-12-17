@@ -39,6 +39,7 @@ function makeFundingHex(assetHex, spkHex, amount, seedByte = '11') {
 // Minimal in-memory IndexedDB stub matching src/engine.js's scan cache calls.
 const idbMap = new Map();
 const idbWrites = [];
+let onIdbPut = null;
 globalThis.indexedDB = {
   open() {
     const req = {};
@@ -55,9 +56,10 @@ globalThis.indexedDB = {
               },
               put(v, k) {
                 const q = {};
-                queueMicrotask(() => {
+                queueMicrotask(async () => {
                   idbMap.set(k, v);
                   idbWrites.push({ key: k, val: v });
+                  if (onIdbPut) await onIdbPut(k, v);
                   q.onsuccess && q.onsuccess();
                 });
                 return q;
@@ -80,13 +82,17 @@ const mockChain = {
   genesis: '',
   txByAddr: new Map(), // addr -> [{ txid, status }]
   rawById: new Map(),  // txid -> hex
+  txJsonById: new Map(), // txid -> Esplora tx JSON override
   broadcasts: [],
   onFetch: null,
+  extraFetch: null,
   reset() {
     this.txByAddr.clear();
     this.rawById.clear();
+    this.txJsonById.clear();
     this.broadcasts.length = 0;
     this.onFetch = null;
+    this.extraFetch = null;
   },
   addTx(addr, txid, hex, status = { confirmed: false }) {
     this.rawById.set(txid, hex);
@@ -108,6 +114,10 @@ globalThis.fetch = async (url, opts) => {
   };
   const p = u.replace(/^https?:\/\/[^/]+\/api/, '');
   if (mockChain.onFetch) await mockChain.onFetch(p, method, u);
+  if (mockChain.extraFetch) {
+    const custom = await mockChain.extraFetch(u, opts, respond);
+    if (custom) return custom;
+  }
   if (method === 'POST' && p === '/tx') {
     const hex = (opts && opts.body) || (url && typeof url.text === 'function' ? await url.text() : '');
     const tx = new lwk.Transaction(String(hex).trim());
@@ -132,6 +142,7 @@ globalThis.fetch = async (url, opts) => {
     return hex ? respond(hex, 200) : respond('not found', 404);
   }
   if ((m = p.match(/^\/tx\/([0-9a-f]{64})$/))) {
+    if (mockChain.txJsonById.has(m[1])) return respond(JSON.stringify(mockChain.txJsonById.get(m[1])), 200);
     const hex = mockChain.rawById.get(m[1]);
     return hex ? respond(JSON.stringify({ txid: m[1] }), 200) : respond('not found', 404);
   }
@@ -158,6 +169,7 @@ async function openFundedWallet(amount = 100_000_000n, seedByte = '11') {
   mockChain.reset();
   idbMap.clear();
   idbWrites.length = 0;
+  onIdbPut = null;
   engine.closeWallet();
   await engine.openFromPhrase(MNEMONIC);
   const w = engine.getWollet();
@@ -284,16 +296,29 @@ test('beaten own send is not re-applied over a conflicting tx returned by sync (
   // Now rivalTx leaves the mempool (404 on /tx/<rivalId> and absent from /address/<addr>/txs):
   // fullScan returns no update (SWK #119), so the gone-spender guard rebuilds from empty and
   // re-applies ownId cleanly!
+  await engine.withWollet(() => {}); // let any background cache refresh from earlier sync settle
   const beforeWollet = engine.getWollet();
   const beforeRebuilds = engine.getRebuildCount();
   const cacheKey = 'upd:' + beforeWollet.descriptor().toString();
   idbWrites.length = 0;
   mockChain.rawById.delete(rivalId);
   mockChain.txByAddr.set(addr0, (mockChain.txByAddr.get(addr0) || []).filter((t) => t.txid !== rivalId));
-  await engine.syncFresh();
+  const client = engine.getClient();
+  const origFullScan = client.fullScan.bind(client);
+  let fullScanCalls = 0;
+  client.fullScan = (wArg) => { fullScanCalls++; return origFullScan(wArg); };
+  try {
+    await engine.syncFresh();
+    // Flush any fire-and-forget refreshScanCacheBase() that might have queued onto withWollet.
+    await new Promise((r) => setTimeout(r, 20));
+    await engine.withWollet(() => {});
+  } finally {
+    delete client.fullScan;
+  }
   assert.notEqual(engine.getWollet(), beforeWollet, 'rebuildFromEmpty swapped in a fresh Wollet instance');
   assert.equal(engine.getRebuildCount(), beforeRebuilds + 1, 'rebuildFromEmpty count incremented');
-  assert.ok(typeof idbMap.get(cacheKey) === 'string' && idbMap.get(cacheKey).length > 0,
+  assert.equal(fullScanCalls, 2, 'exactly 2 fullScan calls: initial no-update scan + rebuildFromEmpty (no redundant refreshScanCacheBase scan)');
+  assert.ok(idbWrites.some((w) => w.key === cacheKey && typeof w.val === 'string' && w.val.length > 0),
     'rebuildFromEmpty saved the from-empty Update directly as the scan-cache base');
   const afterGone = engine.utxosSerialized();
   assert.ok(!afterGone.some((u) => u.txid === rivalId), 'gone rival cleared by rebuildFromEmpty');
@@ -643,4 +668,165 @@ test('every send/broadcast path in src/ extracts Transaction safely, logs errors
     assert.ok(engineSrc.includes(`'${label}'`), `engine.js has apply/hold site: ${label}`);
   }
   assert.ok(dexSrc.includes("'dex.liftSameChain'"), 'dex.js has holdOwnTx site: dex.liftSameChain');
+});
+
+test('prepareCovenantFill captures wallet generation before rawAddress/explicitize and aborts exec before any sendToAddress on wallet switch', async () => {
+  await openFundedWallet(100_000_000n, '4a');
+  const dex = await import('../src/dex.js');
+  const { planPlaceOrder, buildCovenantTerms } = await import('../vendor/covenant-order.js');
+
+  // Move 80M of Wallet 1's balance to a blinded output so prepareCovenantFill plans an
+  // automatic explicitizing self-transfer (explicitize.length > 0) for a 30M fill.
+  const blindedAddr = engine.currentAddress(true).address;
+  await engine.sendToAddress({ chain: 'seq', asset: policy, amount: '80000000', address: blindedAddr });
+
+  const assetADisplay = 'aa'.repeat(32); // palindrome: display == internal order
+  const covTxid = '55'.repeat(32);
+  const plan = planPlaceOrder({
+    assetA: assetADisplay,
+    assetB: revHex(policy),
+    sellAtoms: 10_000n,
+    rateNum: 3_000n,
+    rateDen: 1n,
+    minLot: 1_000n,
+    expiryLocktime: 500_000_000,
+    makerProg: '22'.repeat(32),
+    makerX: '33'.repeat(32),
+  });
+  const covenant = buildCovenantTerms(plan.order, covTxid, 0, plan.tap);
+  const hexToB64 = (h) => Buffer.from(h, 'hex').toString('base64');
+  const relayCovenant = {
+    ...covenant,
+    maker_prog: hexToB64(covenant.maker_prog),
+    maker_x: hexToB64(covenant.maker_x),
+    internal_key: hexToB64(covenant.internal_key),
+    merkle_path: covenant.merkle_path.map(hexToB64),
+  };
+  const offer = {
+    offer_id: 'cov-offer-switch-test',
+    pair: assetADisplay + '/' + policy,
+    offer_asset: assetADisplay,
+    want_asset: policy,
+    base_amount: '10000',
+    offer_amount: '10000',
+    want_amount: '30000000',
+    covenant: relayCovenant,
+  };
+  mockChain.txJsonById.set(covTxid, {
+    txid: covTxid,
+    vout: [{ value: 10000, asset: assetADisplay, scriptpubkey: plan.spkHex }],
+  });
+  mockChain.extraFetch = async (u, _opts, respond) => {
+    if (u.includes('/orderbook')) return respond(JSON.stringify({ offers: [offer] }), 200);
+    return null;
+  };
+
+  const prep = await dex.prepareOnchainFill({
+    mount: 'chain',
+    base: assetADisplay,
+    quote: policy,
+    offerId: offer.offer_id,
+    takeBase: '10000',
+  });
+  assert.match(prep.display.detail, /automatic self-transfer/, 'explicitize step was planned for blinded funds');
+
+  // Switch to OTHER_MNEMONIC and fund it so sendToAddress WOULD succeed if unguarded!
+  await engine.openFromPhrase(OTHER_MNEMONIC);
+  const w2 = engine.getWollet();
+  const w2Addr0 = w2.address(0).address().toUnconfidential();
+  const w2Spk = Buffer.from(w2Addr0.scriptPubkey().bytes()).toString('hex');
+  const w2FundHex = makeFundingHex(policy, w2Spk, 100_000_000n, '4b');
+  const w2FundTxid = new lwk.Transaction(w2FundHex).txid().toString();
+  mockChain.addTx(w2Addr0.toString(), w2FundTxid, w2FundHex);
+  await engine.syncFresh();
+  const broadcastsBefore = mockChain.broadcasts.length;
+
+  await assert.rejects(
+    () => prep.exec(),
+    /Wallet changed while approval was pending/,
+    'exec throws immediately on wallet switch',
+  );
+  assert.equal(mockChain.broadcasts.length, broadcastsBefore, 'no sendToAddress broadcast ran after wallet switch');
+});
+
+test('stale afterScan aborts cleanly on wallet switch during readForGoneSpender without checking new wallet', async () => {
+  const { createSyncGuard } = await import('../src/replay-guard.js');
+  const idOf = (t) => t.padEnd(64, '0');
+  const coinA = `${idOf('d1')}:0`;
+  const coinB = `${idOf('d2')}:0`;
+  const ownA = idOf('e1'), goneA = idOf('f1'), spenderB = idOf('f2');
+  const makeTxHex = (txid) => {
+    const spk = '0014' + '22'.repeat(20);
+    return '02000000' + '00' + '01' + revHex(txid) + '00000000' + '00' + 'ffffffff'
+      + '01' + '01' + revHex(policy) + '01' + u64be(1000n) + '00' + '16' + spk + '00000000';
+  };
+  const held = (id, coin) => ({
+    txid: () => ({ toString: () => id }),
+    height: () => null,
+    inputs: () => {
+      const [tid, v] = coin.split(':');
+      return [{ get: () => ({ outpoint: () => ({ txid: () => ({ toString: () => tid }), vout: () => Number(v) }) }) }];
+    },
+  });
+  const walletA = {
+    transactions: () => [held(goneA, coinA)],
+    utxos: () => [],
+  };
+  let walletBReads = 0;
+  const walletB = {
+    transactions: () => { walletBReads++; return [held(spenderB, coinB)]; },
+    utxos: () => {
+      walletBReads++;
+      const [tid, v] = coinB.split(':');
+      return [{ outpoint: () => ({ txid: () => ({ toString: () => tid }), vout: () => Number(v) }) }];
+    },
+  };
+
+  let currentGen = 1;
+  let activeWollet = walletA;
+  let rebuildCalls = 0;
+  const guard = createSyncGuard({
+    getWollet: () => activeWollet,
+    getWalletGen: () => currentGen,
+    ring: [{ hex: makeTxHex(idOf('d1')), at: Date.now() }],
+    toTx: () => ({ txid: () => ({ toString: () => ownA }) }),
+    esploraUrl: 'https://esplora.test/api',
+    fetchImpl: async () => {
+      // Wallet switches to walletB (which has a double-counted coin) while awaiting explorer 404!
+      currentGen = 2;
+      activeWollet = walletB;
+      return { status: 404 };
+    },
+    rebuildFromEmpty: async () => { rebuildCalls++; return true; },
+    warn: () => {},
+  });
+
+  await guard.afterScan(false, 1);
+  assert.equal(rebuildCalls, 0, 'stale afterScan never runs rebuildFromEmpty after wallet switch');
+  assert.equal(walletBReads, 0, 'stale afterScan never runs checkDoubleCount against the newly opened wallet');
+  assert.deepEqual(guard.goneRead(), []);
+  assert.deepEqual(guard.rebuiltFor(), []);
+});
+
+test('rebuildFromEmpty aborts before second idbPut if wallet switches mid-persist', async () => {
+  await setupGoneSpenderState('4c');
+  const oldCacheKey = 'upd:' + engine.getWollet().descriptor().toString();
+  const rebuildsBefore = engine.getRebuildCount();
+  let switched = false;
+  onIdbPut = async (k) => {
+    if (!switched && k === oldCacheKey) {
+      switched = true;
+      engine.closeWallet();
+    }
+  };
+  idbWrites.length = 0;
+  await engine.syncFresh();
+  assert.equal(switched, true, 'wallet closed right during first idbPut');
+  assert.equal(engine.isOpen(), false, 'wallet stayed closed');
+  assert.equal(engine.getRebuildCount(), rebuildsBefore, 'aborted rebuild did not increment rebuild count');
+  assert.equal(
+    idbWrites.some((w) => w.key === oldCacheKey + ':at'),
+    false,
+    'second idbPut (:at) was skipped after wallet generation changed',
+  );
 });

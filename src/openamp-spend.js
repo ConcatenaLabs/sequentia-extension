@@ -79,20 +79,30 @@ export function summarizeSpendEffects(effects, { leaf = 'transfer', signedInputs
 
   if (leaf === 'claw') {
     const fromSpk = fromScript ? String(fromScript).toLowerCase() : null;
+    const myInSet = new Set((effects.my_inputs_spent || []).map(Number));
     const fromIn = new Map();
+    const myIn = new Map();
     for (const inp of inputs) {
       const iv = inputInfo(inp);
-      const isFrom = signedSet.has(inp.index) || (fromSpk && iv.script && iv.script.toLowerCase() === fromSpk);
-      if (isFrom) addAmt(fromIn, iv.asset, iv.value);
+      const isMine = !!inp.mine || myInSet.has(inp.index);
+      if (isMine) {
+        addAmt(myIn, iv.asset, iv.value);
+        continue;
+      }
+      const matchesFrom = !!(fromSpk && iv.script && iv.script.toLowerCase() === fromSpk);
+      const isHolder = signedSet.size > 0
+        ? signedSet.has(inp.index) && (!fromSpk || !iv.script || matchesFrom)
+        : matchesFrom;
+      if (isHolder) addAmt(fromIn, iv.asset, iv.value);
     }
     const fromRet = new Map();
-    const receivedMap = new Map();
+    const myOut = new Map();
     const leavingMap = new Map();
     for (const o of outputs) {
       if (o.is_fee) continue;
       const spk = String(o.script || '').toLowerCase();
-      if (fromSpk && spk === fromSpk) addAmt(fromRet, o.asset, o.value);
-      else if (o.mine) addAmt(receivedMap, o.asset, o.value);
+      if (o.mine) addAmt(myOut, o.asset, o.value);
+      else if (fromSpk && spk === fromSpk) addAmt(fromRet, o.asset, o.value);
       else addAmt(leavingMap, o.asset, o.value);
     }
     const seized = [];
@@ -101,13 +111,22 @@ export function summarizeSpendEffects(effects, { leaf = 'transfer', signedInputs
       const net = value - ret;
       if (net > 0n) seized.push({ asset, value: net.toString() });
     }
-    const received = [...receivedMap.values()]
+    const allMyAssets = new Set([...myIn.keys(), ...myOut.keys()]);
+    const netDeltas = [];
+    for (const k of allMyAssets) {
+      const inEntry = myIn.get(k);
+      const outEntry = myOut.get(k);
+      const asset = (inEntry || outEntry).asset;
+      const delta = (outEntry ? outEntry.value : 0n) - (inEntry ? inEntry.value : 0n);
+      if (delta !== 0n) netDeltas.push({ asset, delta: delta.toString() });
+    }
+    const received = [...myOut.values()]
       .filter((x) => x.value > 0n)
       .map((x) => ({ asset: x.asset, value: x.value.toString() }));
     const leaving = [...leavingMap.values()]
       .filter((x) => x.value > 0n)
       .map((x) => ({ asset: x.asset, value: x.value.toString() }));
-    return { netDeltas: [], fees, seized, received, leaving };
+    return { netDeltas, fees, seized, received, leaving };
   }
 
   // Transfer path: user's true net delta per asset = my_outputs - my_inputs_spent.
@@ -180,22 +199,20 @@ export function buildOpenampSpendDisplay(origin, review, assetMeta) {
     if (seizedList.length) {
       rows.push(['Seized amount', seizedList.map((o) => formatAssetAmt(assetMeta, o.asset, o.value)).join(', ')]);
     }
-    if (hasReceived) {
+    if (hasLeaving && review.leaving.length) {
+      rows.push(['Recipient / Third-party outputs', review.leaving.map((o) => formatAssetAmt(assetMeta, o.asset, o.value)).join(', ')]);
+    }
+    if (hasNet) {
+      for (const d of review.netDeltas) {
+        if (BigInt(d.delta) === 0n) continue;
+        const m = resolveMeta(assetMeta, d.asset);
+        deltas.push({ ticker: m.ticker, atoms: String(d.delta), precision: m.precision || 0 });
+      }
+    } else if (hasReceived) {
       for (const o of review.received) {
+        if (BigInt(o.value) === 0n) continue;
         const m = resolveMeta(assetMeta, o.asset);
         deltas.push({ ticker: m.ticker, atoms: String(o.value), precision: m.precision || 0 });
-      }
-    }
-    if (hasLeaving) {
-      for (const o of review.leaving) {
-        const m = resolveMeta(assetMeta, o.asset);
-        deltas.push({ ticker: m.ticker, atoms: '-' + String(o.value), precision: m.precision || 0 });
-      }
-    }
-    if (!deltas.length && seizedList.length) {
-      for (const o of seizedList) {
-        const m = resolveMeta(assetMeta, o.asset);
-        deltas.push({ ticker: m.ticker, atoms: '-' + String(o.value), precision: m.precision || 0 });
       }
     }
   } else if (hasNet) {

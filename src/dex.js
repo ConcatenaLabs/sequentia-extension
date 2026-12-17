@@ -303,6 +303,7 @@ async function prepareCovenantFill(o, takeBase) {
   // Covenant fills are all-explicit transactions: receive and change go to the
   // TRANSPARENT address (a blinded output could never balance the introspected
   // explicit amounts).
+  const gen = engine.getWalletGen();
   const transparentAddr = engine.rawAddress(false).toString();
   const probeHooks = makeCovenantHooks({
     wasm: wasmMod,
@@ -314,6 +315,9 @@ async function prepareCovenantFill(o, takeBase) {
   // the approval sheet (the recipe, not our display math, is what settles).
   const ct = synth.covenant;
   const spkHex = await probeHooks.fetchUtxoSpk(ct.covenant_txid || ct.covenantTxid, ct.covenant_vout ?? ct.covenantVout ?? 0);
+  if (engine.getWalletGen() !== gen || !engine.getWollet()) {
+    throw new Error('Wallet changed while approval was pending');
+  }
   const recipe = planFillFromMatched(synth, spkHex, { makerCancellableOK: true });
   const payAsset = revHexStr(recipe.creditAsset);
   const recvAsset = revHexStr(recipe.covenantAsset);
@@ -362,8 +366,13 @@ async function prepareCovenantFill(o, takeBase) {
   };
 
   const exec = async () => {
-    const gen = engine.getWalletGen();
+    if (engine.getWalletGen() !== gen) {
+      throw new Error('Wallet changed while approval was pending');
+    }
     for (const e of explicitize) {
+      if (engine.getWalletGen() !== gen) {
+        throw new Error('Wallet changed while approval was pending');
+      }
       say('Making your blinded ' + A.assetMeta(e.asset).ticker + ' spendable for the fill…');
       await engine.sendToAddress({ chain: 'seq', asset: e.asset, amount: e.amount.toString(), address: transparentAddr });
     }

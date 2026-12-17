@@ -112,7 +112,9 @@ async function rebuildFromEmpty() {
   if (u) {
     try {
       const b64 = u.serializeEncryptedBase64(w.descriptor());
+      if (_walletGen !== gen || signer !== entrySigner) return false;
       await idbPut(entryCacheKey, b64);
+      if (_walletGen !== gen || signer !== entrySigner) return false;
       await idbPut(entryCacheKey + ':at', Date.now());
       if (_walletGen !== gen || signer !== entrySigner) return false;
       _cacheRestored = false; _cachePersisted = true;
@@ -122,7 +124,12 @@ async function rebuildFromEmpty() {
       _cacheRestored = false; _cachePersisted = false;
     }
   } else {
-    try { await idbPut(entryCacheKey, null); await idbPut(entryCacheKey + ':at', null); } catch {}
+    try {
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      await idbPut(entryCacheKey, null);
+      if (_walletGen !== gen || signer !== entrySigner) return false;
+      await idbPut(entryCacheKey + ':at', null);
+    } catch {}
     if (_walletGen !== gen || signer !== entrySigner) return false;
     _cacheRestored = false; _cachePersisted = false;
   }
@@ -133,6 +140,7 @@ async function rebuildFromEmpty() {
 
 const _syncGuard = createSyncGuard({
   getWollet: () => wollet,
+  getWalletGen: () => _walletGen,
   ring: _ownTxRing,
   toTx: (hex) => new Transaction(hex),
   esploraUrl: ESPLORA,
@@ -208,6 +216,7 @@ async function refreshScanCacheBase() {
     const u2 = await withWollet(() => (_walletGen === gen && signer === entrySigner ? client.fullScan(w2) : null));
     if (!u2 || _walletGen !== gen || signer !== entrySigner) return;
     await idbPut(entryCacheKey, u2.serializeEncryptedBase64(w2.descriptor()));
+    if (_walletGen !== gen || signer !== entrySigner) return;
     await idbPut(entryCacheKey + ':at', Date.now());
     if (_walletGen === gen && signer === entrySigner) _cachePersisted = true;
   } catch {}
@@ -314,7 +323,7 @@ export async function sync() {
           entryWollet.applyUpdate(upd);
           try { reapplyOwnTxs(entryWollet); } catch (e) { console.warn('[engine] reapplyOwnTxs failed (sync):', (e && e.message) || e); }
         }
-        await _syncGuard.afterScan(!!upd);
+        await _syncGuard.afterScan(!!upd, gen);
       });
       if (_walletGen !== gen || !wollet) return;
       if (creditsOn) {
