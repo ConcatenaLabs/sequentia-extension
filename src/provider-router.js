@@ -15,7 +15,8 @@ import * as market from './market.js';
 import * as A from './assets.js';
 import { sessionMnemonic } from './vault.js';
 import { checkSigningRequest } from './tagpolicy.js';
-import { stGet } from './util.js';
+import { stGet, fmtAtoms } from './util.js';
+import { btc } from '../vendor/btc.js';
 import * as contracts from './contracts.js';
 import * as leaves from './leaves.js';
 import { readRequest, planSend, leafBalancesAnswer } from './leaf-request.js';
@@ -73,6 +74,27 @@ function leafAmount(atoms, hex) {
 // operator its user mode runs on.
 async function userTrades() {
   return (await leaves.mode()) === 'user' && !!(await leaves.config().catch(() => null));
+}
+
+// Validate a Bitcoin address strictly before showing it in an approval prompt.
+const BTC_REGTEST_NET = Object.freeze({ ...btc.TEST_NETWORK, bech32: 'bcrt' });
+const BTC_ADDR_NETS = [btc.TEST_NETWORK, btc.NETWORK, BTC_REGTEST_NET];
+
+function isValidBtcAddress(address) {
+  if (typeof address !== 'string' || !/^[A-Za-z0-9]+$/.test(address)) return false;
+  for (const net of BTC_ADDR_NETS) {
+    try {
+      btc.Address(net).decode(address);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function sanitizeSiteNote(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned.length > 200 ? cleaned.slice(0, 200) + '\u2026' : cleaned;
 }
 
 // ---- the method table ----
@@ -1020,24 +1042,28 @@ export async function handleDappRequest(origin, method, params = {}) {
     }
     case 'prepareBtcSend': {
       await requireConnected(origin);
-      const address = String(params.address || '');
+      const address = params.address;
+      if (!isValidBtcAddress(address)) throw new Error('invalid Bitcoin address');
       const amount = String(params.amount || '');
       if (!/^\d+$/.test(amount) || BigInt(amount) <= 0n) throw new Error('amount (sats) required');
+      const btcStr = fmtAtoms(amount, 8);
       return requestApproval(origin, 'prepareBtcSend', {
-        text: origin + ' asks to fund a Bitcoin collateral output.',
-        detail: 'Prepare ' + (Number(amount) / 1e8) + ' BTC to ' + address + '. It is broadcast only after the loan\u2019s release is verified.',
+        text: origin + ' asks you to sign a Bitcoin payment.',
+        detail: 'Sign ' + btcStr + ' BTC to ' + address + '. The site receives the signed transaction and can broadcast it immediately.',
       }, async () => { await ensureOpenOrThrow(); return await engine.pignusPrepareBtcFunding(address, amount); });
     }
     case 'signBtcTaproot': {
       await requireConnected(origin);
       const sighash = String(params.sighash || '');
       if (!/^[0-9a-f]{64}$/i.test(sighash)) throw new Error('sighash must be 32-byte hex');
-      const d = params.display || {};
-      return requestApproval(origin, 'signBtcTaproot', {
-        text: origin + ' asks you to sign the Bitcoin side of a collateral loan.',
-        detail: d.detail || 'This signature cannot move funds on its own; it only completes a loan script you agreed to.',
+      const siteNote = sanitizeSiteNote(params.display && params.display.detail);
+      const display = {
+        text: origin + ' asks you to sign a raw 32-byte Bitcoin digest with your contract key.',
+        detail: 'The wallet cannot read what this digest spends or who it pays. This signature can move Bitcoin locked to your contract key.',
         sighash,
-      }, async () => { await ensureOpenOrThrow(); return { signature: await engine.pignusBtcSignTaproot(sighash) }; });
+      };
+      if (siteNote) display.siteNote = siteNote;
+      return requestApproval(origin, 'signBtcTaproot', display, async () => { await ensureOpenOrThrow(); return { signature: await engine.pignusBtcSignTaproot(sighash) }; });
     }
     default:
       throw new Error('unknown method: ' + method);

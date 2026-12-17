@@ -363,17 +363,22 @@ coins under it. Every site gets the same key.
 ### `prepareBtcSend({ address, amount })` — approval per request
 Builds and signs a testnet4 transaction paying `amount` satoshis to `address`
 from the wallet's Bitcoin coins, and returns it unbroadcast:
-`{ txid, vout, hex }`, where `vout` is the output paying `address`. The site
-broadcasts it (`broadcast({ hex, chain: 'bitcoin' })`) only once the other
-side of its contract is in place.
+`{ txid, vout, hex }`, where `vout` is the output paying `address`. `address`
+must be a valid Bitcoin address; malformed values are refused before any
+approval window opens. Because the returned transaction is already signed, the
+site can broadcast it immediately (on its own or through
+`broadcast({ hex, chain: 'bitcoin' })`), and the wallet performs no off-chain
+or loan check; the approval window states this plainly.
 
 ### `signBtcTaproot({ sighash, display? })` — approval per request
 `{ signature }`: a BIP340 signature, 64 bytes of hex, with the key
 `getBtcPublicKey` returns, over `sighash` (32 bytes of hex, a taproot
-signature hash the site computed). `display.detail` replaces the approval
-window's explanation. The wallet cannot read a contract out of a bare
-signature hash, so the approval shows the hash as given: a site should only
-ask for one over a script the user has already agreed to on that site.
+signature hash the site computed). The wallet cannot read what a bare signature
+hash spends or who it pays, and the signature can move Bitcoin locked to the
+contract key; the approval window always shows that warning together with
+`sighash`. An optional `display.detail` string cannot replace or hide the
+wallet's warning and is shown only afterwards as a bounded, unverified site
+note.
 
 ## v0.2 methods (added for the SeqDEX site)
 

@@ -32,8 +32,8 @@ const TITLES = {
   openampSignSupervision: 'Authorize this as the asset\u2019s issuer?',
   signContractSpend: 'Sign this contract spend?',
   signContractStatement: 'Sign a statement with your contract key?',
-  prepareBtcSend: 'Fund a Bitcoin collateral output?',
-  signBtcTaproot: 'Sign the Bitcoin side of a loan?',
+  prepareBtcSend: 'Sign a Bitcoin payment for this site?',
+  signBtcTaproot: 'Sign an unreadable Bitcoin digest?',
   requestLeafReceive: 'Hand out a receive request for leaves?',
   sendLeaves: 'Pay from your leaves?',
   boardLeaves: 'Board a coin into your leaves?',
@@ -88,6 +88,7 @@ function render(a) {
   };
   if (d.detail) add('Details', d.detail);
   if (d.sighash) add('Signing digest', String(d.sighash), true);
+  if (d.siteNote) add('Site note (unverified)', String(d.siteNote));
   if (Array.isArray(d.rows)) for (const [k, v] of d.rows) add(k, String(v), /^[0-9a-f]{20,}$/i.test(String(v)));
   if (d.message) { const p = document.createElement('div'); p.className = 'payload'; p.textContent = d.message; det.appendChild(p); }
   if (d.bolt11) { const p = document.createElement('div'); p.className = 'payload'; p.textContent = d.bolt11; det.appendChild(p); }
