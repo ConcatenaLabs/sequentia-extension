@@ -224,6 +224,28 @@ test('full-output approval: hidden/confidential outputs, unreadable scripts, and
   assert.ok(legacy.some(([k, v]) => k === 'Payment' && v === '1 GOLD to an address this wallet cannot read'));
 });
 
+test('full-output approval: partially blinded outputs show whichever of amount or asset is readable', () => {
+  const s = scope({
+    signed: [coin()],
+    outputs: [
+      out(0, { script: '0014aaaa', asset: null, value: '2500000' }),
+      out(1, { script: '0014aaaa', asset: G, value: null }),
+      out(2, { script: '0014bbbb', asset: Z, value: null }),
+      out(3, { script: '0014cccc', asset: null, value: null }),
+      out(4, { fee: true, script: '', asset: G, value: '100000' }),
+    ],
+    covered: [0, 1, 2, 3, 4],
+    balance: { [G]: '-1000000000' },
+    fees: [{ asset: G, value: '100000' }],
+  });
+  assert.deepEqual(rows(s).filter(([k]) => k === 'Payment'), [
+    ['Payment', '2 500 000 of the smallest units of an asset this wallet cannot read to addr:0014aa'],
+    ['Payment', 'a hidden amount of GOLD to addr:0014aa'],
+    ['Payment', 'a hidden amount of an asset this wallet has no name for (cccccccc…) to addr:0014bb'],
+    ['Payment', 'a hidden amount (amount and asset cannot be read) to addr:0014cc'],
+  ]);
+});
+
 test('full-output approval: all|anyonecanpay (coversAllOutputs true) also lists covered non-wallet payments', () => {
   const s = scope({
     signed: [coin({ sighash: 0x81, sighashName: 'all|anyonecanpay', output: null, thisInputOnly: true })],

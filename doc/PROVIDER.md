@@ -364,21 +364,23 @@ coins under it. Every site gets the same key.
 Builds and signs a testnet4 transaction paying `amount` satoshis to `address`
 from the wallet's Bitcoin coins, and returns it unbroadcast:
 `{ txid, vout, hex }`, where `vout` is the output paying `address`. `address`
-must be a valid Bitcoin address; malformed values are refused before any
-approval window opens. Because the returned transaction is already signed, the
-site can broadcast it immediately (on its own or through
-`broadcast({ hex, chain: 'bitcoin' })`), and the wallet performs no off-chain
-or loan check; the approval window states this plainly.
+must be a valid Bitcoin testnet4 address; mainnet, regtest, and malformed
+values are refused before any approval window opens. The approval window states
+the BTC amount (plus network fee) and destination address on Bitcoin testnet4,
+that the site receives the signed transaction and can broadcast it immediately
+(on its own or through `broadcast({ hex, chain: 'bitcoin' })`), and that the
+wallet performs no off-chain or loan check.
 
 ### `signBtcTaproot({ sighash, display? })` — approval per request
-`{ signature }`: a BIP340 signature, 64 bytes of hex, with the key
-`getBtcPublicKey` returns, over `sighash` (32 bytes of hex, a taproot
+`{ signature }`: a BIP340 signature, 64 bytes of hex, with the shared Bitcoin
+contract key `getBtcPublicKey` returns (shared across connected sites, distinct
+from Sequentia's contract key), over `sighash` (32 bytes of hex, a taproot
 signature hash the site computed). The wallet cannot read what a bare signature
-hash spends or who it pays, and the signature can move Bitcoin locked to the
-contract key; the approval window always shows that warning together with
-`sighash`. An optional `display.detail` string cannot replace or hide the
-wallet's warning and is shown only afterwards as a bounded, unverified site
-note.
+hash spends or who it pays, and the signature can move Bitcoin locked to that
+key in any site's contract; the approval window always shows that warning
+together with `sighash`. An optional `display.detail` string cannot replace or
+hide the wallet's warning and is shown only afterwards as a bounded, sanitized,
+unverified site note.
 
 ## v0.2 methods (added for the SeqDEX site)
 

@@ -76,25 +76,26 @@ async function userTrades() {
   return (await leaves.mode()) === 'user' && !!(await leaves.config().catch(() => null));
 }
 
-// Validate a Bitcoin address strictly before showing it in an approval prompt.
-const BTC_REGTEST_NET = Object.freeze({ ...btc.TEST_NETWORK, bech32: 'bcrt' });
-const BTC_ADDR_NETS = [btc.TEST_NETWORK, btc.NETWORK, BTC_REGTEST_NET];
-
+// Validate a Bitcoin testnet4 address strictly before showing it in an approval prompt.
 function isValidBtcAddress(address) {
   if (typeof address !== 'string' || !/^[A-Za-z0-9]+$/.test(address)) return false;
-  for (const net of BTC_ADDR_NETS) {
-    try {
-      btc.Address(net).decode(address);
-      return true;
-    } catch {}
+  try {
+    btc.Address(btc.TEST_NETWORK).decode(address);
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 function sanitizeSiteNote(raw) {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return cleaned.length > 200 ? cleaned.slice(0, 200) + '\u2026' : cleaned;
+  const cleaned = raw
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cps = Array.from(cleaned);
+  return cps.length > 200 ? cps.slice(0, 200).join('') + '\u2026' : cleaned;
 }
 
 // ---- the method table ----
@@ -1043,13 +1044,13 @@ export async function handleDappRequest(origin, method, params = {}) {
     case 'prepareBtcSend': {
       await requireConnected(origin);
       const address = params.address;
-      if (!isValidBtcAddress(address)) throw new Error('invalid Bitcoin address');
+      if (!isValidBtcAddress(address)) throw new Error('invalid Bitcoin testnet4 address');
       const amount = String(params.amount || '');
       if (!/^\d+$/.test(amount) || BigInt(amount) <= 0n) throw new Error('amount (sats) required');
       const btcStr = fmtAtoms(amount, 8);
       return requestApproval(origin, 'prepareBtcSend', {
         text: origin + ' asks you to sign a Bitcoin payment.',
-        detail: 'Sign ' + btcStr + ' BTC to ' + address + '. The site receives the signed transaction and can broadcast it immediately.',
+        detail: 'Sign ' + btcStr + ' BTC (plus network fee) to ' + address + ' on Bitcoin testnet4. The site receives the signed transaction and can broadcast it immediately; the wallet performs no off-chain or loan check.',
       }, async () => { await ensureOpenOrThrow(); return await engine.pignusPrepareBtcFunding(address, amount); });
     }
     case 'signBtcTaproot': {
@@ -1058,8 +1059,8 @@ export async function handleDappRequest(origin, method, params = {}) {
       if (!/^[0-9a-f]{64}$/i.test(sighash)) throw new Error('sighash must be 32-byte hex');
       const siteNote = sanitizeSiteNote(params.display && params.display.detail);
       const display = {
-        text: origin + ' asks you to sign a raw 32-byte Bitcoin digest with your contract key.',
-        detail: 'The wallet cannot read what this digest spends or who it pays. This signature can move Bitcoin locked to your contract key.',
+        text: origin + ' asks you to sign a raw 32-byte Bitcoin digest with your shared Bitcoin contract key.',
+        detail: 'The wallet cannot read what this digest spends or who it pays. This signature uses your Bitcoin contract key (shared across connected sites) and can move Bitcoin locked to that key in any site\u2019s contract.',
         sighash,
       };
       if (siteNote) display.siteNote = siteNote;

@@ -44,6 +44,7 @@ export const SCOPE_WORDS = Object.freeze({
   toUnreadable: 'to an address this wallet cannot read',
   toUnspendable: 'to an unspendable data record (cannot be spent)',
   hiddenAmount: 'a hidden amount (amount and asset cannot be read)',
+  unreadableAssetAmount: (atoms) => groupDigits(atoms) + ' of the smallest units of an asset this wallet cannot read',
   dataRecord: 'data record (no coins)',
   feePayment: 'network fee',
   note: 'Note',
@@ -153,7 +154,9 @@ export function approvalLines(scope, { amount, address, ticker }) {
         ? units(o.value, o.asset)
         : o.asset != null
           ? 'a hidden amount of ' + (nameOf(o.asset) || W.unnamedAsset(o.asset))
-          : W.hiddenAmount;
+          : o.value != null
+            ? W.unreadableAssetAmount(o.value)
+            : W.hiddenAmount;
       rows.push([W.paymentAll, what + ' ' + toOther(o)]);
     }
   }
