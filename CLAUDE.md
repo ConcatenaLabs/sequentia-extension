@@ -32,11 +32,15 @@ wasm. Read this before changing anything.
   for them), is told the scripts of the wallet's own receive addresses (`engine.ownCloseScripts`,
   through `vendor/seqln.js` `setOwnCloseScripts`), so a close another device of the wallet started
   does not stop the node.
-- **Own-tx ring**: after every `applyUpdate`, recent own broadcasts the scan
-  did not return are re-applied (a stale backend Update otherwise reverts them
-  and later builds re-select spent inputs). Never one the wollet already holds:
-  the kit would make spendable again a change output spent since by the leaf
-  wallet or another device (`vendor/own-txs.js`).
+- **Own-tx ring**: every Sequentia broadcast (PSET or raw hex) extracts the
+  `Transaction`, applies it to the wollet directly (logging failures rather than
+  swallowing them), and notes it in the own-tx ring. After every `applyUpdate`,
+  recent own broadcasts the scan did not return are re-applied in one pass
+  (`replayPlan` in `vendor/own-txs.js`): never one the wollet already holds, and
+  never one whose coin another held transaction spends. After a scan with no
+  update, unconfirmed spenders of unapplied sends are checked at `/tx/<id>` and
+  a 404 triggers one read from empty; double-counted coins trigger one read from
+  empty (`src/replay-guard.js`).
 - **Scan cache**: IndexedDB persists exactly ONE kind of Update — one computed
   against an EMPTY wollet (from a throwaway scan), aged out weekly. Never
   persist a mid-session incremental update.

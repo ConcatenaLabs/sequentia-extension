@@ -26,6 +26,7 @@ import { parseAtoms, fmtAtoms, stGet, stSet } from './util.js';
 import { stripBip32 } from './psetbytes.js';
 import { allowList, refusalWords, kitRefusal, UNREADABLE } from './psetscope.js';
 import { reapplyUnseen } from '../vendor/own-txs.js';
+import { ownTx, applyOwnTx, createSyncGuard } from './replay-guard.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
 
@@ -54,16 +55,37 @@ export function withWollet(fn) {
 const _ownTxRing = [];
 function noteOwnTx(finalized) {
   try {
-    const hex = finalized && finalized.toString ? String(finalized.toString()) : null;
+    const tx = ownTx(finalized);
+    const hex = tx && tx.toString ? String(tx.toString()) : null;
     if (!hex || !/^[0-9a-f]+$/i.test(hex)) return;
+    if (_ownTxRing.some((e) => e.hex === hex)) return;
     _ownTxRing.push({ hex, at: Date.now() });
     while (_ownTxRing.length > 32) _ownTxRing.shift();
   } catch {}
 }
-// Only those the scan has not returned: given a transaction the wollet already holds, the kit
-// makes spendable again a change output the leaf wallet or another device spent since
-// (vendor/own-txs.js).
-function reapplyOwnTxs() { reapplyUnseen(wollet, _ownTxRing, (hex) => new Transaction(hex)); }
+// Only those the scan has not returned, and never one whose coin another
+// transaction the wallet holds spends (vendor/own-txs.js replayPlan).
+function reapplyOwnTxs(w = wollet) { reapplyUnseen(w, _ownTxRing, (hex) => new Transaction(hex)); }
+
+// Rebuild the Sequentia wollet from empty into a fresh instance, swapping it in
+// only once the scan and replay complete. Runs inside sync()'s withWollet turn.
+async function rebuildFromEmpty() {
+  const w = new Wollet(network, signer.wpkhSlip77Descriptor());
+  const u = await client.fullScan(w);
+  if (u) w.applyUpdate(u);
+  try { reapplyOwnTxs(w); } catch {}
+  try { await idbPut(wolletKey(), null); await idbPut(wolletKey() + ':at', null); } catch {}
+  _cacheRestored = false; _cachePersisted = false;
+  wollet = w;
+}
+
+const _syncGuard = createSyncGuard({
+  getWollet: () => wollet,
+  ring: _ownTxRing,
+  toTx: (hex) => new Transaction(hex),
+  esploraUrl: ESPLORA,
+  rebuildFromEmpty,
+});
 
 // ---- IndexedDB scan-state cache (instant cold start) ----
 const IDB_NAME = 'swk-wallet', IDB_STORE = 'scan';
@@ -174,6 +196,8 @@ export async function openFromPhrase(phrase) {
   addrIndex = null;
   scannedOnce = false;
   _cacheRestored = false; _cachePersisted = false;
+  _ownTxRing.length = 0;
+  _syncGuard.reset();
   await restoreWolletState();
   // Restore the receive index across service-worker restarts: a fresh worker
   // otherwise serves addresses from the (possibly stale) restored scan view
@@ -200,6 +224,7 @@ export function closeWallet() {
   creditW = null; creditsOn = false;
   addrIndex = null; scannedOnce = false;
   _ownTxRing.length = 0;
+  _syncGuard.reset();
 }
 
 // ---- sync ----
@@ -209,10 +234,14 @@ export async function sync() {
   if (_syncing) return _syncing;   // coalesce concurrent callers into one pass
   _syncing = (async () => {
     try {
-      const upd = await withWollet(() => client.fullScan(wollet));
-      if (upd) {
-        await withWollet(async () => { wollet.applyUpdate(upd); reapplyOwnTxs(); });
-      }
+      await withWollet(async () => {
+        const upd = await client.fullScan(wollet);
+        if (upd) {
+          wollet.applyUpdate(upd);
+          try { reapplyOwnTxs(); } catch {}
+        }
+        await _syncGuard.afterScan(!!upd);
+      });
       if (creditsOn) {
         try {
           const cw = creditWollet();
@@ -400,6 +429,15 @@ export function isConfidentialAddress(text) {
 // Track a self-broadcast tx from another module (the DEX fill path).
 export function noteOwn(finalized) { noteOwnTx(finalized); }
 
+// Hold and note a self-broadcast Transaction (or finalized PSET) on the wallet.
+export function holdOwnTx(txOrPset, where = 'holdOwnTx') {
+  if (!wollet) return false;
+  const tx = ownTx(txOrPset);
+  const ok = applyOwnTx(wollet, tx, where);
+  noteOwnTx(tx);
+  return ok;
+}
+
 // ---- fee application (any-asset fees, open fee market) ----
 function applyFee(b, feeHex) {
   if (feeHex && feeHex !== POLICY_HEX) return b.feeRate(DEFAULT_FEERATE).feeAsset(new AssetId(feeHex), A.feeRateFor(feeHex));
@@ -544,8 +582,9 @@ export async function confirmSend(id) {
       const signed = signer.sign(e.pset);
       const finalized = wollet.finalize(signed);
       const t = await client.broadcast(finalized);
-      try { wollet.applyTransaction(finalized); } catch {}
-      noteOwnTx(finalized);
+      const tx = finalized.extractTx();
+      applyOwnTx(wollet, tx, 'confirmSend');
+      noteOwnTx(tx);
       return t;
     });
     sync().catch(() => {});
@@ -580,8 +619,9 @@ export async function sendToAddress({ chain, asset, amount, address }) {
     const signed = signer.sign(pset);
     const finalized = wollet.finalize(signed);
     const txid = await client.broadcast(finalized);
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    applyOwnTx(wollet, tx, 'sendToAddress');
+    noteOwnTx(tx);
     return { txid: txid.toString() };
   });
 }
@@ -605,9 +645,10 @@ export async function sweepCredit(asset, amount) {
     const signed = signer.sign(pset);
     const finalized = cw.finalize(signed);
     const txid = await client.broadcast(finalized);
-    try { cw.applyTransaction(finalized); } catch {}
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    applyOwnTx(cw, tx, 'sweepCredit(credit)');
+    applyOwnTx(wollet, tx, 'sweepCredit');
+    noteOwnTx(tx);
     return { txid: txid.toString() };
   });
 }
@@ -659,8 +700,9 @@ async function speedUpSeq(txid, targetKvb) {
     b = hex === POLICY_HEX ? b.feeRate(rate) : b.feeRate(rate).feeAsset(new AssetId(hex), A.feeRateFor(hex));
     const finalized = wollet.finalize(signer.sign(b.finish(wollet)));
     const child = (await client.broadcast(finalized)).toString();
-    try { wollet.applyTransaction(finalized); } catch {}
-    noteOwnTx(finalized);
+    const tx = finalized.extractTx();
+    applyOwnTx(wollet, tx, 'speedUpSeq');
+    noteOwnTx(tx);
     return { child, feeAsset: hex };
   });
 }
@@ -963,7 +1005,7 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
       // The wallet holds what it sent at once, and the own-tx ring keeps it: both
       // take the transaction (finalize answers a PSET).
       const tx = finalized.extractTx();
-      try { wollet.applyTransaction(tx); } catch {}
+      applyOwnTx(wollet, tx, 'broadcastRaw(pset)');
       noteOwnTx(tx);
       return { txid: txid.toString() };
     });
@@ -971,6 +1013,8 @@ export async function broadcastRaw({ chain, hex, psetB64 }) {
   return withWollet(async () => {
     const tx = new Transaction(hex);
     const txid = await client.broadcastTx(tx);
+    applyOwnTx(wollet, tx, 'broadcastRaw(hex)');
+    noteOwnTx(tx);
     return { txid: txid.toString() };
   });
 }

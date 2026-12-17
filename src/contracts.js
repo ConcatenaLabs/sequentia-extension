@@ -108,5 +108,14 @@ export async function signShown(prepared, shownDigest, { broadcastIt = true } = 
   const hex = sign(prepared.ctx, prepared.approval, { digest: shownDigest });
   if (!broadcastIt) return { hex };
   const txid = await broadcast(prepared.ctx, hex);
+  if (engine.getWollet()) {
+    await engine.withWollet(() => {
+      try {
+        engine.holdOwnTx(new lwk.Transaction(hex), 'contracts.signShown');
+      } catch (e) {
+        console.warn('[contracts] holdOwnTx failed:', (e && e.message) || e);
+      }
+    });
+  }
   return { txid, hex };
 }

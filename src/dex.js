@@ -24,6 +24,7 @@ import { settleFill as covSettleFill, planFillFromMatched } from '../vendor/cove
 import { makeCovenantHooks, revHexStr } from '../vendor/covenant-fill-host.js';
 import * as A from './assets.js';
 import * as engine from './engine.js';
+import { applyOwnTx } from './replay-guard.js';
 import { stripBip32 } from './psetbytes.js';
 import * as ln from './ln.js';
 import { BASE, ESPLORA, DEFAULT_FEERATE, EXCHANGE_RATE_SCALE } from './config.js';
@@ -189,8 +190,9 @@ export async function liftSameChain(o, q, fee, { mount = 'chain', confidential =
     const strippedB64 = stripBip32(signed.toString());
     const finalized = wollet.finalize(new Pset(strippedB64));
     const txid = await client.broadcast(finalized);
-    try { wollet.applyTransaction(finalized); } catch {}
-    engine.noteOwn(finalized);
+    const tx = finalized.extractTx();
+    applyOwnTx(wollet, tx, 'dex.liftSameChain');
+    engine.noteOwn(tx);
     return { transaction: strippedB64, txid: txid.toString() };
   });
   // lift resolves to the settled txid.
