@@ -10,13 +10,14 @@
 // "oamp:<assetId>" to distinguish enclave transfers from on-chain sends.
 
 import { openampComputeAid, enclaveSighash, decodeEnclaveSpend, Address } from '../pkg/lwk_wasm.js';
+import { schnorr } from '../vendor/btc.js';
 import { sha256 } from './btcsign.js';
 import { supervisionMessage, targetHash, PAUSE_TARGET } from './supervision.js';
 import { assertReadableSpendOutputs, summarizeSpendEffects } from './openamp-spend.js';
 import { OPENAMP, ESPLORA } from './config.js';
 import * as A from './assets.js';
 import { getSigner, getNetwork } from './engine.js';
-import { stGet, stSet } from './util.js';
+import { stGet, stSet, hexToBytes, bytesToHex } from './util.js';
 
 let OAMP_AID = '';
 let OAMP_XONLY = '';
@@ -147,14 +148,191 @@ async function resolvePrevouts(inputs) {
   return prevouts;
 }
 
-// Two-phase transfer. prepare: draft at the enclave, recompute + verify every
-// sighash locally, decode the real effects for the review. complete: sign the
-// LOCALLY RECOMPUTED digests and submit.
+// BIP341 NUMS internal key shared by every OpenAMP enclave taproot output (contract-v1 §4).
+const OAMP_NUMS_XONLY = '50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0';
+
+function oampParseAtoms(v) {
+  if (typeof v === 'bigint') return v >= 0n ? v : null;
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 0 ? BigInt(v) : null;
+  if (typeof v === 'string' && /^\d+$/.test(v)) return BigInt(v);
+  return null;
+}
+
+function oampExpectedConvertAtoms(assetId) {
+  const a = oampAssets ? oampAssets[assetId] : null;
+  const raw = a && a.rules ? a.rules.fee_convert_atoms : undefined;
+  if (raw !== undefined && raw !== null && raw !== '') {
+    const n = oampParseAtoms(raw);
+    if (n !== null) return n;
+  }
+  return 1n;
+}
+
+function oampTaggedHash(tag, ...chunks) {
+  const th = sha256(new TextEncoder().encode(tag));
+  let len = th.length * 2;
+  for (const c of chunks) len += c.length;
+  const buf = new Uint8Array(len);
+  buf.set(th, 0);
+  buf.set(th, th.length);
+  let off = th.length * 2;
+  for (const c of chunks) { buf.set(c, off); off += c.length; }
+  return sha256(buf);
+}
+
+function oampBigBE(b) {
+  let n = 0n;
+  for (const x of b) n = (n << 8n) | BigInt(x);
+  return n;
+}
+
+// Derive and authenticate an OpenAMP enclave output script locally from its transfer leaf,
+// control block, and expected holder x-only pubkey (NUMS internal key, leaf version 0xc4,
+// CheckSigPair(userX, policyX), optional 32-byte clawback sibling hash).
+export function deriveEnclave(leafHex, controlHex, expectedXonly) {
+  const lh = String(leafHex || '');
+  const ch = String(controlHex || '');
+  if (!/^[0-9a-f]+$/i.test(lh) || !/^[0-9a-f]+$/i.test(ch)) {
+    throw new Error('enclave transfer leaf or control block is not valid hex');
+  }
+  const leaf = hexToBytes(lh);
+  const cb = hexToBytes(ch);
+  if (leaf.length !== 68 || leaf[0] !== 0x20 || leaf[33] !== 0xad || leaf[34] !== 0x20 || leaf[67] !== 0xac) {
+    throw new Error('enclave transfer leaf has an unexpected script layout');
+  }
+  const userX = bytesToHex(leaf.slice(1, 33));
+  if (userX !== String(expectedXonly || '').toLowerCase()) {
+    throw new Error('enclave transfer leaf does not commit to your enclave pubkey');
+  }
+  const policyX = bytesToHex(leaf.slice(35, 67));
+  if (cb.length !== 33 && cb.length !== 65) {
+    throw new Error('enclave control block has an unexpected length');
+  }
+  if ((cb[0] & 0xfe) !== 0xc4) {
+    throw new Error('enclave control block has an invalid leaf version');
+  }
+  const parity = cb[0] & 1;
+  const internal = cb.slice(1, 33);
+  if (bytesToHex(internal) !== OAMP_NUMS_XONLY) {
+    throw new Error('enclave control block does not use the NUMS internal key');
+  }
+  let root = oampTaggedHash('TapLeaf/elements', Uint8Array.of(0xc4, leaf.length), leaf);
+  let clawSibling = '';
+  if (cb.length === 65) {
+    const sib = cb.slice(33, 65);
+    clawSibling = bytesToHex(sib);
+    let cmp = 0;
+    for (let i = 0; i < 32; i++) { if (root[i] !== sib[i]) { cmp = root[i] - sib[i]; break; } }
+    root = cmp <= 0
+      ? oampTaggedHash('TapBranch/elements', root, sib)
+      : oampTaggedHash('TapBranch/elements', sib, root);
+  }
+  const P = schnorr.utils.lift_x(oampBigBE(internal));
+  const tw = oampBigBE(oampTaggedHash('TapTweak/elements', internal, root));
+  if (tw <= 0n || tw >= schnorr.Point.Fn.ORDER) {
+    throw new Error('enclave taproot tweak out of range');
+  }
+  const { x, y } = P.add(schnorr.Point.BASE.multiply(tw)).toAffine();
+  if (Number(y & 1n) !== parity) {
+    throw new Error('enclave control block parity disagrees with derived output key');
+  }
+  return { script: '5120' + x.toString(16).padStart(64, '0'), policyX, clawSibling };
+}
+
+// Derive a holder's enclave scriptPubKey locally from their x-only pubkey and the asset's
+// authenticated policy key and optional clawback sibling hash.
+export function buildEnclaveScript(userXonly, policyX, clawSibling) {
+  const u = String(userXonly || '').toLowerCase();
+  const p = String(policyX || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(u) || !/^[0-9a-f]{64}$/.test(p)) {
+    throw new Error('invalid enclave pubkey');
+  }
+  const leaf = hexToBytes('20' + u + 'ad20' + p + 'ac');
+  const internal = hexToBytes(OAMP_NUMS_XONLY);
+  let root = oampTaggedHash('TapLeaf/elements', Uint8Array.of(0xc4, leaf.length), leaf);
+  if (clawSibling) {
+    if (!/^[0-9a-f]{64}$/i.test(String(clawSibling))) throw new Error('invalid clawback sibling hash');
+    const sib = hexToBytes(String(clawSibling));
+    let cmp = 0;
+    for (let i = 0; i < 32; i++) { if (root[i] !== sib[i]) { cmp = root[i] - sib[i]; break; } }
+    root = cmp <= 0
+      ? oampTaggedHash('TapBranch/elements', root, sib)
+      : oampTaggedHash('TapBranch/elements', sib, root);
+  }
+  const P = schnorr.utils.lift_x(oampBigBE(internal));
+  const tw = oampBigBE(oampTaggedHash('TapTweak/elements', internal, root));
+  if (tw <= 0n || tw >= schnorr.Point.Fn.ORDER) {
+    throw new Error('enclave taproot tweak out of range');
+  }
+  const { x } = P.add(schnorr.Point.BASE.multiply(tw)).toAffine();
+  return '5120' + x.toString(16).padStart(64, '0');
+}
+
+// Verify the decoded effects of a wallet-initiated OpenAMP transfer draft before offering
+// confirmation or signing. Returns a reason string if invalid, or null if valid.
+export function transferProblem(effects, { assetId, atoms, convertAtoms = 0n, maxConvertAtoms = 0n, self = false, recipientScript = '' }) {
+  if (!effects || !Array.isArray(effects.outputs)) return 'transfer draft outputs could not be decoded';
+  if (effects.any_confidential) return 'transfer draft contains confidential outputs the wallet cannot decode';
+  const reqAtoms = oampParseAtoms(atoms);
+  if (reqAtoms == null || reqAtoms <= 0n) return 'transfer draft has an invalid requested amount';
+  const conv = convertAtoms == null ? 0n : oampParseAtoms(convertAtoms);
+  if (conv == null) return 'transfer draft has an invalid converted fee';
+  const maxConv = maxConvertAtoms == null ? 0n : oampParseAtoms(maxConvertAtoms);
+  if (maxConv == null) return 'transfer draft has an invalid expected converted fee';
+  if (conv > maxConv) return 'transfer draft converted fee exceeds the expected fee';
+  const aid = String(assetId).toLowerCase();
+  for (const o of effects.outputs) {
+    if (o.asset == null || o.value == null) return 'transfer draft contains an unreadable output';
+    if (oampParseAtoms(o.value) == null) return 'transfer draft contains an invalid output amount';
+    if (o.is_fee && String(o.asset).toLowerCase() === aid) return 'transfer draft puts the restricted asset in a fee output';
+  }
+  const mineIn = (effects.inputs || []).filter((i) => i.mine);
+  if (!mineIn.length) return 'transfer draft spends none of your enclave outputs';
+  let myIn = 0n;
+  for (const i of mineIn) {
+    if (i.asset == null || i.value == null) return 'transfer draft spends an unreadable input';
+    const iv = oampParseAtoms(i.value);
+    if (iv == null) return 'transfer draft spends an input with an invalid amount';
+    if (String(i.asset).toLowerCase() !== aid) return 'transfer draft spends an input of another asset';
+    myIn += iv;
+  }
+  if (myIn <= 0n) return 'transfer draft spends zero of your enclave asset';
+  const wantRecip = String(recipientScript || '').toLowerCase();
+  if (!self && !/^[0-9a-f]{68}$/.test(wantRecip)) return 'recipient enclave script could not be verified';
+  let myOut = 0n;
+  let recipOut = 0n;
+  let otherRestrictedOut = 0n;
+  for (const o of effects.outputs) {
+    if (o.is_fee) continue;
+    if (String(o.asset).toLowerCase() !== aid) continue;
+    const v = oampParseAtoms(o.value);
+    const spk = String(o.script || '').toLowerCase();
+    if (o.mine) myOut += v;
+    else if (!self && spk === wantRecip) recipOut += v;
+    else otherRestrictedOut += v;
+  }
+  const maxOut = (self ? 0n : reqAtoms) + conv;
+  if (myIn - myOut > maxOut) return 'transfer draft spends more of your asset than the transfer and fee';
+  if (self) {
+    if (myOut < reqAtoms) return 'transfer draft does not return the requested amount to your enclave';
+  } else {
+    if (recipOut < reqAtoms) return 'transfer draft does not pay the requested amount to the verified recipient';
+    if (recipOut > reqAtoms + conv) return 'transfer draft overpays the verified recipient beyond the transfer and fee';
+  }
+  if (otherRestrictedOut > conv) return 'transfer draft diverts restricted asset to an unverified script';
+  return null;
+}
+
+// Two-phase transfer. prepare: draft at the enclave, verify sender/recipient
+// enclave scripts locally, recompute + verify every sighash locally, decode the
+// real effects for the review. complete: sign the LOCALLY RECOMPUTED digests
+// and submit.
 const drafts = new Map();
 let draftSeq = 0;
 
 export async function prepareTransfer(assetId, recipientAid, atomsStr) {
   if (!OAMP_AID) throw new Error('OpenAMP identity is not registered');
+  if (!OAMP_XONLY || !/^[0-9a-f]{64}$/i.test(OAMP_XONLY)) throw new Error('local enclave pubkey is unavailable');
   const atoms = BigInt(atomsStr);
   if (atoms <= 0n) throw new Error('amount must be greater than zero');
   if (atoms > 0x7fffffffffffffffn) throw new Error('amount exceeds the protocol maximum');
@@ -163,28 +341,92 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
   const body = '{"asset":' + JSON.stringify(assetId) + ',"sender_aid":' + JSON.stringify(OAMP_AID) +
     ',"recipient_aid":' + JSON.stringify(recipientAid) + ',"atoms":' + atoms.toString() + ',"fee_mode":"convert"}';
   const draft = await oampFetch('/v1/transfers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-  if (!draft || !draft.tx || !Array.isArray(draft.to_sign)) throw new Error('malformed transfer draft');
+  if (!draft || !draft.tx || !Array.isArray(draft.to_sign) || !draft.to_sign.length) throw new Error('malformed transfer draft');
   const probe = decodeEnclaveSpend(draft.tx, [], []);
   assertReadableSpendOutputs(probe);
   const addr = await oampFetch('/v1/users/' + encodeURIComponent(OAMP_AID) + '/address?asset=' + encodeURIComponent(assetId));
-  const leaf = addr.transfer_leaf, control = addr.transfer_control, myScript = addr.script_pubkey;
+  const leaf = addr.transfer_leaf, control = addr.transfer_control;
   if (!leaf || !control) throw new Error('enclave address is missing the transfer leaf/control');
+  const myEnclave = deriveEnclave(leaf, control, OAMP_XONLY);
+  if (addr.script_pubkey && String(addr.script_pubkey).toLowerCase() !== myEnclave.script) {
+    throw new Error('enclave script_pubkey does not match locally derived enclave script');
+  }
   const prevouts = await resolvePrevouts(probe.inputs || []);
+  const signIdx = new Set();
+  for (const s of draft.to_sign) {
+    const idx = Number(s.input);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= prevouts.length) {
+      throw new Error('input ' + s.input + ' is not an input of this transaction');
+    }
+    if (signIdx.has(idx)) throw new Error('to_sign contains duplicate input ' + idx);
+    signIdx.add(idx);
+    if (String(prevouts[idx].script || '').toLowerCase() !== myEnclave.script) {
+      throw new Error('input ' + idx + ' prevout script does not match your enclave script');
+    }
+  }
+  // Derive and verify the recipient's enclave script against recipientAid and our authenticated asset tree.
+  const recipAidNorm = String(recipientAid || '').trim().toLowerCase();
+  const isSelf = recipAidNorm === String(OAMP_AID).toLowerCase();
+  let recipientScript;
+  if (isSelf) {
+    recipientScript = myEnclave.script;
+  } else {
+    const rAddr = await oampFetch('/v1/users/' + encodeURIComponent(recipientAid) + '/address?asset=' + encodeURIComponent(assetId));
+    const hasAddrPub = !!(rAddr && rAddr.user_pubkey != null && String(rAddr.user_pubkey).trim() !== '');
+    const addrPub = hasAddrPub ? String(rAddr.user_pubkey).trim().toLowerCase() : '';
+    const hasAddrScript = !!(rAddr && rAddr.script_pubkey != null && String(rAddr.script_pubkey).trim() !== '');
+    const addrScript = hasAddrScript ? String(rAddr.script_pubkey).trim().toLowerCase() : '';
+    let rPub = addrPub;
+    let aidOk = /^[0-9a-f]{64}$/.test(rPub) && openampComputeAid([rPub]) === recipAidNorm;
+    if (!aidOk) {
+      const rUser = await oampFetch('/v1/users/' + encodeURIComponent(recipientAid));
+      const pubs = Array.isArray(rUser && rUser.pubkeys) ? rUser.pubkeys.map((p) => String(p || '').toLowerCase()) : [];
+      if (pubs.length && pubs.every((p) => /^[0-9a-f]{64}$/.test(p)) && openampComputeAid(pubs) === recipAidNorm) {
+        if (hasAddrPub) {
+          if (!pubs.includes(addrPub)) throw new Error('recipient user_pubkey is not a member of recipient AID');
+          rPub = addrPub;
+          aidOk = true;
+        } else {
+          if (pubs.length > 1 && !hasAddrScript) {
+            throw new Error('multi-key recipient address is missing user_pubkey and script_pubkey');
+          }
+          rPub = pubs[0];
+          aidOk = true;
+        }
+      }
+    }
+    if (!aidOk) throw new Error('recipient pubkey could not be verified against recipient AID');
+    recipientScript = buildEnclaveScript(rPub, myEnclave.policyX, myEnclave.clawSibling);
+    if (hasAddrScript && addrScript !== recipientScript) {
+      throw new Error('recipient script_pubkey does not match locally derived enclave script');
+    }
+  }
   const genesis = getNetwork().genesisBlockHash();
   const localDigests = {};
   const signedIndices = [];
   for (const s of draft.to_sign) {
     const idx = Number(s.input);
-    if (!Number.isInteger(idx) || idx < 0 || idx >= (probe.inputs || []).length) {
-      throw new Error('input ' + s.input + ' is not an input of this transaction');
-    }
     const local = enclaveSighash(draft.tx, idx, prevouts, leaf, control, genesis);
-    if (String(local).toLowerCase() !== String(s.sighash || '').toLowerCase())
+    if (String(local).toLowerCase() !== String(s.sighash || '').toLowerCase()) {
       throw new Error('sighash mismatch at input ' + idx + '; refusing to sign');
+    }
     localDigests[idx] = local;
     signedIndices.push(idx);
   }
-  const effects = decodeEnclaveSpend(draft.tx, prevouts, [myScript]);
+  const effects = decodeEnclaveSpend(draft.tx, prevouts, [myEnclave.script]);
+  const spentSet = new Set(effects.my_inputs_spent || []);
+  if (spentSet.size !== signIdx.size || [...signIdx].some((i) => !spentSet.has(i))) {
+    throw new Error('signed inputs do not match your spent enclave inputs; refusing to sign');
+  }
+  const problem = transferProblem(effects, {
+    assetId,
+    atoms,
+    convertAtoms: draft.convert_atoms ?? 0n,
+    maxConvertAtoms: oampExpectedConvertAtoms(assetId),
+    self: isSelf,
+    recipientScript,
+  });
+  if (problem) throw new Error(problem + '; refusing to sign');
   const summary = summarizeSpendEffects(effects, {
     leaf: 'transfer',
     signedInputs: signedIndices,
@@ -200,9 +442,9 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
     (sum, f) => (f.asset.toLowerCase() === assetKey ? sum + BigInt(f.value) : sum),
     0n,
   );
-  const decodedConvertAtoms = assetNetOutflow > atoms + assetExplicitFee
-    ? assetNetOutflow - atoms - assetExplicitFee
-    : 0n;
+  const decodedConvertAtoms = isSelf
+    ? assetNetOutflow
+    : (assetNetOutflow > atoms + assetExplicitFee ? assetNetOutflow - atoms - assetExplicitFee : 0n);
   const decodedNetworkFee = summary.fees.length === 1
     ? summary.fees[0].value
     : summary.fees.length > 1

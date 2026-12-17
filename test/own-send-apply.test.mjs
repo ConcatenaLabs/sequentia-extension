@@ -830,3 +830,149 @@ test('rebuildFromEmpty aborts before second idbPut if wallet switches mid-persis
     'second idbPut (:at) was skipped after wallet generation changed',
   );
 });
+
+test('wallet switch while withWollet is busy aborts queued sendToAddress and makeLiveCovenantHooks before signing or broadcasting', async () => {
+  const { addr0 } = await openFundedWallet(100_000_000n, '4d');
+  const dex = await import('../src/dex.js');
+  const { planPlaceOrder, buildCovenantTerms } = await import('../vendor/covenant-order.js');
+
+  // Move 80M of Wallet 1's balance to a blinded output so prepareCovenantFill plans an
+  // automatic explicitizing self-transfer via engine.sendToAddress.
+  const blindedAddr = engine.currentAddress(true).address;
+  await engine.sendToAddress({ chain: 'seq', asset: policy, amount: '80000000', address: blindedAddr });
+
+  const assetADisplay = 'aa'.repeat(32);
+  const covTxid = '56'.repeat(32);
+  const plan = planPlaceOrder({
+    assetA: assetADisplay,
+    assetB: revHex(policy),
+    sellAtoms: 10_000n,
+    rateNum: 3_000n,
+    rateDen: 1n,
+    minLot: 1_000n,
+    expiryLocktime: 500_000_000,
+    makerProg: '22'.repeat(32),
+    makerX: '33'.repeat(32),
+  });
+  const covenant = buildCovenantTerms(plan.order, covTxid, 0, plan.tap);
+  const hexToB64 = (h) => Buffer.from(h, 'hex').toString('base64');
+  const relayCovenant = {
+    ...covenant,
+    maker_prog: hexToB64(covenant.maker_prog),
+    maker_x: hexToB64(covenant.maker_x),
+    internal_key: hexToB64(covenant.internal_key),
+    merkle_path: covenant.merkle_path.map(hexToB64),
+  };
+  const offer = {
+    offer_id: 'cov-offer-queued-switch',
+    pair: assetADisplay + '/' + policy,
+    offer_asset: assetADisplay,
+    want_asset: policy,
+    base_amount: '10000',
+    offer_amount: '10000',
+    want_amount: '30000000',
+    covenant: relayCovenant,
+  };
+  mockChain.txJsonById.set(covTxid, {
+    txid: covTxid,
+    vout: [{ value: 10000, asset: assetADisplay, scriptpubkey: plan.spkHex }],
+  });
+  mockChain.extraFetch = async (u, _opts, respond) => {
+    if (u.includes('/orderbook')) return respond(JSON.stringify({ offers: [offer] }), 200);
+    return null;
+  };
+
+  const prep = await dex.prepareOnchainFill({
+    mount: 'chain',
+    base: assetADisplay,
+    quote: policy,
+    offerId: offer.offer_id,
+    takeBase: '10000',
+  });
+  assert.match(prep.display.detail, /automatic self-transfer/);
+
+  // Create live covenant hooks + a pre-built tx for Wallet 1 before switching.
+  const hooks = dex.makeLiveCovenantHooks({
+    receiveAddress: () => addr0,
+    fee: { asset: policy, atoms: '500' },
+    where: 'dex.covenantFill',
+  });
+  const w1 = engine.getWollet();
+  const s1 = engine.getSigner();
+  const prebuiltPset = net.txBuilder()
+    .addExplicitRecipient(new lwk.Address(externalAddr), 5_000_000n, net.policyAsset())
+    .feeRate(100)
+    .finish(w1);
+  const prebuiltHex = w1.finalize(s1.sign(prebuiltPset)).extractTx().toString();
+
+  // Hold the withWollet queue busy so prep.exec() passes its outer gen check and queues
+  // sendToAddress behind our busy task.
+  let releaseBusy;
+  let busyEntered;
+  const enteredPromise = new Promise((r) => { busyEntered = r; });
+  const busyGate = new Promise((r) => { releaseBusy = r; });
+  const busyTask = engine.withWollet(async () => {
+    busyEntered();
+    await busyGate;
+  });
+  await enteredPromise;
+
+  const execPromise = prep.exec();
+  // Let exec() pass its outer gen check and enqueue sendToAddress's withWollet callback.
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Switch to OTHER_MNEMONIC and fund it directly on the wollet so an unguarded sendToAddress
+  // WOULD build, sign, and broadcast from Wallet 2 once busyGate opens!
+  await engine.openFromPhrase(OTHER_MNEMONIC);
+  const w2 = engine.getWollet();
+  const w2Addr0 = w2.address(0).address().toUnconfidential();
+  const w2Spk = Buffer.from(w2Addr0.scriptPubkey().bytes()).toString('hex');
+  const w2FundHex = makeFundingHex(policy, w2Spk, 100_000_000n, '4e');
+  const w2FundTx = new lwk.Transaction(w2FundHex);
+  const w2FundTxid = w2FundTx.txid().toString();
+  mockChain.addTx(w2Addr0.toString(), w2FundTxid, w2FundHex);
+  const w2Upd = await engine.getClient().fullScan(w2);
+  if (w2Upd) w2.applyUpdate(w2Upd);
+  assert.equal(engine.utxosSerialized().length, 1);
+
+  const broadcastsBefore = mockChain.broadcasts.length;
+  releaseBusy();
+  await busyTask;
+
+  await assert.rejects(
+    () => execPromise,
+    /Wallet changed while send was queued/,
+    'queued sendToAddress aborts before signing or broadcasting after wallet switch',
+  );
+  assert.equal(mockChain.broadcasts.length, broadcastsBefore, 'no tx broadcast from wrong wallet');
+  assert.ok(
+    engine.utxosSerialized().some((u) => u.txid === w2FundTxid),
+    'Wallet 2 UTXO was never spent by stale queued sendToAddress',
+  );
+
+  // Stale makeLiveCovenantHooks must also refuse buildCovenantFillTx (via wollet/mnemonic getter)
+  // AND broadcast BEFORE touching network or signing from Wallet 2.
+  const dummyRecipe = {
+    covenantTxid: covTxid,
+    covenantVout: 0,
+    covenantAsset: assetADisplay,
+    creditAsset: revHex(policy),
+    creditValue: '30000000',
+    creditProg: '22'.repeat(32),
+    covenantLocked: '10000',
+    fillLeafHex: '51',
+    controlBlockHex: 'c4' + '11'.repeat(32),
+    partial: false,
+  };
+  await assert.rejects(
+    () => hooks.buildCovenantFillTx(dummyRecipe),
+    /Wallet changed during covenant fill/,
+    'makeLiveCovenantHooks wollet/mnemonic getters refuse build/sign after wallet switch',
+  );
+  await assert.rejects(
+    () => hooks.broadcast(prebuiltHex),
+    /Wallet changed during covenant fill/,
+    'makeLiveCovenantHooks broadcast aborts before POST /tx after wallet switch',
+  );
+  assert.equal(mockChain.broadcasts.length, broadcastsBefore, 'hooks.broadcast never posted tx after wallet switch');
+});

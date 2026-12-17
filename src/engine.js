@@ -707,9 +707,17 @@ export function dropPrepared(id) { prepared.delete(id); }
 
 // Send used by Lightning channel funding (no review modal — the LN flow shows
 // its own progress). chain 'btc' | 'seq'.
-export async function sendToAddress({ chain, asset, amount, address }) {
+export async function sendToAddress({ chain, asset, amount, address, expectedGen: optExpectedGen }, expectedGenArg = null) {
+  const expectedGen = optExpectedGen != null ? optExpectedGen : expectedGenArg;
+  if (expectedGen != null && _walletGen !== expectedGen) {
+    throw new Error('Wallet changed while send was queued');
+  }
   if (chain === 'btc') {
+    if (!btcW) throw new Error('wallet is locked');
     const p = await btcW.prepare(mnemonic, address, BigInt(amount), BTC_FEERATE);
+    if (expectedGen != null && _walletGen !== expectedGen) {
+      throw new Error('Wallet changed while send was queued');
+    }
     const txid = await btcW.broadcast(p.hex);
     return { txid: String(txid) };
   }
@@ -721,10 +729,17 @@ export async function sendToAddress({ chain, asset, amount, address }) {
   // must never need a different one; movability is gated on it being priced).
   b = applyFee(b, asset);
   return withWollet(async () => {
+    if (expectedGen != null && _walletGen !== expectedGen) {
+      throw new Error('Wallet changed while send was queued');
+    }
+    if (!wollet || !signer) throw new Error('wallet is locked');
     const gen = _walletGen;
     const pset = b.finish(wollet);
     const signed = signer.sign(pset);
     const finalized = wollet.finalize(signed);
+    if (expectedGen != null && _walletGen !== expectedGen) {
+      throw new Error('Wallet changed while send was queued');
+    }
     const txid = await client.broadcast(finalized);
     holdOwnTx(finalized, 'sendToAddress', gen);
     return { txid: txid.toString() };

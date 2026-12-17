@@ -193,7 +193,7 @@ export function buildOpenampSpendDisplay(origin, review, assetMeta) {
 
   let deltas = [];
   if (claw) {
-    const seizedList = hasSeized && review.seized.length
+    const seizedList = hasSeized
       ? review.seized
       : [...(hasReceived ? review.received : []), ...(hasLeaving ? review.leaving : [])];
     if (seizedList.length) {

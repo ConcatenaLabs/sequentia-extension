@@ -213,11 +213,16 @@ export function makeLiveCovenantHooks({
   where = 'covenant',
   gen = engine.getWalletGen(),
 }) {
+  const assertGen = () => {
+    if (engine.getWalletGen() !== gen) {
+      throw new Error('Wallet changed during covenant fill');
+    }
+  };
   const ctx = {
     wasm: wasmMod,
-    get wollet() { return engine.getWollet(); },
+    get wollet() { assertGen(); return engine.getWollet(); },
     get network() { return engine.getNetwork(); },
-    get mnemonic() { return engine.getMnemonic(); },
+    get mnemonic() { assertGen(); return engine.getMnemonic(); },
     esploraFetch: (path, init) => fetch(ESPLORA + path, init),
     receiveAddress,
     fee,
@@ -228,6 +233,7 @@ export function makeLiveCovenantHooks({
   return {
     ...base,
     broadcast: async (rawHex) => {
+      assertGen();
       const res = await ctx.esploraFetch('/tx', { method: 'POST', body: rawHex });
       const txt = (await res.text()).trim();
       if (!res.ok) throw new Error(`broadcast failed: ${txt}`);
@@ -374,7 +380,7 @@ async function prepareCovenantFill(o, takeBase) {
         throw new Error('Wallet changed while approval was pending');
       }
       say('Making your blinded ' + A.assetMeta(e.asset).ticker + ' spendable for the fill…');
-      await engine.sendToAddress({ chain: 'seq', asset: e.asset, amount: e.amount.toString(), address: transparentAddr });
+      await engine.sendToAddress({ chain: 'seq', asset: e.asset, amount: e.amount.toString(), address: transparentAddr }, gen);
     }
     const res = await engine.withWollet(async () => {
       if (!engine.getWollet() || engine.getWalletGen() !== gen) throw new Error('the wallet was locked or switched');
