@@ -1,6 +1,9 @@
 # The Sequentia website provider protocol
 
-The extension injects `window.sequentia` into every page. Websites (for
+The extension injects `window.sequentia` into HTTPS pages and local development
+pages (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) that run in a
+secure context with a non-opaque origin; plain HTTP remote pages and sandboxed
+`"null"` origins do not receive or reach the provider. Websites (for
 example the SeqDEX site at https://sequentiatestnet.com/dex/) use it to
 connect to the user's wallet, read balances, and request signatures. There is
 no other wallet-to-site channel: sites never see the mnemonic, never sign
@@ -178,13 +181,20 @@ spends that coin too, cancels the order. For a declared type the approval shows 
 coin the signature spends and the one payment it covers, and says in words what
 can still change after signing. **You send** is everything that leaves the
 wallet, its part of the fee included, and **You receive** what reaches it:
-absolute amounts that count only payments every signature covers. The **Network
-fee** rows state the fee the signatures cover, one row per asset, never who pays
-it: "for the whole transaction" only when the signatures cover every output, "in
-the one payment your signature covers" when one signature covers only the fee
-output, "not covered by your signature: whoever completes the transaction sets
-it" when they cover no fee output, and "none: this transaction pays no network
-fee" when they cover every output and none is a fee. A lock time is named only
+absolute amounts that count only payments every signature covers. When the
+signatures cover every output, each covered payment that does not return to the
+wallet (and is not a fee output) is listed as a **Payment** row with its amount,
+asset, and destination address — or stating when its amount, asset, or address
+cannot be read (zero-value data records are listed as **Data**). Amounts of an
+asset the wallet has no name for are shown in smallest units with 3-digit space
+grouping. The **Network fee** rows state the fee the signatures cover, one row
+per asset, never who pays it: "for the whole transaction" only when the
+signatures cover every output (saying whether the wallet's part is in **You
+send**, taken out of **You receive**, or leaves the wallet's balance in that
+asset unchanged), "in the one payment your signature covers" when one signature
+covers only the fee output, "not covered by your signature: whoever completes
+the transaction sets it" when they cover no fee output, and "none: this
+transaction pays no network fee" when they cover every output and none is a fee. A lock time is named only
 when a node enforces it, that is when every signature commits to a sequence that
 is not final; a relative lock on a coin the wallet signs is named too (the
 transaction cannot confirm until so many blocks, or about so long, after that

@@ -1062,14 +1062,14 @@ function kitWords(f) {
 }
 
 // The address an output's script pays, on this chain (the wallet's own address
-// gives the human-readable part), or the script itself when it is no address.
+// gives the human-readable part), or null when it is no address.
 export function scriptAddress(scriptHex) {
   try {
     const hrp = String(currentAddress(false).address).split('1')[0];
     const net = { bech32: hrp, pubKeyHash: 0x6f, scriptHash: 0xc4, wif: 0xef };
     const bytes = Uint8Array.from(String(scriptHex).match(/../g) || [], (h) => parseInt(h, 16));
     return btc.Address(net).encode(btc.OutScript.decode(bytes));
-  } catch { return 'the script ' + scriptHex; }
+  } catch { return null; }
 }
 
 export function signMessage(message) {
