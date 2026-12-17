@@ -26,6 +26,7 @@ import * as siteTrade from './site-trade.js';
 import { ORDER_FEATURES } from './market-plan.js';
 import { requestApproval } from './approvals.js';
 import { approvalLines } from './psetscope.js';
+import { isAllowedDappOrigin } from './origin.js';
 
 // ---- pending approvals (src/approvals.js) ----
 export { pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed, originGone } from './approvals.js';
@@ -76,7 +77,7 @@ async function userTrades() {
 
 // ---- the method table ----
 export async function handleDappRequest(origin, method, params = {}) {
-  if (!origin || !/^https?:\/\//.test(origin)) throw new Error('bad origin');
+  if (!isAllowedDappOrigin(origin)) throw new Error('bad origin');
 
   switch (method) {
     case 'getCapabilities':

@@ -22,6 +22,7 @@ import { attributeStakingRewards, planRewardBatches, decideRewardConversion,
 import { btc as btcLib } from './vendor/btc.js';
 import * as perms from './src/permissions.js';
 import * as router from './src/provider-router.js';
+import { dappOriginFromSender } from './src/origin.js';
 import * as leaves from './src/leaves.js';
 import * as dm from './src/default-mode.js';
 import * as lnToArk from './src/ln-to-ark.js';
@@ -74,9 +75,11 @@ try { chrome.tabs.onRemoved.addListener((tabId) => { router.approvalTabClosed(ta
 const dappPorts = new Map();   // origin -> Set<Port>
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === 'seq-dapp') {
-    let origin = '';
-    try { origin = new URL(port.sender.url).origin; } catch {}
-    if (!origin) return;
+    const origin = dappOriginFromSender(port.sender);
+    if (!origin) {
+      try { port.disconnect(); } catch {}
+      return;
+    }
     if (!dappPorts.has(origin)) dappPorts.set(origin, new Set());
     dappPorts.get(origin).add(port);
     // Long-lived request channel: sendMessage response callbacks die at
@@ -105,6 +108,10 @@ chrome.runtime.onConnect.addListener((port) => {
   // 'seq-ui' ports keep the service worker alive while the popup is open; no messages flow
   // over them. While one is open the leaf host reads the wallet's channels fast.
   if (port.name === 'seq-ui') {
+    if (!port.sender || port.sender.id !== chrome.runtime.id || (port.sender.url && !port.sender.url.startsWith('chrome-extension://'))) {
+      try { port.disconnect(); } catch {}
+      return;
+    }
     uiPorts++;
     leaves.tellInUse(true).catch(() => {});
     port.onDisconnect.addListener(() => { uiPorts = Math.max(0, uiPorts - 1); if (!uiPorts) leaves.tellInUse(false).catch(() => {}); });
@@ -875,8 +882,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
       if (msg && msg.scope === 'dapp') {
-        let origin = '';
-        try { origin = new URL(sender.url).origin; } catch {}
+        const origin = dappOriginFromSender(sender);
+        if (!origin) throw new Error('bad origin');
         const result = await router.handleDappRequest(origin, msg.method, msg.params || {});
         sendResponse({ ok: true, result });
         return;
