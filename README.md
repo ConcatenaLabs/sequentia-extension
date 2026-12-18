@@ -340,13 +340,30 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
 
 ## Development
 
+See [doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) for design principles, runtime
+and concurrency invariants, vendoring rules, endpoint conventions, and known
+limitations.
+
 - Plain ES modules, no bundler, no framework (same constraint as the web
   wallet). The background service worker owns wallet state and routing; the
   popup and approval pages are thin RPC clients; long Lightning and DEX jobs
   run in a persistent offscreen document so a service-worker death cannot
-  lose their outcome.
+  lose their outcome. On every version bump, keep `OFFSCREEN_BUILD` on the
+  first line of `offscreen.js` equal to `manifest.json`'s `version`
+  (`test/offscreen-stamp.test.mjs`).
 - Tests: `node --test 'test/*.test.mjs'` (CI runs them on every pull request and on
-  `master`: `.github/workflows/tests.yml`)
+  `master`: `.github/workflows/tests.yml`). This includes
+  `test/modules-parse.test.mjs`, which parses every module and links the import
+  graph from each entry point so missing exports (for instance after rebuilding
+  `pkg/`) fail immediately instead of breaking the service worker.
+- A site's `signPset` across hash types on a private chain (signed as shown or
+  refused before any approval, and a resting order completed by a second
+  party): `SEQUENTIAD=/path/to/sequentiad PORT_BASE=… [CHROME=/path/to/chrome]
+  node test/regtest/signpset-scope.mjs [evidence-dir]`. The same from a real
+  page in headless Chromium with approvals read and clicked in the extension's
+  approval window: `CHROME=/path/to/chrome SEQUENTIAD=/path/to/sequentiad
+  SEQOBD=/path/to/seqobd node test/regtest/signpset-browser.mjs <evidence-dir>
+  <work-dir>`.
 - Staking against a private chain: `SEQUENTIAD=/path/to/sequentiad node
   test/regtest/stake-records.mjs block-one` (and `fork`) starts a regtest
   node, serves it through a small esplora stand-in (`test/regtest/esplora-shim.mjs`),
@@ -430,6 +447,11 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   through the approval window, and hears the events; every step is a DOM assertion and a screenshot, every console line of
   the extension's contexts is logged, and an error from any of them fails the
   drive.
+- Every coin home with the operator unreachable on the live testnet, through
+  the web wallet's `tooling/live-proxy.mjs --cors` (`--refuse /arca` for the
+  outage): `CHROME=/path/to/chrome PROXY=http://127.0.0.1:18796 node
+  test/leaves/outage-drive.mjs <work> setup|receive|settle|drill|home` (see the
+  script header for step order and arguments).
 - What default mode shows of a vesting holding on the live network, read only:
   `CHROME=… PHRASE_FILE=… ASSET=<hex> TICKER=EURX AMOUNT=0.05 node
   test/leaves/vesting-live-check.mjs <evidence-dir> <work-dir>` imports the
@@ -539,6 +561,10 @@ git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background
   (`NAME_WAIT_MS`, ten minutes by default). `BEFORE=1` only takes the receive screen. `WORD_NAME=1` takes the name with **Get a name**
   and checks it is shown with a capital for each word and read back from the QR code in lower case.
   `ONLY_A=1` runs the first wallet alone (faucet and trade).
+- The Bitcoin ark's band and the Lightning receive limit on the live testnet:
+  `CHROME=/path/to/chrome node test/default/band-drive.mjs <work>
+  setup|refill|down|codes|state` (see the script header for step order; uses
+  faucet BTC only).
 - The testnet faucet, once per wallet, from the service worker's own code against a
   real faucet with a stand-in node (no chain, no coins):
   `FAUCET_DIR=/path/to/sequentia-faucet node test/regtest/faucet-once.mjs`. Every
@@ -599,6 +625,7 @@ vendor/                modules copied from sequentia-web-wallet (btc.js,
                        site-orders.js,
                        tooling/lsp/ single-step book and settlement router)
 pkg/                   SWK lwk_wasm build (committed)
+doc/ARCHITECTURE.md    design principles, runtime invariants, vendoring, and known limitations
 doc/PROVIDER.md        the website provider protocol
 doc/PAIRING.md         the same protocol over a channel or a relay
 ```
