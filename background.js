@@ -500,8 +500,9 @@ const uiMethods = {
     await dm.stopArk();
     engine.closeWallet();
     await engine.openFromPhrase(mnemonic);
-    await lnCache.wipe(lnIo.del, await walletTagNow());
-    await dm.forgetWallet(await walletTagNow()).catch(() => {});
+    const newTag = await walletTagNow().catch(() => null);
+    await lnCache.wipe(lnIo.del, newTag).catch(() => {});
+    await dm.forgetWallet(newTag).catch(() => {});
     await afterUnlock();
     return { ok: true };
   },
