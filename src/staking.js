@@ -299,7 +299,7 @@ async function signPlannedAuthorization(plan) {
 /// record at its expiry: the node's `consensus.pos_stake_auth_height` for the testnet in its
 /// src/chainparams.cpp, null while that is off. Nothing else in the extension carries it. Where it
 /// binds and a join's last block has passed, the card says the join was not included in time.
-export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: null });
+export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: 265_500 });
 let ruleHeightOverride;   // the regtest tools set the private chain's
 export function setStatementRuleHeight(h) { ruleHeightOverride = h == null ? null : Number(h); }
 function statementRuleHeight() {

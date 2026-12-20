@@ -8,13 +8,15 @@
 import * as engine from './engine.js';
 import * as perms from './permissions.js';
 import * as openamp from './openamp.js';
+import { buildOpenampSpendDisplay } from './openamp-spend.js';
 import * as ln from './ln.js';
 import * as dex from './dex.js';
 import * as market from './market.js';
 import * as A from './assets.js';
 import { sessionMnemonic } from './vault.js';
 import { checkSigningRequest } from './tagpolicy.js';
-import { stGet } from './util.js';
+import { stGet, fmtAtoms } from './util.js';
+import { btc } from '../vendor/btc.js';
 import * as contracts from './contracts.js';
 import * as leaves from './leaves.js';
 import { readRequest, planSend, leafBalancesAnswer } from './leaf-request.js';
@@ -25,6 +27,7 @@ import * as siteTrade from './site-trade.js';
 import { ORDER_FEATURES } from './market-plan.js';
 import { requestApproval } from './approvals.js';
 import { approvalLines } from './psetscope.js';
+import { isAllowedDappOrigin } from './origin.js';
 
 // ---- pending approvals (src/approvals.js) ----
 export { pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed, originGone } from './approvals.js';
@@ -73,9 +76,31 @@ async function userTrades() {
   return (await leaves.mode()) === 'user' && !!(await leaves.config().catch(() => null));
 }
 
+// Validate a Bitcoin testnet4 address strictly before showing it in an approval prompt.
+function isValidBtcAddress(address) {
+  if (typeof address !== 'string' || !/^[A-Za-z0-9]+$/.test(address)) return false;
+  try {
+    btc.Address(btc.TEST_NETWORK).decode(address);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSiteNote(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cps = Array.from(cleaned);
+  return cps.length > 200 ? cps.slice(0, 200).join('') + '\u2026' : cleaned;
+}
+
 // ---- the method table ----
 export async function handleDappRequest(origin, method, params = {}) {
-  if (!origin || !/^https?:\/\//.test(origin)) throw new Error('bad origin');
+  if (!isAllowedDappOrigin(origin)) throw new Error('bad origin');
 
   switch (method) {
     case 'getCapabilities':
@@ -377,44 +402,11 @@ export async function handleDappRequest(origin, method, params = {}) {
       // is recomputed here from the explorer's prevouts and this wallet's own
       // enclave leaf, and the decoded effects below are what the user approves.
       // Unlocked is required up front because the review has to be built before
-      // there is anything to show.
+      // there is anything to show. Any confidential or unreadable output is
+      // refused before any approval is offered.
       await requireUnlockedAndConnected(origin);
       const { id, review } = await openamp.prepareSpend(params);
-      const rows = [];
-      if (review.recipientAid) {
-        rows.push(['Recipient account', review.recipientAid]);
-        rows.push(['Recipient checked', review.paysRecipient === true
-          ? 'yes — an output pays this account'
-          : review.paysRecipient === false
-            ? 'NO — no output pays this account'
-            : 'could not be checked']);
-      }
-      rows.push(['Asset', review.ticker || 'restricted asset']);
-      rows.push(['Inputs you sign', String(review.inputs)]);
-      const claw = review.leaf === 'claw';
-      if (claw) rows.unshift(['Swept from', review.fromAid]);
-      const display = {
-        text: claw
-          ? origin + ' asks you to authorize a clawback: a disclosed seizure of another holder\u2019s' +
-            ' balance in this asset, which you can only do as its issuer.'
-          : origin + ' asks you to co-sign a restricted-asset transfer out of your OpenAMP account.',
-        rows,
-        // An enclave spend can carry outputs in another asset (a converted fee),
-        // so resolve each one on its own: as a restricted asset first, then as
-        // an ordinary Sequentia asset.
-        deltas: claw
-          ? []
-          : review.leaving.map((o) => {
-              let m = A.assetMeta('oamp:' + (o.asset || ''));
-              if (m.ticker === '?') m = A.assetMeta(o.asset || '');
-              return { ticker: m.ticker, atoms: '-' + (o.value ?? '0'), precision: m.precision || 0 };
-            }),
-      };
-      if (review.paysRecipient === false) {
-        display.warning = 'No output of this transaction pays the account the site named. Do not approve unless you know why.';
-      } else if (review.anyConfidential) {
-        display.warning = 'Part of this transaction is confidential and could not be read. Only approve it if you trust this site.';
-      }
+      const display = buildOpenampSpendDisplay(origin, review, A.assetMeta);
       return requestApproval(origin, 'openampSignSpend', display, async () => {
         await ensureOpenOrThrow();
         return openamp.completeSpend(id);
@@ -1051,24 +1043,28 @@ export async function handleDappRequest(origin, method, params = {}) {
     }
     case 'prepareBtcSend': {
       await requireConnected(origin);
-      const address = String(params.address || '');
+      const address = params.address;
+      if (!isValidBtcAddress(address)) throw new Error('invalid Bitcoin testnet4 address');
       const amount = String(params.amount || '');
       if (!/^\d+$/.test(amount) || BigInt(amount) <= 0n) throw new Error('amount (sats) required');
+      const btcStr = fmtAtoms(amount, 8);
       return requestApproval(origin, 'prepareBtcSend', {
-        text: origin + ' asks to fund a Bitcoin collateral output.',
-        detail: 'Prepare ' + (Number(amount) / 1e8) + ' BTC to ' + address + '. It is broadcast only after the loan\u2019s release is verified.',
+        text: origin + ' asks you to sign a Bitcoin payment.',
+        detail: 'Sign ' + btcStr + ' BTC (plus network fee) to ' + address + ' on Bitcoin testnet4. The site receives the signed transaction and can broadcast it immediately; the wallet performs no off-chain or loan check.',
       }, async () => { await ensureOpenOrThrow(); return await engine.pignusPrepareBtcFunding(address, amount); });
     }
     case 'signBtcTaproot': {
       await requireConnected(origin);
       const sighash = String(params.sighash || '');
       if (!/^[0-9a-f]{64}$/i.test(sighash)) throw new Error('sighash must be 32-byte hex');
-      const d = params.display || {};
-      return requestApproval(origin, 'signBtcTaproot', {
-        text: origin + ' asks you to sign the Bitcoin side of a collateral loan.',
-        detail: d.detail || 'This signature cannot move funds on its own; it only completes a loan script you agreed to.',
+      const siteNote = sanitizeSiteNote(params.display && params.display.detail);
+      const display = {
+        text: origin + ' asks you to sign a raw 32-byte Bitcoin digest with your shared Bitcoin contract key.',
+        detail: 'The wallet cannot read what this digest spends or who it pays. This signature uses your Bitcoin contract key (shared across connected sites) and can move Bitcoin locked to that key in any site\u2019s contract.',
         sighash,
-      }, async () => { await ensureOpenOrThrow(); return { signature: await engine.pignusBtcSignTaproot(sighash) }; });
+      };
+      if (siteNote) display.siteNote = siteNote;
+      return requestApproval(origin, 'signBtcTaproot', display, async () => { await ensureOpenOrThrow(); return { signature: await engine.pignusBtcSignTaproot(sighash) }; });
     }
     default:
       throw new Error('unknown method: ' + method);

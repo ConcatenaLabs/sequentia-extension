@@ -64,7 +64,7 @@ test('the pool card is the rule\'s R4: one row, its words and buttons from the s
   assert.match(s, /else STAKE_NOTICES\.push\(\{ kind: n\.kind, txids: n\.txid \? \[n\.txid\] : \[\] \}\);/);
   assert.match(s, /if \(n\.kind === 'earlier' && row === 1\) continue;/);
   assert.match(fn(staking, 'export async function stakedSum('), /if \(st\.record && st\.state === 'in-pool'\) delegation/, 'a membership being left is not counted twice');
-  assert.match(staking, /export const STATEMENT_RULE_HEIGHTS = Object\.freeze\(\{ testnet: null \}\);/);
+  assert.match(staking, /export const STATEMENT_RULE_HEIGHTS = Object\.freeze\(\{ testnet: 265_500 \}\);/);
   assert.match(fn(staking, 'export function stakeCtx('), /statementRuleHeight: statementRuleHeight\(\),/);
   const sum = fn(staking, 'export async function stakedSum(');
   assert.match(sum, /const k = keptReading\(last\);/, 'the pool part is the last reading\'s, ten minutes at most');
@@ -175,9 +175,9 @@ test('a failed step says the module\'s sentence; no answer says it cannot tell; 
 
 test('coins at the staking address are the wallet\'s: the kit counts and spends them; a join takes one that fits', () => {
   const eng = read('src/engine.js');
-  assert.equal((eng.match(/new Wollet\(network, signer\.wpkhSlip77Descriptor\(\), signer\.stakerPublicKey\(\)\)/g) || []).length, 2);
+  assert.equal((eng.match(/new Wollet\(network, signer\.wpkhSlip77Descriptor\(\), signer\.stakerPublicKey\(\)\)/g) || []).length, 1);
   assert.match(eng, /wollet = new Wollet\(network, signer\.wpkhSlip77Descriptor\(\), signer\.stakerPublicKey\(\)\);\n[^\n]*\n[^\n]*\n  wollet\.checkStakingKey\(signer\);/, 'the key checked after the wallet is built');
-  assert.match(eng, /w2\.checkStakingKey\(signer\);/);
+  assert.match(eng, /w2\.checkStakingKey\(entrySigner\);/);
   const ctxSrc = fn(staking, 'export function stakeCtx(');
   assert.match(ctxSrc, /getWollet\(\)\.stakingKeyCoins\(\)/);
   assert.match(ctxSrc, /c\.asset === policy && !c\.confidential && c\.spendable/);
@@ -304,8 +304,8 @@ test('a join again is planned from the family\'s coins, never from the replay of
   // Out of the replay for the build and its signing alone, from a scan, and put back at once.
   const eng = read('src/engine.js');
   const freed = fn(eng, 'export async function withOwnTxsFreed(');
-  assert.match(freed, /for \(const t of txids\) forgetOwnTx\(t\);\n  try \{\n    const u = await client\.fullScan\(wollet\);/);
-  assert.match(freed, /\} finally \{\n    _ownTxRing\.push\(\.\.\.keep\);\n    try \{ reapplyOwnTxs\(\); \} catch \{\}/);
+  assert.match(freed, /for \(const t of txids\) forgetOwnTx\(t\);\n  try \{\n    const u = await client\.fullScan\(entryWollet\);/);
+  assert.match(freed, /if \(_walletGen === gen && wollet === entryWollet\) \{[\s\S]*_ownTxRing\.push\(\.\.\.keep\);/);
   assert.match(fn(eng, 'export async function signPlannedPayment('), /return withWollet\(\(\) => withOwnTxsFreed\(free, async \(\) => \{/);
   assert.match(j, /if \(!family\) keyCoin = await stakeRecords\.keyCoinFor\(ctx\);/, 'a coin at the staking address only in row 10');
   assert.match(popup, /button\(SW\.joinAgain, 'stakeJoinAgain'/);

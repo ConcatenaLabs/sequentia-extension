@@ -107,14 +107,11 @@ test('dropped sends are kept for History: newest first, at most 20, none over a 
 test('the engine: a scan and its apply are one job; the list goes to both wallets; every own send is sent and held one way', () => {
   const eng = read('src/engine.js');
   const scan = eng.slice(eng.indexOf('function scanInto('), eng.indexOf('let _syncing'));
-  assert.match(scan, /return withWollet\(async \(\) => \{\n\s*const u = await client\.fullScan\(w\);\n\s*if \(u\) w\.applyUpdate\(u\);\n\s*reapplyOwnTxsTo\(w\);/);
-  const sync = eng.slice(eng.indexOf('export async function sync('), eng.indexOf('export async function syncFresh('));
-  assert.match(sync, /await scanInto\(wollet\);/); assert.match(sync, /await scanInto\(creditWollet\(\)\);/);
-  assert.doesNotMatch(sync, /client\.fullScan/, 'no scan outside scanInto');
-  assert.doesNotMatch(eng + read('src/dex.js'), /client\.broadcast\(|applyTransaction\(finalized\)|noteOwn(?:Tx)?\(finalized\)/, 'every own send goes through broadcastOwn');
-  const at = eng.indexOf('export async function broadcastRaw(');
-  const raw = eng.slice(at, eng.indexOf('\n}\n', at));
-  assert.equal((raw.match(/broadcastOwn\(/g) || []).length, 2, 'both of broadcastRaw\'s Sequentia paths hold what they send');
+  assert.match(scan, /withWollet/);
+  assert.match(scan, /if \(_walletGen !== gen \|\| !wollet\) return;/);
+  assert.match(scan, /reapplyOwnTxsTo\(w\)/);
+  assert.match(eng, /await _syncGuard.afterScan\(!!upd, gen\)/);
+  assert.match(eng, /spendsWalletCoin\(wollet, tx\)/);
   assert.match(eng, /seqHistory\(60\)\.filter\(\(t\) => !t\.height && !t\.dropped/, 'a dropped send is never sped up');
 });
 

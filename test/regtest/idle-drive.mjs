@@ -254,7 +254,7 @@ rewrite('src/engine.js', 'network = Network.sequentiaTestnet();',
 rewrite('src/config.js', 'export const UNBOND_ANCHOR_DEPTH = 2016;', `export const UNBOND_ANCHOR_DEPTH = ${DEPTH};`);
 // This chain's nodes require a record's statement, and drop a record at its expiry, from block 1:
 // the extension's copy is told so, as the testnet's build is told its own height.
-if (KNOWS_AUTH) rewrite('src/staking.js', 'export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: null });',
+if (KNOWS_AUTH) rewrite('src/staking.js', 'export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: 265_500 });',
   'export const STATEMENT_RULE_HEIGHTS = Object.freeze({ testnet: 1 });');
 
 const key = path.join(WORK, 'box.key'), crt = path.join(WORK, 'box.crt');

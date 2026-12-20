@@ -1,6 +1,9 @@
 # The Sequentia website provider protocol
 
-The extension injects `window.sequentia` into every page. Websites (for
+The extension injects `window.sequentia` into HTTPS pages and local development
+pages (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) that run in a
+secure context with a non-opaque origin; plain HTTP remote pages and sandboxed
+`"null"` origins do not receive or reach the provider. Websites (for
 example the SeqDEX site at https://sequentiatestnet.com/dex/) use it to
 connect to the user's wallet, read balances, and request signatures. There is
 no other wallet-to-site channel: sites never see the mnemonic, never sign
@@ -178,13 +181,20 @@ spends that coin too, cancels the order. For a declared type the approval shows 
 coin the signature spends and the one payment it covers, and says in words what
 can still change after signing. **You send** is everything that leaves the
 wallet, its part of the fee included, and **You receive** what reaches it:
-absolute amounts that count only payments every signature covers. The **Network
-fee** rows state the fee the signatures cover, one row per asset, never who pays
-it: "for the whole transaction" only when the signatures cover every output, "in
-the one payment your signature covers" when one signature covers only the fee
-output, "not covered by your signature: whoever completes the transaction sets
-it" when they cover no fee output, and "none: this transaction pays no network
-fee" when they cover every output and none is a fee. A lock time is named only
+absolute amounts that count only payments every signature covers. When the
+signatures cover every output, each covered payment that does not return to the
+wallet (and is not a fee output) is listed as a **Payment** row with its amount,
+asset, and destination address — or stating when its amount, asset, or address
+cannot be read (zero-value data records are listed as **Data**). Amounts of an
+asset the wallet has no name for are shown in smallest units with 3-digit space
+grouping. The **Network fee** rows state the fee the signatures cover, one row
+per asset, never who pays it: "for the whole transaction" only when the
+signatures cover every output (saying whether the wallet's part is in **You
+send**, taken out of **You receive**, or leaves the wallet's balance in that
+asset unchanged), "in the one payment your signature covers" when one signature
+covers only the fee output, "not covered by your signature: whoever completes
+the transaction sets it" when they cover no fee output, and "none: this
+transaction pays no network fee" when they cover every output and none is a fee. A lock time is named only
 when a node enforces it, that is when every signature commits to a sequence that
 is not final; a relative lock on a coin the wallet signs is named too (the
 transaction cannot confirm until so many blocks, or about so long, after that
@@ -353,17 +363,24 @@ coins under it. Every site gets the same key.
 ### `prepareBtcSend({ address, amount })` — approval per request
 Builds and signs a testnet4 transaction paying `amount` satoshis to `address`
 from the wallet's Bitcoin coins, and returns it unbroadcast:
-`{ txid, vout, hex }`, where `vout` is the output paying `address`. The site
-broadcasts it (`broadcast({ hex, chain: 'bitcoin' })`) only once the other
-side of its contract is in place.
+`{ txid, vout, hex }`, where `vout` is the output paying `address`. `address`
+must be a valid Bitcoin testnet4 address; mainnet, regtest, and malformed
+values are refused before any approval window opens. The approval window states
+the BTC amount (plus network fee) and destination address on Bitcoin testnet4,
+that the site receives the signed transaction and can broadcast it immediately
+(on its own or through `broadcast({ hex, chain: 'bitcoin' })`), and that the
+wallet performs no off-chain or loan check.
 
 ### `signBtcTaproot({ sighash, display? })` — approval per request
-`{ signature }`: a BIP340 signature, 64 bytes of hex, with the key
-`getBtcPublicKey` returns, over `sighash` (32 bytes of hex, a taproot
-signature hash the site computed). `display.detail` replaces the approval
-window's explanation. The wallet cannot read a contract out of a bare
-signature hash, so the approval shows the hash as given: a site should only
-ask for one over a script the user has already agreed to on that site.
+`{ signature }`: a BIP340 signature, 64 bytes of hex, with the shared Bitcoin
+contract key `getBtcPublicKey` returns (shared across connected sites, distinct
+from Sequentia's contract key), over `sighash` (32 bytes of hex, a taproot
+signature hash the site computed). The wallet cannot read what a bare signature
+hash spends or who it pays, and the signature can move Bitcoin locked to that
+key in any site's contract; the approval window always shows that warning
+together with `sighash`. An optional `display.detail` string cannot replace or
+hide the wallet's warning and is shown only afterwards as a bounded, sanitized,
+unverified site note.
 
 ## v0.2 methods (added for the SeqDEX site)
 
@@ -541,7 +558,9 @@ policy server that derives the output script another way cannot break a
 legitimate transfer.
 
 The approval window shows what leaves the account, decoded from the transaction
-rather than described by the site.
+rather than described by the site. A transaction containing a confidential
+output, or any output whose asset or amount cannot be explicitly read, is
+refused before an approval is offered.
 
 ### `openampSignSupervision({ kind, asset, address?, txid, vout })` — approval per request
 `{ signature, xonly }`: the authorization for a supervised asset's freeze, pause

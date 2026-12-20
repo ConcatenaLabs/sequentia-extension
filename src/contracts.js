@@ -107,6 +107,17 @@ export async function signShown(prepared, shownDigest, { broadcastIt = true } = 
   if (shownDigest !== prepared.summary.digest) throw new Error('the approval shown is not this spend; nothing was signed');
   const hex = sign(prepared.ctx, prepared.approval, { digest: shownDigest });
   if (!broadcastIt) return { hex };
+  const gen = engine.getWalletGen();
   const txid = await broadcast(prepared.ctx, hex);
+  if (engine.getWollet() && engine.getWalletGen() === gen) {
+    await engine.withWollet(() => {
+      if (engine.getWalletGen() !== gen || !engine.getWollet()) return;
+      try {
+        engine.holdOwnTx(new lwk.Transaction(hex), 'contracts.signShown', gen);
+      } catch (e) {
+        console.warn('[contracts] holdOwnTx failed:', (e && e.message) || e);
+      }
+    });
+  }
   return { txid, hex };
 }

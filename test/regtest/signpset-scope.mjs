@@ -320,7 +320,7 @@ try {
     const d = withType(await sitePset([c], [{ address: other, amount: 3 }, { address: me, amount: 6.999 }, { address: 'fee', amount: 0.001 }]), 0, t);
     const { result, shown } = await approve(label.replace(/\W+/g, '_'), { pset: serialize(d) });
     say(`${label}: 3 GOLD to another wallet, 6.999 GOLD change, 0.001 GOLD fee; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '3.001 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send']]);
+    assert.deepEqual(shown.rows, [['You send', '3.001 GOLD'], ['Payment', `3 GOLD to ${other}`], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send']]);
     assert.equal(shown.pset, undefined, 'no PSET blob outside developer mode');
     assert.doesNotMatch(shown.text, /PSET/);
     assert.equal(sigType(result.pset, 0), 0x01);
@@ -416,7 +416,7 @@ try {
     }
     const { result, shown } = await approve('r13_explicit_beside_commitments', { pset: serialize(d) });
     say(`r13 the site's PSET says 6.999 GOLD to the wallet and 3 GOLD to the site in the clear, beside commitments to 0.001 GOLD (the wallet's script, the site's key) and 9.998 GOLD; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is not counted: whoever built this transaction can make it one this wallet can never read or spend.']]);
+    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Payment', `a hidden amount (amount and asset cannot be read) to ${other}`], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is not counted: whoever built this transaction can make it one this wallet can never read or spend.']]);
     const s = parse(result.pset);
     for (const n of [0, 1]) s.outputs[n] = s.outputs[n].filter(([k]) => !(k.length === 1 && k[0] === 0x03) && !k.equals(PROP_ASSET));
     const fin = await call('finalizepsbt', [serialize(s)]);
@@ -450,11 +450,12 @@ try {
     feeIn(d, X);
     const { result, shown } = await approve('r5_another_coin_issues', { pset: serialize(d) });
     say(`r5 the site's own token reissues 50 units in the transaction; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows.slice(0, 2), [['You send', '3.001 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send']]);
-    assert.equal(shown.rows.length, 3);
+    assert.deepEqual(shown.rows[0], ['You send', '3.001 GOLD']);
+    assert.ok(shown.rows.some(([k, v]) => k === 'Payment' && v === `3 GOLD to ${other}`));
+    assert.ok(shown.rows.some(([k, v]) => k === 'Network fee' && v === '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'));
     // The reissued asset has no name in either wallet, which show it by the start of its id: the
-    // note counts it in its smallest units and says so.
-    assert.deepEqual(shown.rows[2], ['Note', `Another coin in this transaction creates 5000000000 of the smallest units of an asset this wallet has no name for (${iss.asset.slice(0, 8)}…); none of yours are used for it.`]);
+    // note counts it in its smallest units (grouped in threes) and says so.
+    assert.deepEqual(shown.rows.at(-1), ['Note', `Another coin in this transaction creates 5 000 000 000 of the smallest units of an asset this wallet has no name for (${iss.asset.slice(0, 8)}…); none of yours are used for it.`]);
     const bank = await wcall('walletprocesspsbt', [result.pset]);
     const fin = await call('finalizepsbt', [bank.psbt]);
     assert.ok(fin.complete);
@@ -514,7 +515,7 @@ try {
     }
     const { result, shown } = await approve('blinded_site_transaction', { pset: serialize(d) });
     say(`blinded: the wallet's 10 GOLD coin blinded to its own key; 3 GOLD to the site blinded to the site's key, 6.999 GOLD change blinded to the wallet's key, 0.001 GOLD fee; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is not counted: whoever built this transaction can make it one this wallet can never read or spend.']]);
+    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Payment', `a hidden amount (amount and asset cannot be read) to ${other}`], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send'], ['Note', 'A hidden payment to this wallet is not counted: whoever built this transaction can make it one this wallet can never read or spend.']]);
     const sp = parse(result.pset);
     for (const n of [0, 1]) sp.outputs[n] = sp.outputs[n].filter(([k]) => !(k.length === 1 && k[0] === 0x03) && !k.equals(PROP_ASSET));
     const fin = await call('finalizepsbt', [serialize(sp)]);
@@ -550,7 +551,7 @@ try {
     inject(d, real, [0, 1]);
     const { result, shown } = await approve('R1_change_blinded_to_the_wallet', { pset: serialize(d) });
     say(`R1 the wallet's 10 GOLD coin; 3 GOLD to the site and 6.999 GOLD change, both blinded, the change to the wallet's own key; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', FEE('0.001 GOLD')], ['Note', HIDDEN]]);
+    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Payment', `a hidden amount (amount and asset cannot be read) to ${other}`], ['Network fee', FEE('0.001 GOLD')], ['Note', HIDDEN]]);
     const sp = parse(result.pset);
     if (SWAP) {
       const proof = swapProof(blinded, 1, real[1].script);
@@ -615,7 +616,7 @@ try {
     const d = addFee(await sitePset([c], [{ address: other, amount: 3 }, { address: me, amount: 6.997 }, { address: 'fee', amount: 0.001 }]), X, 200000);
     const { result, shown } = await approve('K1_two_fees_one_asset', { pset: serialize(d) });
     say(`K1 two fee outputs, 0.001 and 0.002 GOLD; approval:\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '3.003 GOLD'], ['Network fee', FEE('0.003 GOLD')]]);
+    assert.deepEqual(shown.rows, [['You send', '3.003 GOLD'], ['Payment', `3 GOLD to ${other}`], ['Network fee', FEE('0.003 GOLD')]]);
     const tx = await mineHex('K1 two fees', (await call('finalizepsbt', [result.pset])).hex);
     say(`  K1: the block's fee outputs: ${feesIn(tx).join(', ')}`);
   }
@@ -625,10 +626,13 @@ try {
     const d = addFee(await sitePset([c, { txid: u.txid, vout: u.vout }], [{ address: other, amount: 3 }, { address: me, amount: 6.999 }, { address: other2, amount: Number((u.amount - 0.002).toFixed(8)), asset: Y }, { address: 'fee', amount: 0.001 }]), Y, 200000);
     const { result, shown } = await approve('K1_fees_in_two_assets', { pset: serialize(d) });
     say(`K1 fees in two assets, 0.001 GOLD from the wallet's coin and 0.002 USDX from another wallet's; approval:\n    ${page(shown)}`);
-    // One fee row per asset, in the kit's order (by asset id).
+    // One fee row per asset, in the kit's order (by asset id); USDX has no balance change for this wallet.
     assert.deepEqual(shown.rows[0], ['You send', '3.001 GOLD']);
-    assert.deepEqual(shown.rows.slice(1).sort(), [['Network fee', FEE('0.001 GOLD')], ['Network fee', FEE('0.002 USDX')]]);
-    assert.equal(shown.rows.length, 3);
+    assert.ok(shown.rows.some(([k, v]) => k === 'Payment' && v === `3 GOLD to ${other}`));
+    assert.deepEqual(shown.rows.filter(([k]) => k === 'Network fee').sort(), [
+      ['Network fee', FEE('0.001 GOLD')],
+      ['Network fee', '0.002 USDX for the whole transaction; none of it comes out of your balance'],
+    ]);
     const fin = await call('finalizepsbt', [(await wcall('walletprocesspsbt', [result.pset])).psbt]);
     assert.ok(fin.complete);
     const tx = await mineHex('K1 fees in two assets', fin.hex);
@@ -734,7 +738,7 @@ try {
     d.outputs[0].push([Buffer.concat([Buffer.from([0x02]), Buffer.from(G, 'hex')]), Buffer.from('deadbeef', 'hex')]);
     const { shown } = await approve('site_written_origin', { pset: serialize(d) }, false);
     say(`a key origin the site wrote on the output paying it; approval (rejected):\n    ${page(shown)}`);
-    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send']]);
+    assert.deepEqual(shown.rows, [['You send', '10 GOLD'], ['Payment', `9.999 GOLD to ${other}`], ['Network fee', '0.001 GOLD for the whole transaction; what your coins pay of it is in You send']]);
     next--;
   }
   {
