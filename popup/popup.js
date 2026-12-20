@@ -819,6 +819,18 @@ function renderHistList() {
     // Default mode shows one row a payment: a speed-up is part of the payment it sped up.
     if (!dev && kids[t.txid]) continue;
     const item = el('div', 'item');
+    if (t.instant) {
+      // A payment made or received in seconds, or to an address: no transaction of its own to link.
+      item.appendChild(el('span', 'badge ' + (t.type === 'incoming' ? 'b-in' : 'b-out'), t.type));
+      const mid = el('div', 'grow');
+      mid.appendChild(el('div', null, t.text));
+      mid.appendChild(el('div', 'sub', t.sub || new Date(t.at).toLocaleString()));
+      item.appendChild(mid);
+      const x = (t.display || [])[0];
+      if (x) item.appendChild(el('span', 'amt ' + (!t.moved ? '' : BigInt(x.atoms) < 0n ? 'neg' : 'pos'), fmtAtoms(x.atoms, x.precision) + ' ' + x.ticker));
+      list.appendChild(item);
+      continue;
+    }
     const bcls = t.type === 'incoming' ? 'b-in' : (t.type === 'outgoing' || t.type === 'burn') ? 'b-out' : 'b-iss';
     item.appendChild(el('span', 'badge ' + bcls, t.type));
     const mid = el('div', 'grow');

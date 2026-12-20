@@ -44,6 +44,7 @@ import { BTC_WORDS, destination } from '../vendor/btc-ark.js';
 import { decodeBolt11 } from '../vendor/bolt11.js';
 import { forbiddenIn } from '../vendor/user-trade.js';
 import { faucetWalletId, faucetClaimed, faucetAlreadyPaid } from '../vendor/faucet-wallet.js';
+import { cleanLog, addSent, addArrival, instantRows, mergeHistory } from './instant-history.js';
 import { movesComing, moveWaits, MOVE_WAIT_MS, KEEP_ON_CHAIN_MS } from './confidential-send.js';
 import { confidentialPlan, ownShare, feeMarginAtoms, liveFromRefusal } from '../vendor/confidential-pay.js';
 
@@ -54,6 +55,8 @@ const ARK_SUM_KEY = 'ext.ark.sum';       // { [walletTag]: { total, spendable, a
 // out of the tree, followed until the library says they are made, unmade or taken back.
 const PAID_KEY = 'ext.default.addressPayments';
 const PAID_KEEP = 100;
+// { [walletTag]: [row] }: History's rows for payments made and received in seconds (src/instant-history.js).
+const INSTANT_KEY = 'ext.default.instantHistory';
 const CODE_MARGIN_S = 86_400;
 const BTC_BOARD_QUIET_MS = 120_000;
 const big = (v) => { try { return BigInt(v ?? 0); } catch { return 0n; } };
@@ -891,6 +894,7 @@ async function confirmSendPlan(id, p) {
   try {
     if (p.kind === 'tree') {
       await leaves.runUser('send', { request: p.request, amount: String(p.atoms), asset: p.asset });
+      await noteInstantSent({ asset: p.asset, atoms: p.atoms }).catch(() => {});
       await forgetCode().catch(() => {});
       console.info(`[default] paid a receive code in the tree in ${Date.now() - t0} ms`);
       return { text: DEFAULT_WORDS.sent(p.amt, p.ticker, secs()), ms: Date.now() - t0 };
@@ -943,7 +947,7 @@ export async function closeWallets() {
   arkAddress = null;
 }
 export async function forgetWallet(tag) {
-  for (const k of [CODE_KEY, ARK_SUM_KEY, MOVES_KEY, PAID_KEY]) {
+  for (const k of [CODE_KEY, ARK_SUM_KEY, MOVES_KEY, PAID_KEY, INSTANT_KEY]) {
     const all = (await stGet('local', k)) || {};
     if (tag && all[tag]) { delete all[tag]; await stSet('local', k, all); }
   }
@@ -983,7 +987,13 @@ async function followAddressPayments({ sync = false } = {}) {
     const { stages, news } = offboardEnds(list, got);
     for (const n of news) console.info('[default] payment to an address', n.offboard, n.state);
     let changed = false;
-    for (const r of list) { const st = stages.get(r.offboard); if (st && st !== r.stage) { r.stage = st; changed = true; } }
+    const byId = new Map((Array.isArray(got) ? got : []).filter((o) => o && o.offboard).map((o) => [String(o.offboard), o]));
+    for (const r of list) {
+      const st = stages.get(r.offboard); if (st && st !== r.stage) { r.stage = st; changed = true; }
+      // The chain transaction the library names for it, so History shows the payment once it is there.
+      const tx = byId.get(String(r.offboard)) && byId.get(String(r.offboard)).txid;
+      if (typeof tx === 'string' && /^[0-9a-f]{64}$/.test(tx) && r.txid !== tx) { r.txid = tx; changed = true; }
+    }
     if (changed) await saveAddressPayments(list);
   })();
   try { await following; } finally { following = null; }
@@ -1013,4 +1023,40 @@ export async function addressPaymentTold({ id }) {
   const r = list.find((x) => x.offboard === id);
   if (r && !r.told) { r.told = true; await saveAddressPayments(list); }
   return { ok: true };
+}
+
+// ---- History's rows for payments made and received in seconds (#193) ----
+// Written one at a time, so two arriving together never overwrite each other.
+let instantQueue = Promise.resolve();
+async function changeInstant(change) {
+  const run = instantQueue.then(async () => {
+    const tag = await walletTag();
+    if (!tag) return false;
+    const all = (await stGet('local', INSTANT_KEY)) || {};
+    const next = change(cleanLog(all && all[tag]));
+    if (!next) return false;
+    await stSet('local', INSTANT_KEY, { ...(all && typeof all === 'object' ? all : {}), [tag]: next });
+    return true;
+  });
+  instantQueue = run.catch(() => {});
+  return run;
+}
+// A payment to a receive code, the moment it leaves.
+export function noteInstantSent(p) { return changeInstant((list) => addSent(list, p)); }
+// A coin the mailbox took in (a faucet coin too), in default mode only.
+export async function noteInstantArrival(coin) {
+  if (!(await isDefault())) return false;
+  return changeInstant((list) => addArrival(list, coin));
+}
+// The chain's rows with this wallet's rows for payments in seconds, and to an address, set in by time.
+export async function withInstantRows(chain) {
+  try {
+    if (!(await isDefault())) return chain;
+    const tag = await walletTag();
+    if (!tag) return chain;
+    const all = (await stGet('local', INSTANT_KEY)) || {};
+    const held = new Set((chain || []).map((t) => t.txid));
+    const rows = instantRows(all && all[tag], await followAddressPayments().catch(() => addressPaymentRecords()), (txid) => held.has(txid));
+    return rows.length ? mergeHistory(chain, rows, meta) : chain;
+  } catch (e) { console.warn('[default] history rows:', e.message); return chain; }
 }
