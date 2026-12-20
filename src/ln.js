@@ -24,7 +24,7 @@ import { btc as btcLib } from '../vendor/btc.js';
 import * as signerSdk from '../vendor/lightning/seqln-signer-sdk.js';
 import { lnDeriveNode, lnDeriveAsset } from '../vendor/seqln-keys.js';
 import { LSP } from './config.js';
-import { paidRoomBuyer } from './paid-room.js';
+import { paidRoomBuyer, inboundServiceResult } from './paid-room.js';
 import { ensureRoom } from './inbound-room.js';
 import { unansweredNodes } from './ln-sum-cache.js';
 import * as A from './assets.js';
@@ -253,6 +253,8 @@ export async function channelsSerialized(heldHexes) {
 }
 
 const buyRoom = paidRoomBuyer({
+  capture: () => engine.getWalletGen(),
+  guard: (gen) => { if (!engine.isOpen() || engine.getWalletGen() !== gen) throw new Error('wallet changed or locked'); },
   quote: seqlnInboundQuote, claim: seqlnChannelInbound,
   pay: async (p) => {
     const balances = await engine.balances();
@@ -276,7 +278,7 @@ export async function requestInbound({ kind, atoms }) {
   say('Requesting inbound capacity…');
   const node_key = kind === 'BTC' ? await btcNodeKey() : await assetNodeKey(kind);
   const r = await ensureRoom({ request: () => buyInboundRoom({ node_key, asset: kind, amount: Number(atoms) }), channels: async () => ((await seqlnGetStatus()) || {}).channels || [], kind, ticker: meta.ticker, nodeKey: node_key, atoms, checkFirst: true });
-  return { ok: true, result: r ?? null };
+  return inboundServiceResult(r);
 }
 
 // ---- invoice / pay ----

@@ -1,3 +1,4 @@
+import { clearPaidRoomReceipts } from './src/paid-room.js';
 // Background service worker: owns the wallet engine and routes every message.
 //
 // Three kinds of clients talk to it:
@@ -766,6 +767,7 @@ const uiMethods = {
     engine.closeWallet();
     await vaultDestroy(password);
     await lnCache.clearCache(lnIo.del);
+    await clearPaidRoomReceipts(chrome.storage.local);
     await dm.forgetWallet(tag).catch(() => {});
     emitToAll('accountsChanged', { accounts: [] });
     return { ok: true };

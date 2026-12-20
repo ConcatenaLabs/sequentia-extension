@@ -37,3 +37,63 @@ test('insufficient funds prevents claim', async () => {
     pay: async () => { throw Error('Not enough on-chain funds'); }, claim: () => assert.fail('must not claim'), save: () => assert.fail('must not save') });
   await assert.rejects(buy(p), /Not enough on-chain funds/);
 });
+
+test('minimum is requoted and claimed', async () => {
+  const amounts = [];
+  const buy = paidRoomBuyer({ load: async () => null, save: async () => {},
+    quote: async v => { amounts.push(v.amount); return v.amount < 200 ? { ok: false, min: 200 } : { ok: true }; },
+    pay: () => assert.fail(), claim: async v => { assert.equal(v.amount, 200); return { ok: true }; } });
+  await buy(p); assert.deepEqual(amounts, [100, 200]);
+});
+
+test('stale, undersized and different-asset receipts do not block purchases', async () => {
+  for (const [rec, q] of [
+    [{ ...p, fee_txid: 'old' }, { ok: false, already_have_room: true }],
+    [{ ...p, amount: 50, fee_txid: 'old' }, { ok: true }],
+    [{ ...p, asset: 'other', fee_txid: 'old' }, { ok: true }],
+    [{ ...p, fee_txid: 'old' }, { ok: true, paid_waiting: null }],
+  ]) {
+    const saved = [];
+    const buy = paidRoomBuyer({ load: async () => rec, save: async (_, v) => saved.push(v),
+      quote: async () => q, pay: () => assert.fail(), claim: async v => { assert.equal(v.fee_txid, undefined); return { ok: true }; } });
+    if (q.already_have_room) await assert.rejects(buy(p), /channel already/); else await buy(p);
+    assert.equal(saved[0], null);
+  }
+});
+
+test('generation changes abort before paying; expectedGen reaches payment', async () => {
+  for (const changed of [true, false]) {
+    let gen = 7, paid = false;
+    const buy = paidRoomBuyer({ capture: () => gen, guard: g => { if (g !== gen) throw Error('wallet changed'); },
+      load: async () => null, save: async () => {},
+      quote: async () => { if (changed) gen++; return { ok: true, due_now: 1, pay_to: 'a' }; },
+      pay: async v => { paid = true; assert.equal(v.expectedGen, 7); return { txid: 'tx' }; }, claim: async () => ({ ok: true }) });
+    if (changed) await assert.rejects(buy(p), /wallet changed/); else await buy(p);
+    assert.equal(paid, !changed);
+  }
+});
+
+test('successful claim survives cleanup failure', async () => {
+  const result = { ok: true, channel_id: 'channel' };
+  const buy = paidRoomBuyer({ load: async () => null, quote: async () => ({ ok: true }),
+    pay: () => assert.fail(), claim: async () => result, save: async () => { throw Error('storage'); } });
+  assert.equal(await buy(p), result);
+});
+
+import { inboundServiceResult, clearPaidRoomReceipts } from '../src/paid-room.js';
+import { readFile } from 'node:fs/promises';
+test('requestInbound exposes service fields directly', async () => {
+  const result = { ok: true, channel_id: 'channel' };
+  assert.equal(inboundServiceResult({ requested: true, result }), result);
+  assert.equal(inboundServiceResult({ requested: false, existing: 100 }).already_had_inbound, true);
+  const src = await readFile(new URL('../src/ln.js', import.meta.url), 'utf8');
+  assert.match(src, /return inboundServiceResult\(r\)/);
+  assert.match(src, /capture: \(\) => engine.getWalletGen\(\)/);
+});
+test('wallet removal clears persisted room receipts only', async () => {
+  let removed;
+  await clearPaidRoomReceipts({ get: async () => ({ 'ext.paidRoom.n': {}, unrelated: 1 }), remove: async keys => { removed = keys; } });
+  assert.deepEqual(removed, ['ext.paidRoom.n']);
+  const src = await readFile(new URL('../background.js', import.meta.url), 'utf8');
+  assert.match(src, /await vaultDestroy\(password\);\s+await lnCache.clearCache\(lnIo.del\);\s+await clearPaidRoomReceipts\(chrome.storage.local\)/);
+});
