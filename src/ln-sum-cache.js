@@ -7,6 +7,7 @@
 // zero included. The cache is bound to the wallet it was read for.
 
 export const KEY = 'ext.lnSum';
+export const cacheKey = (tag) => KEY + '.' + tag;
 export const MAX_AGE_MS = 60_000;
 
 const isObj = (o) => o && typeof o === 'object';
@@ -67,9 +68,9 @@ export function mergeSummary(prev, next) {
 
 // The cache as stored: { v, at, tag }. Another wallet's is no cache at all.
 export async function readCache(get, tag) {
-  const c = await get(KEY).catch(() => null);
+  const c = await get(cacheKey(tag)).catch(() => null) || await get(KEY).catch(() => null);
   if (!isObj(c) || !isObj(c.v)) return null;
-  if (c.tag !== undefined && tag !== undefined && c.tag !== tag) return null;
+  if (!tag || c.tag !== tag) return null;
   return c;
 }
 
@@ -106,7 +107,7 @@ export async function refresh({ io, summarize, tagNow, isOpen = () => true, now 
   }
   const v = mergeSummary(cached && cached.v, fresh);
   applied = seq;
-  await io.set(KEY, { v, at: now(), tag });
-  if (ep !== epoch) await Promise.resolve(io.del(KEY)).catch(() => {});   // a clear raced the write
+  await io.set(cacheKey(tag), { v, at: now(), tag });
+  if (ep !== epoch) await Promise.resolve(io.del(cacheKey(tag))).catch(() => {});   // a clear raced the write
   return v;
 }

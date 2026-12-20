@@ -84,9 +84,12 @@ async function arkHost(op, args = {}) {
 export async function ensureArk() {
   const m = await sessionMnemonic();
   if (!m) return false;
-  try { return !!(await arkHost('start', { mnemonic: m })).open; } catch (e) { console.warn('[btc ark] open:', e.message); return false; }
+  try { return !!(await arkHost('start', { mnemonic: m, tag: await walletTag() })).open; } catch (e) { console.warn('[btc ark] open:', e.message); return false; }
 }
 export async function stopArk() {
+  arkEpoch++;
+  await arkWrites.catch(() => {});
+  arkClaimableNow = null;
   // A lock or another wallet: no review, quiet or backoff carries over (#166).
   for (const [k, v] of plans) if (v.btc) plans.delete(k);
   mover.reset();
@@ -102,14 +105,25 @@ async function arkOpen() {
 // holds once.
 let arkClaimableNow = null;
 export function arkClaimable() { return arkClaimableNow; }
-export async function rememberArkSum(f) {
-  if (f && f.claimable != null) { try { arkClaimableNow = BigInt(f.claimable); } catch {} }
+let arkEpoch = 0;
+let arkWrites = Promise.resolve();
+export function rememberArkSum(f) {
+  const epoch = arkEpoch;
+  arkWrites = arkWrites.catch(() => {}).then(async () => {
+    if (epoch !== arkEpoch || !(await sessionMnemonic())) return;
+    await saveArkSum(f, epoch);
+  });
+  return arkWrites;
+}
+async function saveArkSum(f, epoch) {
   const tag = await walletTag();
-  if (!tag || !f) return;
+  if (!tag || !f || f.tag !== tag || epoch !== arkEpoch) return;
   const all = (await stGet('local', ARK_SUM_KEY)) || {};
   all[tag] = { total: String(f.total || 0), spendable: String(f.spendable || 0), arriving: String(f.arriving || 0),
     exitNote: typeof f.exitNote === 'string' ? f.exitNote : null, at: Date.now() };
+  if (epoch !== arkEpoch || tag !== await walletTag() || !(await sessionMnemonic())) return;
   await stSet('local', ARK_SUM_KEY, all);
+  if (f.claimable != null && epoch === arkEpoch) { try { arkClaimableNow = BigInt(f.claimable); } catch {} }
 }
 export async function arkSum() {
   const tag = await walletTag();

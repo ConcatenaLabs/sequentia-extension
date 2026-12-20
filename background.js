@@ -189,9 +189,9 @@ async function afterUnlock() {
 }
 
 async function doLock() {
-  await lnCache.clearCache(lnIo.del);
+  await lnCache.clearCache(async () => {});
   await vaultLock();
-  await lnCache.clearCache(lnIo.del);
+  await lnCache.clearCache(async () => {});
   // No review outlives the lock: a confirm after it sends nothing.
   staking.dropAllReviews();
   engine.closeWallet();
@@ -430,6 +430,7 @@ async function overview({ withLn = false } = {}) {
   let totalRef = 0, anyPriced = false;
   for (const r of rows) if (r.refVal != null) { totalRef += r.refVal; anyPriced = true; }
 
+  if (!(await lnWalletOpen()) || await walletTagNow() !== lnTag) throw new Error('the wallet changed');
   return {
     rows,
     mode: walletMode,
@@ -492,8 +493,11 @@ const uiMethods = {
   'generateMnemonic': async () => ({ mnemonic: await engine.randomMnemonic(12) }),
   'create': async ({ mnemonic, password }) => {
     await engine.validateMnemonic(mnemonic);
+    await doLock();
     await vaultCreate(mnemonic, password);
     await engine.openFromPhrase(mnemonic);
+    await lnIo.del(lnCache.cacheKey(await walletTagNow()));
+    await dm.forgetWallet(await walletTagNow());
     await afterUnlock();
     return { ok: true };
   },
@@ -768,6 +772,7 @@ const uiMethods = {
     await vaultDestroy(password);
     await lnCache.clearCache(lnIo.del);
     await clearPaidRoomReceipts(chrome.storage.local);
+    await lnIo.del(lnCache.cacheKey(await walletTagNow()));
     await dm.forgetWallet(tag).catch(() => {});
     emitToAll('accountsChanged', { accounts: [] });
     return { ok: true };

@@ -71,23 +71,24 @@ function emit(event, data) {
   chrome.runtime.sendMessage({ scope: 'ark-event', event, data }).catch(() => {});
 }
 // The figures, and what default mode says about BTC leaving the ark alone (vendor/btc-ark.js exitNoteOf).
-const figuresWire = (f) => ({ total: String(f.total), spendable: String(f.spendable), arriving: String(f.arriving), claimable: String(f.claimable || 0),
+const figuresWire = (f) => ({ tag: A.tag, total: String(f.total), spendable: String(f.spendable), arriving: String(f.arriving), claimable: String(f.claimable || 0),
   exitNote: (A.ark && A.ark.exitNote && A.ark.exitNote()) || null });
 const fmtBtc8 = (sats) => { const n = BigInt(sats), w = n / 100000000n, f = (n % 100000000n).toString().padStart(8, '0').replace(/0+$/, ''); return w.toString() + (f ? '.' + f : ''); };
 
-async function start({ mnemonic }) {
+async function start({ mnemonic, tag }) {
   if (!mnemonic) throw { message: 'the wallet is locked' };
   const config = arkConfig(BTC_ARK);
   if (!config) throw { message: 'no Bitcoin ark is configured' };
   const fp = await fingerprint(mnemonic);
-  if (A.ark && A.fp === fp) { await A.ark.open(); return { open: A.ark.isOpen() }; }
+  if (A.ark && A.fp === fp) { A.tag = tag; await A.ark.open(); return { open: A.ark.isOpen() }; }
   stop();
+  A.tag = tag;
   A.fp = fp; A.phrase = mnemonic.trim().replace(/\s+/g, ' ');
   A.ark = mountBtcArk({
     makeWorker: () => new Worker(new URL('./btc-ark/worker.js', import.meta.url), { type: 'module' }),
     mnemonic: () => A.phrase, config,
     decode: (s) => decodeBolt11(s),
-    onChange: (f) => emit('arkBalance', figuresWire(f)),
+    onChange: (f) => { if (A.fp === fp && A.ark?.isOpen()) emit('arkBalance', { ...figuresWire(f), tag }); },
     log: (...a) => console.info(...a),
     fmt: fmtBtc8,
     store: { get: (k) => localStorage.getItem(k + '.' + fp), set: (k, v) => v == null ? localStorage.removeItem(k + '.' + fp) : localStorage.setItem(k + '.' + fp, v) },

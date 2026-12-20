@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { swapFailure, withReason, boundKeepingTail, ERROR_MAX, REASON_MAX } from '../src/swap-reason.js';
 import { ensureRoom, largestRoom, refusalText, usableChannel } from '../src/inbound-room.js';
-import { mergeSummary, unansweredNodes, refresh, readCache, clearCache, KEY } from '../src/ln-sum-cache.js';
+import { mergeSummary, unansweredNodes, refresh, readCache, clearCache, KEY, cacheKey } from '../src/ln-sum-cache.js';
 
 const src = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 
@@ -151,7 +151,7 @@ test('#158: refresh merges into the cache and binds it to the wallet', async () 
   const v = await refresh({ io, tagNow: async () => 'w1', now: () => 99,
     summarize: async () => ({ deployed: true, perKind: {}, unanswered: [A, B] }) });
   assert.equal(v.perKind.BTC.units, '500');
-  assert.deepEqual(io.store.get(KEY), { v, at: 99, tag: 'w1' });
+  assert.deepEqual(io.store.get(cacheKey('w1')), { v, at: 99, tag: 'w1' });
 });
 
 test('#158: another wallet\'s cache is not read, and a read that outlives its wallet writes nothing', async () => {
@@ -242,5 +242,5 @@ test('#158: an older, slower read cannot overwrite a newer one', async () => {
   const neu = await refresh({ io, tagNow: async () => 'w1', summarize: async () => fresh('900') });                          // after the swap
   assert.equal(neu.perKind.BTC.units, '900');
   relOld(); await old;
-  assert.equal(io.store.get(KEY).v.perKind.BTC.units, '900');
+  assert.equal(io.store.get(cacheKey('w1')).v.perKind.BTC.units, '900');
 });
