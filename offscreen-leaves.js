@@ -528,7 +528,6 @@ async function syncOnce(by, args) {
   setCatchUp(a.wait);
   caughtIn(a.arrived);
   noteUnreachable(unreachableOf(r, 'sync'));
-  emit('leafSynced', { by, mailbox: r.mailbox || null });
   try {
     // The sync's own reads, at its priority: a person's sync (a payment's release) is read for them.
     S.coins = (await syncStep('run', { command: 'coins' })).result || [];
@@ -539,6 +538,7 @@ async function syncOnce(by, args) {
   } catch { /* the next tick reads them again */ }
   reportTakes();
   await readChannels(S.syncPrio, (op, a) => syncStep(op, a));
+  emit('leafSynced', { by, mailbox: r.mailbox || null });
   await reportBalance(S.syncPrio, (op, a) => syncStep(op, a));
   return v;
 }
@@ -1084,7 +1084,7 @@ async function runCommand(command, cargs, prio = PASS, opts) {
       // the schedule follows: read the coins and participations again now, so the
       // next tick syncs for what moves instead of waiting for the next sync to see it. A command
       // a person waits on is answered first, and read after: its next step goes before the read.
-      if (prio >= PROMPT) readAfterMove().catch(() => {}); else await readAfterMove();
+      if (prio >= PROMPT && !['channel_sync', 'channel_fold', 'channel_exit', 'channel_open', 'participate'].includes(command)) readAfterMove().catch(() => {}); else await readAfterMove();
     }
   }
 }
@@ -1112,6 +1112,7 @@ async function afterRounds() {
         S.coins = (await call('run', { command: 'coins' }, PASS, { aside: true })).result || [];
         S.participations = (await call('run', { command: 'participations' }, PASS, { aside: true })).result || [];
       } catch { /* the next sync reads them */ }
+      await readChannels(PASS, (op, a, prio) => call(op, a, prio, { aside: true }));
       await reportBalance(PASS, (op, a, prio) => call(op, a, prio, { aside: true }));
       AFTER.finished = round;
       const done = AFTER.waiters.filter((w) => w.need <= round);

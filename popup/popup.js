@@ -1,3 +1,4 @@
+import { renderChannels, resetChannels } from './channels.js';
 import { uiRequest, keepPopupConnected } from '../src/ui-message.js';
 import { reviewWait } from '../src/send-review-wait.js';
 let activeSendReview = null;
@@ -125,6 +126,7 @@ $('btnCreateGo').onclick = async () => {
   try {
     $('btnCreateGo').disabled = true;
     await rpc('create', { mnemonic: $('newPhrase').dataset.phrase, password: pw });
+    resetChannels($('leafChannels'));
     view('vApp'); await refreshOverview();
   } catch (e) { $('createErr').textContent = e.message; }
   finally { $('btnCreateGo').disabled = false; }
@@ -138,6 +140,7 @@ $('btnImportGo').onclick = async () => {
   try {
     $('btnImportGo').disabled = true;
     await rpc('create', { mnemonic: $('importPhrase').value, password: pw });
+    resetChannels($('leafChannels'));
     view('vApp'); await refreshOverview(); askIfIdle();
   } catch (e) { $('importErr').textContent = e.message; }
   finally { $('btnImportGo').disabled = false; }
@@ -149,12 +152,13 @@ $('btnUnlock').onclick = async () => {
   try {
     $('btnUnlock').disabled = true;
     await rpc('unlock', { password: $('unlockPw').value });
+    resetChannels($('leafChannels'));
     view('vApp'); await refreshOverview(); askIfIdle();
   } catch (e) { $('unlockErr').textContent = e.message; }
   finally { $('btnUnlock').disabled = false; }
 };
 $('unlockPw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnUnlock').click(); });
-$('btnLock').onclick = async () => { await rpc('lock'); view('vUnlock'); };
+$('btnLock').onclick = async () => { resetChannels($('leafChannels')); await rpc('lock'); view('vUnlock'); };
 
 // ---- balance ----
 async function refreshOverview() {
@@ -476,7 +480,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (msg.event === 'ln-progress' && lnProgressTarget && lnProgressTarget.isConnected) {
       lnProgressTarget.className = 'status'; lnProgressTarget.textContent = msg.text;
     }
-    if (msg.event === 'locked') { for (const x of document.querySelectorAll('.modal')) x.remove(); view('vUnlock'); }
+    if (msg.event === 'locked') { resetChannels($('leafChannels')); for (const x of document.querySelectorAll('.modal')) x.remove(); view('vUnlock'); }
     // The leaf wallet's balance changed: the figures and the headline count it.
     if (msg.event === 'leaves-changed' && OV) rpc('overview', { withLn: false }).then((v) => { OV = v; renderOverview(); if (isDefault() && !$('tSend').classList.contains('hide')) updateDefaultAvail(); }).catch(() => {});
   }
@@ -906,6 +910,7 @@ async function renderLeaves() {
   if (asked !== leavesAsked) return;
   $('setMode').value = st.mode;
   $('leafCard').classList.toggle('hide', st.mode !== 'developer');
+  renderChannels($('leafChannels'), st, { rpc, refresh: renderLeaves });
   if (st.mode !== 'developer') return;
   $('leafJoin').classList.toggle('hide', st.joined);
   $('leafJoined').classList.toggle('hide', !st.joined);
@@ -2546,6 +2551,7 @@ $('btnRemoveWallet').onclick = async () => {
   try {
     $('btnRemoveWallet').disabled = true;
     await rpc('removeWallet', { password: $('removePw').value });
+    resetChannels($('leafChannels'));
     $('removePw').value = '';
     OV = null; composer = null; userTrade = null; recvCode = null;
     view('vWelcome');

@@ -806,15 +806,23 @@ const uiMethods = {
     } catch (e) { out.error = String((e && e.message) ?? e); }
     return out;
   },
-  // Every coin home while the operator does not answer, in either mode (the web wallet's "Take my
-  // coins home"): what the host says of it, each coin's way home quoted by the library, and those
-  // quotes sent home on the fees shown. The host carries every step.
-  // The wallet's channel leaves as the host last read them, and those a payer can pay now, in
-  // either mode (nothing is asked of the operator).
+  // Developer-only channel actions and routed payments require an unlocked wallet.
+  'leaves.channel': async ({ command, args = {} }) => {
+    if (!(await sessionMnemonic())) throw new Error('Unlock your wallet first.');
+    if ((await leaves.mode()) !== 'developer') throw new Error('Channel controls require developer mode.');
+    if (!['channel_sync', 'channel_fold', 'channel_exit', 'channel_code', 'channel_open', 'quote', 'participate', 'send'].includes(command))
+      throw new Error('Unknown channel action.');
+    try { return await leaves.runUser(command, args, { person: true }); }
+    catch (e) { throw Object.assign(new Error(e?.message || 'The channel action could not be completed. Please try again.'), { kind: e?.kind, code: e?.code }); }
+  },
+  // The cached channel leaves and those a payer can pay, in either mode.
   'leaves.channels': async () => {
     const st = await leaves.status().catch(() => null);
     return { channels: (st && st.channels) || [], payable: (st && st.payable) || {} };
   },
+  // Every coin home while the operator does not answer, in either mode (the web wallet's "Take my
+  // coins home"): what the host says of it, each coin's way home quoted by the library, and those
+  // quotes sent home on the fees shown. The host carries every step.
   'leaves.home': async () => {
     if (!(await leaves.config()) || !(await sessionMnemonic())) return { home: null };
     const st = await leaves.hostOp('status');
