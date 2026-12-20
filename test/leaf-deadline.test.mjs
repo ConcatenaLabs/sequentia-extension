@@ -1,13 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commandDeadline } from '../src/leaf-deadline.js';
+import { commandDeadline, workerRefusal } from '../src/leaf-deadline.js';
 import { createQueue } from '../src/leaf-queue.js';
 
-test('blocking steps have distinct bounded deadlines', () => {
-  assert.equal(commandDeadline('run', { command: 'balance' }), 30_000);
-  assert.equal(commandDeadline('open'), 60_000);
-  assert.equal(commandDeadline('run', { command: 'sync' }), 60_000);
-  assert.equal(commandDeadline('run', { command: 'restore' }), 180_000);
+test('exact conservative deadline tiers', () => {
+  for (const command of ['balance', 'channels', 'receive', 'history', 'swap_read', 'order_read']) assert.equal(commandDeadline('run', { command }), 60_000);
+  for (const op of ['exists', 'open']) assert.equal(commandDeadline(op), 120_000);
+  for (const command of ['sync', 'deposits']) assert.equal(commandDeadline('run', { command }), 240_000);
+  for (const command of ['send', 'offboard', 'board', 'swap_accept', 'restore', 'restore_history', 'channel_sync', 'unknown']) assert.equal(commandDeadline('run', { command }), 600_000);
+});
+
+test('read and write refusals stay plain and safe', async () => {
+  const { plainRefusal } = await import('../src/leaf-profiles.js');
+  const { userRefusal } = await import('../src/default-mode.js');
+  for (const command of ['balance', 'send', 'unknown']) {
+    const e = workerRefusal('run', { command });
+    for (const map of [plainRefusal, userRefusal]) {
+      const message = map({ ...e, message: 'internal failure' }).message;
+      assert.equal(message, e.message);
+      assert.doesNotMatch(message, /leaf wallet|command|deadline|worker|reopen|ask again/i);
+      assert.match(message, command === 'balance' ? /^Nothing was sent:/ : /check your balance and history before trying again/);
+    }
+  }
 });
 
 test('deadline releases the queue and logs both ends without request values', async () => {

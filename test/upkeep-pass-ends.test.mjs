@@ -212,9 +212,10 @@ test('a pass with a long step stops at its bound, says where, and the next passe
 const PERSON_P = 3, PROMPT_P = 2;
 
 test('every read a person asks for answers within the command running, never shared, never dropped', timed(async () => {
-  // Later, a sync holds the library 45 s, within its 60 s worker deadline.
+  // Later, a sync that holds the library 150 s: past the 120 s after which an outside read is
+  // refused as busy.
   let longSync = false;
-  const L = library({ cost: (c) => (c === 'coins' ? 90 : c === 'sync' ? (longSync ? 45_000 : 2000) : 40) });
+  const L = library({ cost: (c) => (c === 'coins' ? 90 : c === 'sync' ? (longSync ? 150_000 : 2000) : 40) });
   const { ask } = await opened({ L });
   let k = 0, flood = true;
   const pending = [];
@@ -241,7 +242,7 @@ test('every read a person asks for answers within the command running, never sha
   await advance(2000, 50, spin);
   const bgRan = L.calls.filter((c) => c.command === 'swaps');
   assert.ok(bgRan.every((c) => c.prio === 0), 'a trade\'s background read stays upkeep');
-  // A person's read asked while the pass's 45 s sync runs: answered after it, never refused as busy.
+  // A person's read asked while the pass's 150 s sync runs: answered after it, never refused as busy.
   flood = false;
   await within(Promise.all(pending), 400_000);
   longSync = true;
@@ -250,7 +251,7 @@ test('every read a person asks for answers within the command running, never sha
   await advance(200, 50);
   const slow = ask('run', { command: 'balance', args: { n: 1 }, paying: true, person: true });
   const r = await within(slow, 200_000);
-  say(`a person's read behind a 45 s command: ${r.done ? (r.value.ok ? 'answered' : 'refused: ' + JSON.stringify(r.value.error)) : 'not answered'} after ${Date.now() - t} ms`);
+  say(`a person's read behind a 150 s command: ${r.done ? (r.value.ok ? 'answered' : 'refused: ' + JSON.stringify(r.value.error)) : 'not answered'} after ${Date.now() - t} ms`);
   assert.ok(r.done && r.value.ok, 'never dropped as busy');
   await within(sync, 200_000);
   await within(bg, 10_000);

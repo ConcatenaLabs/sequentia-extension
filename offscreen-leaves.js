@@ -1,4 +1,4 @@
-import { commandDeadline } from './src/leaf-deadline.js';
+import { commandDeadline, workerRefusal } from './src/leaf-deadline.js';
 import { slicedSync } from './src/sliced-sync.js';
 import { reserveRefresh, deferredLeaf, instantBudgetRefusal } from './src/deferred-leaf.js';
 // The leaf wallet's host in the offscreen document.
@@ -166,10 +166,10 @@ const Q = createQueue({
     return post(op, args);
   },
   hungAfter: commandDeadline,
-  onCommand: ({ phase, command, ms }) => console.info(`[leaves] ${phase} ${command} ${ms} ms`),
+  onCommand: ({ phase, command, ms }) => console.info(`[leaves] ${phase} ${command}${phase === 'end' ? ` ${ms} ms` : ''}`),
   onHung: ({ op, args, ms }) => {
     console.warn(`[leaves] the library did not answer ${op === 'run' ? args.command : op} in ${Math.round(ms / 1000)} s: the leaf wallet is started again`);
-    restartWorker({ kind: 'worker', message: 'the leaf wallet command exceeded its deadline; ask again to reopen it' });
+    restartWorker(workerRefusal(op, args));
   },
   // Every command over ten seconds is named, with what it waited behind: the one long command that
   // holds every other can then be told.
@@ -232,11 +232,13 @@ function noteCapped(c) {
 function restartWorker(e) {
   walletGeneration++;
   S.syncing = null; S.running = 0; S.releasing = null;
+  S.syncTicket = null; S.syncOnOpen = false;
+  startEpoch++; starting = Promise.resolve();
   try { worker && worker.terminate(); } catch {}
   worker = null;
-  for (const p of pending.values()) p.no(e);
+  for (const p of pending.values()) p.no(workerRefusal(p.op, p.args));
   pending.clear();
-  Q.failAll(e);
+  Q.failAll(job => workerRefusal(job.op, job.args));
   S.open = false; S.fp = null;
   clearTimeout(S.timer); clearTimeout(S.mailTimer); clearTimeout(S.chanTimer);
   ticking = false;
@@ -255,9 +257,10 @@ function ensureWorker() {
     if (m.ok) p.ok(m.value); else p.no(m.error || { kind: 'error', message: 'the leaf wallet failed' });
   };
   const owned = worker;
-  const crash = () => {
+  const crash = (ev) => {
     if (worker !== owned) return;
-    restartWorker({ kind: 'worker', message: 'the leaf wallet worker failed; ask again to reopen it' });
+    console.warn('[leaves] worker failed:', ev?.message);
+    restartWorker(workerRefusal());
   };
   worker.onerror = crash;
   worker.onmessageerror = crash;
@@ -290,9 +293,9 @@ function post(op, args) {
   if (failed) return Promise.reject(failed);
   const id = next++;
   return new Promise((ok, no) => {
-    pending.set(id, { ok, no });
+    pending.set(id, { ok, no, op, args });
     try { worker.postMessage({ id, op, args }); } catch {
-      restartWorker({ kind: 'worker', message: 'the leaf wallet worker could not accept the command' });
+      restartWorker(workerRefusal(op, args));
     }
   });
 }
@@ -1128,8 +1131,10 @@ function setDefaultMode(on, at) {
 
 // Starts run one at a time, so two at once open the wallet once.
 let starting = Promise.resolve();
+let startEpoch = 0;
 
 async function start(args) {
+  const epoch = startEpoch;
   if (!args.mnemonic) throw { kind: 'refused', message: 'the wallet is locked' };
   if (args.tickMs) S.tickMs = Number(args.tickMs);
   if (args.careMs) S.careMs = Math.max(1000, Number(args.careMs));
@@ -1140,6 +1145,7 @@ async function start(args) {
   // this mnemonic, already open, is left as it is. Only a digest of the mnemonic
   // is kept to tell.
   const fp = await fingerprint(args.mnemonic);
+  if (epoch !== startEpoch) throw workerRefusal();
   if (S.open && S.fp === fp && !args.config) return { created: false, info: null };
   walletGeneration++;
   const has = await call('exists', { mnemonic: args.mnemonic });
@@ -1153,6 +1159,7 @@ async function start(args) {
     // wallet) finds them under its mailbox key: restore once, as Ambra's join does.
     try { await call('run', { command: 'restore', args: {} }); } catch (e) { console.warn('[leaves] restore after joining:', e && e.message); }
   }
+  if (epoch !== startEpoch) throw workerRefusal();
   S.open = true;
   S.fp = fp;
   // The wait for another wallet's coins and the library's catch-up time, as this wallet left them.
@@ -1197,7 +1204,11 @@ globalThis.leafHostDiag = diag;
 
 async function handle(op, args) {
   if (op === 'start') {
-    const run = starting.then(() => start(args));
+    const epoch = startEpoch;
+    const run = starting.then(() => {
+      if (epoch !== startEpoch) throw workerRefusal();
+      return start(args);
+    });
     starting = run.catch(() => {});
     return run;
   }

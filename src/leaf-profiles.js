@@ -106,6 +106,8 @@ export const UPDATE_REFUSAL = 'This wallet is out of date for this: update it, t
 // A refusal for user mode: one the operator declines (asking for the wallet to be updated, or
 // not), the bond's and a frozen coin's said plainly; every other refusal as it is.
 export function plainRefusal(e) {
+  if (e?.code === 'wallet_read_timeout') return withMessage(e, 'Nothing was sent: the wallet did not answer in time. Try again in a moment.');
+  if (e?.code === 'wallet_write_timeout') return withMessage(e, 'The wallet did not answer in time; check your balance and history before trying again.');
   if (e && e.code === 'declined' && /\bupdate the wallet\b/i.test(String(e.message || ''))) return withMessage(e, UPDATE_REFUSAL);
   if (e && e.code === 'declined') return withMessage(e, DECLINED_REFUSAL);
   if (holdingRefusal(e)) return withMessage(e, BOND_WORDS.holding);

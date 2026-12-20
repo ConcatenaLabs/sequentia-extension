@@ -202,8 +202,8 @@ export function createQueue({ send, now = () => Date.now(), hungAfter = () => 10
     // The worker is gone: every command waiting fails with `e`, and the one running is let go of
     // (its answer, should one come, is ignored by the host).
     failAll(e) {
-      for (const w of waiting.splice(0)) settle(w, 'no', e);
-      if (running) { log(running, 'end'); settle(running, 'no', e); running = null; }
+      for (const w of waiting.splice(0)) settle(w, 'no', typeof e === 'function' ? e(w) : e);
+      if (running) { log(running, 'end'); settle(running, 'no', typeof e === 'function' ? e(running) : e); running = null; }
       clearTimeout(watchdog);
     },
   };
