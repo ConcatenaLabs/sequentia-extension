@@ -53,6 +53,8 @@ function refuse(id, why) {
 export function requestApproval(origin, method, display, exec, signal) {
   // `exec(shown)` receives what the approval page says it showed (`decideApproval`).
   return new Promise((resolve, reject) => {
+    // Already withdrawn: refused before anything is queued, timed or opened.
+    if (signal && signal.aborted) return reject(new Error('the request was cancelled'));
     const id = newRequestId();
     const p = { origin, method, display, exec, resolve, reject, at: Date.now(), tabId: null, timer: null };
     pending.set(id, p);
@@ -61,7 +63,7 @@ export function requestApproval(origin, method, display, exec, signal) {
     // `signal` withdraws it: the request is refused and its timer stopped, as a rejection does.
     if (signal) {
       const off = () => refuse(id, 'the request was cancelled');
-      if (signal.aborted) off(); else signal.addEventListener('abort', off, { once: true });
+      signal.addEventListener('abort', off, { once: true });
       const was = p.resolve, wasR = p.reject;
       p.resolve = (v) => { signal.removeEventListener('abort', off); was(v); };
       p.reject = (e) => { signal.removeEventListener('abort', off); wasR(e); };

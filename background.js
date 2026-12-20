@@ -832,6 +832,7 @@ const uiMethods = {
   'sites': async () => ({ sites: await perms.sites() }),
   'revokeSite': async ({ origin }) => {
     await perms.revoke(origin);
+    router.cancelSitePrepareCoins(origin);
     emitToOrigin(origin, 'disconnect', {});
     return { ok: true };
   },

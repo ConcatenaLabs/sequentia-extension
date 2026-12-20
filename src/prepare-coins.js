@@ -49,8 +49,11 @@ let busy = false;
 // Every request in flight is cancelled at once when the wallet is locked, switched or removed
 // (the router wires this to the wallet-change hook): its approval is withdrawn, its poll sleep
 // ends, and the slot is free again without waiting for the next poll.
-const active = new Set();
-export function cancelPrepareCoins() { for (const c of [...active]) c.abort(); }
+// With an origin, only that site's request; with none (lock, switch, removal), every one.
+const active = new Map();
+export function cancelPrepareCoins(origin) {
+  for (const [c, o] of [...active]) if (origin === undefined || o === origin) c.abort();
+}
 
 // A sleep that ends early, its timer cleared, when `signal` aborts.
 export function sleep(ms, signal) {
@@ -77,7 +80,7 @@ export async function prepareCoins(rawCoins, site, deps) {
   if (busy) throw new Error('another request to get coins ready is waiting; try again once it is done');
   busy = true;
   const ctl = new AbortController();
-  active.add(ctl);
+  active.set(ctl, site);
   const moved = [];
   // `p` as it settles, or the gone-sentence the moment the wallet changes under it.
   const unlessGone = async (p) => {
@@ -104,6 +107,8 @@ export async function prepareCoins(rawCoins, site, deps) {
     await unlessGone(deps.approve({ shortfalls, site }, ctl.signal));
     for (const s of shortfalls) {
       if (!(await same())) throw new Error(moved.length ? GONE : GONE_EARLY);
+      // Awaited outside any race: `busy` stays held until this write has settled, however the
+      // request was cancelled meanwhile, so two moves can never overlap.
       try { await deps.move(s.asset, s.atoms); }
       catch (e) {
         if (!moved.length) throw e;

@@ -164,7 +164,7 @@ test('the router checks the wallet on every poll, before the sync, and binds the
   assert.ok(w.indexOf('!(await same())', w.indexOf('onchainLess')) < w.indexOf('if (ok) return'));
   const c = r.slice(r.indexOf("case 'prepareCoins': {"));
   assert.ok(c.indexOf('const originTag = await walletTag()') < c.indexOf('prepareCoinsFor('));
-  assert.match(r, /engine\.addWalletChangeHook\(cancelPrepareCoins\)/);
+  assert.match(r, /engine\.addWalletChangeHook\(\(\) => cancelPrepareCoins\(\)\)/);
 });
 
 test('asset A moves, asset B fails: partial completion is disclosed, never "Nothing was spent"', async () => {
@@ -225,4 +225,18 @@ test('cancelling while the approval waits withdraws it at once', async () => {
   assert.ok(!d.log.some((e) => e[0] === 'move'), 'nothing moved');
   const d2 = deps({ have: { [A]: 0n } });
   await prepareCoins([{ asset: A, amount: '5' }], 'site', d2);
+});
+
+test('cancelling another origin leaves the active one alone; its own origin ends at once', async () => {
+  const d = deps({ have: { [A]: 0n } });
+  d.approve = (x, signal) => new Promise((_, rej) => signal.addEventListener('abort', () => rej(new Error('x'))));
+  const run = prepareCoins([{ asset: A, amount: '5' }], 'site', d);
+  const settled = run.then(() => 'ok', (e) => e.message);
+  await new Promise((r) => setTimeout(r, 50));
+  cancelPrepareCoins('other');
+  assert.equal(await Promise.race([settled, new Promise((r) => setTimeout(() => r('pending'), 100))]), 'pending');
+  const t0 = Date.now();
+  cancelPrepareCoins('site');
+  assert.match(await settled, /before anything moved/);
+  assert.ok(Date.now() - t0 < 500);
 });

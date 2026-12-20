@@ -33,7 +33,12 @@ import { walletTag } from './mode.js';
 import { MOVE_WAIT_MS, KEEP_ON_CHAIN_MS } from './confidential-send.js';
 
 // ---- pending approvals (src/approvals.js) ----
-export { pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed, originGone } from './approvals.js';
+import { originGone as approvalsOriginGone } from './approvals.js';
+export { pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed } from './approvals.js';
+// The site is gone: its approvals are refused and its prepareCoins ends at once.
+export function originGone(origin) { cancelPrepareCoins(origin); return approvalsOriginGone(origin); }
+// A site's permission was revoked: its prepareCoins ends at once.
+export function cancelSitePrepareCoins(origin) { cancelPrepareCoins(origin); }
 
 // ---- account info ----
 async function accountInfo() {
@@ -156,7 +161,7 @@ function prepareCoinsDeps(origin, originTag) {
 
 // A lock, a switch to another wallet and a removal all pass through the engine's wallet-change
 // hook: a prepareCoins waiting on the person or on the poll sleep ends there and then.
-engine.addWalletChangeHook(cancelPrepareCoins);
+engine.addWalletChangeHook(() => cancelPrepareCoins());
 
 // ---- the method table ----
 export async function handleDappRequest(origin, method, params = {}) {
