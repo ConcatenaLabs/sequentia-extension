@@ -676,6 +676,7 @@ const uiMethods = {
     if (!priced.includes(policy) && (() => { try { A.feeRateFor(policy); return true; } catch { return false; } })()) priced.unshift(policy);
     return { assets: priced.map((h) => ({ hex: h, ticker: A.assetMeta(h).ticker })) };
   },
+  'lnBuyRoom': async (p) => { await engine.ensureOpen(); return ln.buyInboundRoom(p); },
   'lnInvoice': async ({ kind, amount, memo }) => await ln.createInvoice({ kind, atoms: amount, memo }),
   'lnPay': async ({ kind, bolt11 }) => (kind === 'BTC' ? await dm.duringPayment(() => ln.payInvoice({ kind, bolt11 })) : await ln.payInvoice({ kind, bolt11 })),
   'lnMove': async ({ kind, amount }) => await ln.moveToLightning({ kind, atoms: amount }),

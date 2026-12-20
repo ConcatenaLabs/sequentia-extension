@@ -50,7 +50,7 @@ export function refusalText(e, { ticker, atoms, fmt }) {
     const tail = msg.length > 200 ? '… ' + msg.slice(msg.length - 200).replace(/^\S*\s/, '') : msg;
     why = `the Lightning service refused to open one: ${tail}`;
   } else why = 'the Lightning service could not open a channel to you right now';
-  return `To receive ${amt(atoms)} over Lightning you need a channel with room for it, and ${why}. Nothing was paid. Receive it on-chain instead, or try a smaller amount.`;
+  return `To receive ${amt(atoms)} over Lightning you need a channel with room for it, and ${why}. The receiving operation was stopped. Receive it on-chain instead, or try a smaller amount.`;
 }
 
 // Ask for room; on refusal, proceed only when an existing channel already has it.
@@ -68,6 +68,7 @@ export async function ensureRoom({ request, channels, kind, ticker, nodeKey, ato
   }
   try {
     const r = await request();
+    if (r?.ok === false) throw new Error(r.reason || r.error || 'Room request refused');
     return { requested: true, result: r ?? null };
   } catch (e) {
     let have = 0;

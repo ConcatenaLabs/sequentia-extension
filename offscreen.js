@@ -162,11 +162,15 @@ async function runSwap(job, p, marks) {
     // channel the wallet already has can take the whole amount (#157).
     const prec = Number(p.recvPrecision);
     await ensureRoom({
-      request: () => seqlnChannelInbound({ node_key: recvProv.key, asset: p.side === 'buy' ? p.base : p.counterKind, amount: Number(p.recvAtoms) }),
+      request: async () => {
+        const reply = await chrome.runtime.sendMessage({ scope: 'ui', method: 'lnBuyRoom', params: { node_key: recvProv.key, asset: p.side === 'buy' ? p.base : p.counterKind, amount: Number(p.recvAtoms) } });
+        if (!reply?.ok) throw new Error(reply?.error || 'Could not buy room to receive');
+        return reply.result;
+      },
       channels: async () => ((await seqlnGetStatus()) || {}).channels || [],
       kind: p.side === 'buy' ? p.base : p.counterKind, ticker: recvLabel, nodeKey: recvProv.key, atoms: p.recvAtoms,
       fmt: Number.isInteger(prec) && prec >= 0 ? (a) => fmtAtoms(BigInt(a), prec) : undefined,
-      checkFirst: !!hotRecv,
+      checkFirst: true,
     });
     mark('inbound-ensured');
     if (!hotRecv) {
