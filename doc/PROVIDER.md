@@ -297,7 +297,17 @@ Approving signs the digest of the summary the window showed, and nothing else.
 `getCapabilities().features` carries `contract-spend` on builds that do this.
 
 ### `signMessage({ message })` — approval per request
-`{ signature }` over the given UTF-8 message with the wallet's key.
+`{ address, signature }`: the shared `tb1` receive address and a classic recoverable
+"Bitcoin Signed Message" base64 signature made with its BIP84 address key.
+Core `verifymessage` uses the P2PKH form of the same key.
+No prior `connect` is required; signing grants no connection. The address is
+returned only after approval. Rejection returns `the user rejected the request`.
+The wallet must be initialized and unlocked.
+
+`message` must be a string containing non-whitespace text, at most 1,000 UTF-16
+code units. Empty strings, line breaks, controls U+0000–U+001F and U+007F–U+009F,
+and marks U+200B–U+200F, U+2028–U+202E, U+2060–U+2069 and U+FEFF are refused
+with `message must be one line of text of at most 1000 characters`.
 
 ### `getStakerPublicKey()` — silent, requires connection and an unlocked wallet
 `{ staker_pubkey }`: the wallet's staking key (derivation `m/2/0`), the key a
@@ -323,7 +333,7 @@ twice, so a statement's signature cannot stand for a spend.
 ### `signStakerMessage({ message })` — approval per request
 `{ signature, staker_pubkey }`: a signature over the UTF-8 message under the
 staking key, in the same base64 form `signMessage` returns. It proves control
-of the key a stake is bonded to, which a master-key signature cannot. It
+of the key a stake is bonded to, which a receive-address-key signature from `signMessage` cannot. It
 authorises no payment and cannot move a stake; only a transaction can do
 either.
 

@@ -74,7 +74,7 @@ function show(id) {
 
 function render(a) {
   show('reqCard');
-  $('reqTitle').textContent = TITLES[a.method] || a.method;
+  $('reqTitle').textContent = a.method === 'signMessage' ? 'Sign a message for ' + a.origin + '?' : TITLES[a.method] || a.method;
   $('reqOrigin').textContent = a.origin;
   $('reqText').textContent = (a.display && a.display.text) || '';
   const det = $('reqDetail');

@@ -11,6 +11,7 @@
 // same load-bearing discipline as the web wallet.
 
 import './shim.js';
+import { signMessage as signClassicMessage, validateMessage } from './message-signing.js';
 import { nextReceiveIndex, shownReceiveIndex } from '../vendor/receive-index.js';
 import { rememberWallet, tagOf } from './mode.js';
 import init, {
@@ -1444,9 +1445,13 @@ export function scriptAddress(scriptHex) {
   } catch { return null; }
 }
 
-export function signMessage(message) {
-  if (!signer) throw new Error('wallet is locked');
-  return signer.signMessage(message);
+export function signMessage(message, shown = currentAddress(false)) {
+  validateMessage(message);
+  if (!signer || !mnemonic) throw new Error('the wallet is locked');
+  const node = HDKey.fromMasterSeed(mnemonicToSeedSync(mnemonic)).derive(`m/84'/1'/0'/0/${shown.index}`);
+  const address = btc.p2wpkh(node.publicKey, btc.TEST_NETWORK).address;
+  if (address !== shown.address) throw new Error('this wallet cannot sign for its address');
+  return { address, signature: signClassicMessage(node.privateKey, message) };
 }
 export async function pignusBtcPubkey() {
   const phrase = await sessionMnemonic();
@@ -1478,7 +1483,7 @@ export async function pignusPrepareBtcFunding(address, amountSats) {
 function _bsHex(b) { return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(''); }
 // The wallet's Sequentia staking identity: the key at m/2/0 that a stake is
 // bonded to, and the only key that can ever unbond it. `signMessage` above
-// signs with the MASTER key, which is a different key and proves nothing about
+// signs with the receive address key, which is a different key and proves nothing about
 // a stake -- so anything asking "do you own this stake" needs this one.
 export function stakerPublicKey() {
   if (!signer) throw new Error('wallet is locked');
