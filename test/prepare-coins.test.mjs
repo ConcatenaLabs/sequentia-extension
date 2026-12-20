@@ -159,11 +159,12 @@ test('a lock or switch while polling aborts at once, frees the lock, and reads n
 test('the router checks the wallet on every poll, before the sync, and binds the tag before quoting', () => {
   const r = readFileSync(new URL('../src/provider-router.js', import.meta.url), 'utf8');
   assert.match(r, /isSameWallet: async \(\) => !!\(await sessionMnemonic\(\)\) && \(await walletTag\(\)\) === originTag && \(await perms\.isConnected\(origin\)\)/);
-  const w = r.slice(r.indexOf('wait: async (needs, same)'), r.indexOf('// ---- the method table'));
+  const w = r.slice(r.indexOf('wait: async (needs, same, signal)'), r.indexOf('// ---- the method table'));
   assert.ok(w.indexOf('!(await same())') < w.indexOf('engine.sync()'));
   assert.ok(w.indexOf('!(await same())', w.indexOf('onchainLess')) < w.indexOf('if (ok) return'));
   const c = r.slice(r.indexOf("case 'prepareCoins': {"));
   assert.ok(c.indexOf('const originTag = await walletTag()') < c.indexOf('prepareCoinsFor('));
+  assert.match(r, /engine\.addWalletChangeHook\(cancelPrepareCoins\)/);
 });
 
 test('asset A moves, asset B fails: partial completion is disclosed, never "Nothing was spent"', async () => {
@@ -191,4 +192,37 @@ test('an asset that was enough but is spent during approval fails the full check
 test('when every asset is covered at the end it resolves', async () => {
   const d = deps({ have: { [A]: 0n, [B]: 5n }, after: { [A]: 5n, [B]: 5n } });
   assert.deepEqual(await prepareCoins([{ asset: A, amount: '5' }, { asset: B, amount: '5' }], 's', d), { moved: [{ asset: A, amount: '5' }] });
+});
+
+// A lock, switch or removal ends a request at once, in real time: not after the 10 s poll sleep.
+import { cancelPrepareCoins, sleep } from '../src/prepare-coins.js';
+
+test('cancelling while the poll sleeps frees the slot at once and leaves no timer', async () => {
+  const d = deps({ have: { [A]: 0n } });
+  d.wait = async (needs, same, signal) => { await sleep(10_000, signal); throw new Error('woke'); };
+  const t0 = Date.now();
+  const run = prepareCoins([{ asset: A, amount: '5' }], 'site', d);
+  await new Promise((r) => setTimeout(r, 50));
+  cancelPrepareCoins();
+  await assert.rejects(run, /locked, switched or disconnected/);
+  assert.ok(Date.now() - t0 < 500, 'ended well under the poll interval');
+  // the slot is free: the next call proceeds
+  const d2 = deps({ have: { [A]: 0n } });
+  assert.deepEqual((await prepareCoins([{ asset: A, amount: '5' }], 'site', d2)).moved, [{ asset: A, amount: '5' }]);
+});
+
+test('cancelling while the approval waits withdraws it at once', async () => {
+  const d = deps({ have: { [A]: 0n } });
+  let sawSignal = null;
+  d.approve = (x, signal) => { sawSignal = signal; return new Promise(() => {}); };
+  const t0 = Date.now();
+  const run = prepareCoins([{ asset: A, amount: '5' }], 'site', d);
+  await new Promise((r) => setTimeout(r, 50));
+  cancelPrepareCoins();
+  await assert.rejects(run, /before anything moved/);
+  assert.ok(Date.now() - t0 < 500);
+  assert.ok(sawSignal.aborted);
+  assert.ok(!d.log.some((e) => e[0] === 'move'), 'nothing moved');
+  const d2 = deps({ have: { [A]: 0n } });
+  await prepareCoins([{ asset: A, amount: '5' }], 'site', d2);
 });

@@ -28,7 +28,7 @@ import { ORDER_FEATURES } from './market-plan.js';
 import { requestApproval } from './approvals.js';
 import { approvalLines } from './psetscope.js';
 import { isAllowedDappOrigin } from './origin.js';
-import { prepareCoins as prepareCoinsFor } from './prepare-coins.js';
+import { prepareCoins as prepareCoinsFor, cancelPrepareCoins, sleep } from './prepare-coins.js';
 import { walletTag } from './mode.js';
 import { MOVE_WAIT_MS, KEEP_ON_CHAIN_MS } from './confidential-send.js';
 
@@ -126,19 +126,19 @@ function prepareCoinsDeps(origin, originTag) {
       return { fee: q && q.fee ? { asset: q.fee.asset || asset, atoms: q.fee.amount } : null };
     },
     short: (asset, atoms) => 'Not enough of these coins are on the chain: ' + word(atoms, asset) + ' short.',
-    approve: ({ shortfalls, site }) => requestApproval(site, 'prepareCoins', {
+    approve: ({ shortfalls, site }, signal) => requestApproval(site, 'prepareCoins', {
       text: site + ' needs these coins ready to use. They are moved to your wallet\u2019s own address, and stay yours.',
       deltas: [],
       rows: [...shortfalls.flatMap((s) => [['Move', word(s.atoms, s.asset)], ...(s.fee ? [['Fee', word(s.fee.atoms, s.fee.asset)]] : [])]), ['Asked by', site]],
       detail: 'Nothing moves unless you approve, and only the amounts and fees shown.',
-    }, async () => true),
+    }, async () => true, signal),
     move: async (asset, atoms) => {
       await ensureOpenOrThrow();
       await leaves.hostOp('defaults', { on: true, quietUntil: Date.now() + MOVE_WAIT_MS + KEEP_ON_CHAIN_MS }).catch(() => {});
       try { await leaves.runUser('offboard', { asset, amount: String(atoms), address: ownAddress(), shown: quotes.get(asset) }); }
       catch (e) { console.warn('[prepareCoins] move:', e.message); throw new Error('These coins could not be made ready. Nothing was spent: try again in a moment.'); }
     },
-    wait: async (needs, same) => {
+    wait: async (needs, same, signal) => {
       const until = Date.now() + MOVE_WAIT_MS;
       for (;;) {
         if (!(await same())) throw new Error('The wallet was locked, switched or disconnected, so nothing more was moved. Check your balance before trying again.');
@@ -148,11 +148,15 @@ function prepareCoinsDeps(origin, originTag) {
         if (!(await same())) throw new Error('The wallet was locked, switched or disconnected, so nothing more was moved. Check your balance before trying again.');
         if (ok) return;
         if (Date.now() > until) throw new Error('The coins are on their way but have not arrived yet: ask again in a few minutes.');
-        await new Promise((r) => setTimeout(r, 10_000));
+        await sleep(10_000, signal);
       }
     },
   };
 }
+
+// A lock, a switch to another wallet and a removal all pass through the engine's wallet-change
+// hook: a prepareCoins waiting on the person or on the poll sleep ends there and then.
+engine.addWalletChangeHook(cancelPrepareCoins);
 
 // ---- the method table ----
 export async function handleDappRequest(origin, method, params = {}) {

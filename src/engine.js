@@ -387,7 +387,7 @@ export async function openFromPhrase(phrase) {
   // wallet count coins its signer cannot spend.
   wollet.checkStakingKey(signer);
   const nextPub = (() => { try { return signer.stakerPublicKey(); } catch { return null; } })();
-  if (prevPub !== nextPub) { try { onWalletChange(); } catch {} }
+  if (prevPub !== nextPub) { try { onWalletChange(); } catch {} walletChanged(); }
   creditW = null; creditsOn = false;
   btcW = new BtcWallet(T4_API);
   addrIndex = null;
@@ -425,7 +425,13 @@ export async function randomMnemonic(words = 12) {
 }
 
 let onWalletChange = () => {};
+const extraWalletHooks = [];
 export function setWalletChangeHook(fn) { onWalletChange = fn; }
+// More listeners besides the one above (which staking holds): every one is told, each on its own.
+export function addWalletChangeHook(fn) { extraWalletHooks.push(fn); }
+function walletChanged() {
+  for (const f of extraWalletHooks) { try { f(); } catch {} }
+}
 
 export function closeWallet() {
   _walletGen++;
@@ -437,6 +443,7 @@ export function closeWallet() {
   _ownTxRing.length = 0;
   _dropped = [];
   try { onWalletChange(); } catch {}
+  walletChanged();
   _syncGuard.reset();
 }
 
