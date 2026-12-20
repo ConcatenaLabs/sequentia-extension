@@ -64,7 +64,7 @@ export function argsShape(args) {
 }
 const commandOf = (op, args) => (op === 'run' && args && args.command ? String(args.command) : op);
 
-export function createQueue({ send, now = () => Date.now(), hungAfter = () => 10 * 60_000, onHung = null, onSlow = null, slowMs = 10_000, onDropped = null, onCapped = null }) {
+export function createQueue({ send, now = () => Date.now(), hungAfter = () => 10 * 60_000, onHung = null, onCommand = null, onSlow = null, slowMs = 10_000, onDropped = null, onCapped = null }) {
   const waiting = [];
   let running = null;
   let seq = 0;
@@ -114,6 +114,12 @@ export function createQueue({ send, now = () => Date.now(), hungAfter = () => 10
     return waiting.findIndex((w) => w.prio === level);
   }
 
+  function log(job, phase) {
+    if (phase === 'end' && job.loggedEnd) return;
+    if (phase === 'end') job.loggedEnd = true;
+    try { onCommand?.({ phase, command: commandOf(job.op, job.args), ms: now() - job.started }); } catch {}
+  }
+
   function pump() {
     if (running) return;
     dropStale();
@@ -121,8 +127,10 @@ export function createQueue({ send, now = () => Date.now(), hungAfter = () => 10
     const job = waiting.splice(next(), 1)[0];
     const r = running = { ...job, started: now() };
     counts.ran++;
+    log(r, 'start');
     check();
     Promise.resolve().then(() => send(job.op, job.args)).then((v) => settle(job, 'ok', v), (e) => settle(job, 'no', e)).finally(() => {
+      log(r, 'end');
       const ms = now() - r.started;
       if (onSlow && ms >= slowMs) { try { onSlow({ op: job.op, args: job.args, prio: job.prio, ms, waited: r.started - job.at, from: job.from }); } catch {} }
       if (running === r) running = null;
@@ -195,7 +203,7 @@ export function createQueue({ send, now = () => Date.now(), hungAfter = () => 10
     // (its answer, should one come, is ignored by the host).
     failAll(e) {
       for (const w of waiting.splice(0)) settle(w, 'no', e);
-      if (running) { settle(running, 'no', e); running = null; }
+      if (running) { log(running, 'end'); settle(running, 'no', e); running = null; }
       clearTimeout(watchdog);
     },
   };
