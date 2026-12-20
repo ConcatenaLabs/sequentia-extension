@@ -221,9 +221,11 @@ A spend of a contract written with
 under the five-point rule. The kit's contract engine (SWK `lwk_contracts`)
 does every step; the wallet signs only when all five hold:
 
-1. the template is on the wallet's list, which is the templates the kit carries
+1. the template is on the wallet's list, which is the nine templates the kit carries
+   in SWK's `lwk_contracts/src/known.rs`
    (`sequentia/one-key`, `sequentia/one-key-exit`, `sequentia/faucet-drip`,
-   `pignus/vault`, `pignus/offer`, `sequentia/capped-sale`,
+   `pignus/vault`, `pignus/offer`, `pignus/vault-threshold`,
+   `pignus/offer-threshold`, `sequentia/capped-sale`,
    `sequentia/subscription-escrow`), and so is every template an output opens; a
    site can pass a template it wrote (`descriptor` and `sources`, each source
    with its includes resolved), which is read and checked but never signed for;
@@ -317,8 +319,8 @@ stake is bonded to.
 `{ contract_key, path }`: the wallet's contract key, x-only hex, at
 `m/8383h/1h/0h/0/0`. It is the key a project puts on a capped sale's
 allocation list for this buyer, and the key an issuer names as a subscription
-escrow's release key. Only `signContractSpend` signs with it, through the
-approval.
+escrow's release key. Both `signContractSpend` and `signContractStatement`
+sign with it, each through user approval.
 
 ### `signContractStatement({ tag, statement? , hash?, label? })` — approval per request
 `{ signature, xonly }`: a BIP340 signature with the contract key over the
