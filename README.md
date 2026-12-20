@@ -140,13 +140,39 @@ confidential `tsqb1…` addresses are an explicit opt-in).
 - **Send / receive**: on-chain sends on both chains with any-asset fees
   (fee rates in the fee asset's own units per vByte), OpenAMP transfers with
   local sighash verification (never blind-signs), QR receive with the bare
-  address as payload.
-- **Transaction history**: Sequentia, Bitcoin, and restricted-asset transfers. A
+  address as payload. **Max** fills the amount with everything that can be sent
+  from the chain after the fee: of tSEQ, its fee paid in tSEQ, to an address in the
+  clear, it spends every tSEQ coin in a block and the change of the wallet's own
+  sends (a transaction every input of which is the wallet's, down to a block),
+  and sends all of it, less the fee, with no change; a payment not in a block yet
+  with anyone else's input is left out: its sender can still replace it. When such a drain spends a confidential coin
+  whose blinding does not cancel, the kit adds one output of no value beside the
+  payment (a bare OP_RETURN whose value is confidential and commits to zero); the
+  wallet accepts exactly that one, never counts it as a payment and never shows it
+  (`src/drain-shape.js`). Of an asset other than the fee's, Max is its
+  balance. A payment the wallet sends counts at once, before a scan shows it; one
+  the explorer has not had at two reads a minute apart is no longer counted, and its
+  coins read as the explorer shows them again from the next scan that brings anything
+  new, except a pool step that a staking note still names, which a node may still mine. A node that still holds such a
+  payment refuses a later send of the same coins as a conflict, unless that send
+  pays enough more to replace it. Send's figure for an asset counts on the chain what Max counts, so the
+  two cannot differ; someone else's payment not in a block yet is said under it
+  as arriving. Default mode offers Max for an asset the wallet holds on the chain, to an
+  address in the clear or to a receive code that carries one.
+- **Transaction history** — Sequentia, Bitcoin, and restricted-asset transfers. A
   transaction that waits for a block is sped up by a child that pays for both (child pays for
   parent): by itself in default mode once it has waited two blocks, and with a **Speed up**
-  button in developer mode. A coin received out of round is refreshed at the next round by
+  button in developer mode. A step with a staking pool (a join's or a move's transaction,
+  and the payment a waiting join spends) is never sped up, and its row says so: it goes
+  through, or the network drops it. A waiting leave can be sped up like any payment. A coin received out of round is refreshed at the next round by
   itself in default mode, wherever the operator can fund it; it still pays meanwhile.
-- **Lightning**: send and receive BTC and fee-priced Sequentia assets over
+  A Sequentia transaction the wallet sends counts at once, before a scan shows it: the coins
+  it spent leave the balance and its change joins it. A send replaced by another transaction
+  spending the same coins (another device with the same phrase) stops counting at the scan that
+  shows the replacement, and History says it was replaced. One the explorer has not had at two
+  reads a minute apart is said in History as dropped by the network, and its coins count again
+  from the next scan that brings anything new.
+- **Lightning** — send and receive BTC and fee-priced Sequentia assets over
   the hosted SeqLN rail (Tier-2: keyless hosted nodes, this device co-signs
   everything; the LSP can route but never move funds), plus non-custodial
   move-to-Lightning / move-to-chain channel management.
@@ -281,23 +307,117 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   waits. Each leaf there has an **Exit drill**: what its run broadcasts and each
   fee, quoted first, then broadcast on those fees only, with or without the
   operator.
-- **Stakes**: the Stake tab lists every stake of the wallet's staking key,
-  whichever wallet bonded it (the web wallet bonds with a lock of 43,200 blocks,
-  Ambra with a time lock of 2,532 units of 512 seconds, about 15 days), found on
-  the chain from the phrase alone. A stake can be unbonded once its lock has
-  passed, the fee out of the stake and never above 1% of it; it stops counting
-  as stake at once, and once the chain is anchored 2,016 Bitcoin blocks past the
-  unbond it can be withdrawn into the wallet. Each step is reviewed in the popup
-  before the transaction is built and signed, and broadcast only if it moves
-  what the review showed.
-- **Staking pool delegation**: the Stake tab lends an existing stake's weight
-  to a pool, moves it to another pool, and takes it back. The staked coins
-  never move. Delegating puts a small record on-chain (0.001 of the Sequence
-  token, which leaving returns less its fee), and the network accepts that
-  record only from a coin of the wallet's staking key, so joining is two
-  transactions mined together: a payment from the wallet to its staking key,
-  then the record created from that coin. If the second is refused, joining
-  again reuses the payment.
+- **Stakes** — the Stake tab lists every stake of the wallet's staking key,
+  whichever wallet bonded it (the web wallet and Ambra bond with the network's
+  minimum time lock, 2,532 units of 512 seconds, about 15 days; older stakes
+  have a lock of 43,200 blocks, about 30 days), found on the chain from the
+  phrase alone, each with how long its lock really lasts. Once a stake's lock
+  has passed, **Take back** stops it counting as stake at once, its fee out of
+  the stake and never above 1% of it; once the chain is anchored 2,016 Bitcoin
+  blocks past that, **Return to wallet** puts it back in the balance. The steps
+  have Ambra's and the web wallet's names (`vendor/stake-words.js`).
+- **Staking pool delegation** — the Stake tab lends an existing stake's weight
+  to a pool (**Join**), moves it to another pool (**Move**), and takes it back
+  (**Leave**). The staked coins never move.
+  The pool list is in the same order the idle-stake question suggests pools in:
+  pools that stay under a third of all stake with this wallet's stake in them
+  first, those producing their share first, the smallest first; a pool that
+  would hold a third or more is listed last and says so, as does a join's or a
+  move's review. Joining keeps a small amount with the pool (0.001 of the
+  Sequence token, or more where the fee rate needs it: always enough to pay for
+  the next step), which leaving returns less its fee, never leaving less than
+  1,000 atoms or the network's dust at today's rate; a move that would leave too
+  little is refused with the way forward (leave, then join). The network
+  accepts a pool membership only from a coin of the wallet's staking key, so
+  joining is two transactions mined together: a payment from the wallet to its
+  staking key, then the membership created from that coin, beside a statement
+  signed by the staking key over this chain, the membership and an expiry
+  height 144 blocks past the tip. The wallet signs one only once its explorer's
+  first block is the chain its network signs for.
+- **Every staking step runs as its review showed it, or asks again.** Nothing is
+  planned before the wallet has read today's network fees in this session
+  (until then the Stake tab says so, with Try again). A review is planned
+  without signing: the coin it uses, what it keeps with the pool, and its fee
+  at tSEQ's rate on the node (a leave's, a take-back's and a return's "at
+  most"). Confirm reads the fees again, then signs the step and sends it only
+  if it uses the same coin, keeps the same amount and pays no more than shown;
+  otherwise nothing is sent and the review opens again with today's figures. A
+  review is confirmed only as its card showed it, for the wallet open now, and
+  none survives ten minutes or a lock. A refusal by the network is said in
+  plain words, with where the coins are.
+- **Nothing is kept to finish later, and one rule keeps a stale step out.** A
+  join signs its payment (when one is needed) and its membership before sending
+  either, and sends both in that Confirm; nothing is stored to be signed or sent
+  afterwards, and the wallet sends nothing by itself. Before anything is sent, the
+  wallet writes a note of the step, read from the signed bytes: the record, the
+  coin it spends and, for a join that pays, the payment and every coin it spends.
+  If the note cannot be written, or the bytes are not what the step was built as,
+  nothing is sent. A note is kept until a block ends it (its record mined, or its
+  coins spent by another transaction in a block), and read again at every
+  reading, so a replaced block makes it live again; notes whose transactions spend
+  one coin are one family. While a join's family is live, a join is made again
+  only from the family's own coins, so at most one record of it can ever be in a
+  block: the chain allows one membership per staking key, and the stale record of
+  an earlier attempt can never come back after a leave. A join made again to the
+  same pool before the next block is the earlier one byte for byte: it is that
+  step, sent again; so is a move or a leave made again then. The family's coins
+  are read as the explorer shows them for that build and its signing alone.
+
+  Where the wallet stands is read from the chain, the mempool and the notes each
+  time, and the pool card shows the first row that fits, each in the same words in
+  every Sequentia wallet: could not read (Reload); moving or leaving, waiting for a
+  block; a move or leave the network has not shown (Move again or Leave again, and
+  the other step); in a pool (Move, Leave); joining, waiting for a block; a join
+  not included in time, its payment in a block, its payment waiting, or not shown
+  at all (Join again, Choose another pool, and **Send all my tSEQ to myself**); not
+  in a pool (Join). A send the network refuses adds one sentence with its reason
+  until the next block; one refused because the network holds an earlier step of
+  this wallet that uses the same coins says so, and the card shows where the
+  wallet stands once that step reaches a block. **Send all my tSEQ to myself**
+  opens the ordinary Send review of a payment of all the wallet's tSEQ to its own
+  address in the clear: once it is in a block the family's coins are spent, and
+  the card says once that the join did not go through. The same button is offered
+  under the sentence that says a join's tSEQ is held in confidential coins. A
+  payment of this wallet's own (every input its own, down to a block) to its
+  staking address that no note names is taken for a step of another device of the
+  same phrase; a stranger's payment there never is. While the state cannot be read
+  nothing about pools is offered, and the balance counts the membership as last
+  read, for ten minutes at most, saying when it was read. Notes written by earlier
+  versions are migrated at the first reading that can read the coin they name, or
+  dropped when no one holds the payment they name. Removing a wallet removes its
+  notes.
+- **Coins at the staking address are the wallet's.** The wallet is built with
+  its staking key, so a coin at its staking address (a join that did not
+  finish, a pool's payout, anyone's payment) is in the balance and spent like
+  any coin. A join spends one there when it is confirmed and holds a full join
+  and its fee (at most twice that), without paying first. Otherwise it pays
+  from confirmed tSEQ held in the clear only (never another asset, a
+  confidential coin or an unconfirmed one), the fewest coins that cover it,
+  so its change comes back in the clear; when those do not cover it, the
+  review says whether the tSEQ is not in a block yet, held in confidential
+  coins, or short (and by how much), and what to do. Which coin it uses is not shown,
+  only the pool, what is kept with it and the fees. A build whose wallet cannot
+  hold those coins does not offer staking pools at all.
+- **An idle stake** — a stake of the wallet's key makes blocks only through a
+  pool: this wallet makes none, and the web wallet and Ambra bond with no
+  committee key. When a stake counts and no pool has it, the popup asks once per
+  stake, in the web wallet's words (`vendor/idle-stake.js`), whether to join a
+  pool with it or take it back (one stake, named when there are several: its
+  review at once where the lock has passed, else a reminder). A pool is
+  suggested only when it is declared, eligible and producing, its payout policy
+  in force pays its members (split or lottery) and keeps less than all of it,
+  no change to it is announced, and it would stay under a third of all stake
+  with this wallet's stake in it; up to three, those producing their share
+  first, then the smallest. The question asks only on a complete reading;
+  Join, Take back and Not now stay in view below the scrolling pools; each
+  answer's review, progress and errors are shown in the question itself, and
+  the answer is kept only once it is carried out, so a cancelled or failed one
+  asks again. "Not now" is an answer too. The wallet signs no step of taking a
+  stake back by itself: once the lock of a stake set to be taken back has
+  passed, and again once it can return to the wallet, the popup shows a notice
+  when it is opened, at most once per opening, and only its button builds that
+  step and opens its review. Its line offers "Take back now" and "Keep staked",
+  and the reminder is dropped once the stake is in a pool again.
 
 Not included in the popup (use the [web wallet](https://sequentiatestnet.com/wallet)
 or the desktop node wallet): creating a stake, running a pool, asset
@@ -368,11 +488,38 @@ limitations.
   test/regtest/stake-records.mjs block-one` (and `fork`) starts a regtest
   node, serves it through a small esplora stand-in (`test/regtest/esplora-shim.mjs`),
   and drives join, move and leave through the service worker's own message
-  handlers, checking every transaction into a block. `SEQUENTIAD=/path/to/sequentiad
-  node test/regtest/stake-unbond.mjs` bonds a stake under each lock, lists both,
-  sees an early unbond refused by the wallet and by the node, moves the chain's
-  clock and height past both locks, unbonds and withdraws both through their
-  reviews, and checks each transaction into a block.
+  handlers, checking every transaction into a block and its size as the wallet
+  measures it against the node's. It reads from the binary whether the node
+  requires the staking key's statement (`-posstakeauthheight`, from
+  `STAKE_AUTH_HEIGHT`, default 1). With `RELEASED_PKG` (a `pkg/` built before
+  records carried a statement) it also checks that a join and a move without
+  one are refused by the mempool and in a block wherever the rule binds
+  (`test/regtest/block-verdict.mjs` judges a block with them added). It covers a
+  join whose record was refused, a join past its statement's expiry, a coin a
+  forgotten join left at the staking key, and the relay floor rate. It runs the
+  staking rule's cases: answers lost and Join again, the earlier record forced
+  into a block after a leave and refused; a join again that adds a coin; three
+  joins again in a row; a payout and a stranger's payment at the staking address;
+  a join past its last block and the tip taken back under it
+  (`invalidateblock`); the way out in a block, that block replaced, and the way
+  out refused while an earlier step is held; a join again while the earlier one
+  is held; a second device; a note that cannot be written or does not match its
+  bytes; a move and a leave made again. The esplora stand-in answers a refusal as
+  this network's explorer does (the node's last line, no code), can hide a
+  transaction the node holds, and follows a replaced block as esplora does.
+  `SEQUENTIAD=/path/to/sequentiad node test/regtest/stake-unbond.mjs` bonds a
+  stake under each lock, lists both, sees an early unbond refused by the wallet
+  and by the node, moves the chain's clock and height past both locks, unbonds
+  and withdraws both through their reviews, and checks each transaction into a
+  block. `CHROME=… SEQUENTIAD=… node test/regtest/idle-drive.mjs <evidence-dir>
+  <work-dir>` drives the idle-stake question in the popup, in headless Chromium,
+  each answer to its end. `SEQUENTIAD=/path/to/sequentiad node
+  test/regtest/send-max.mjs` fills Send's Max and sends it under the node's default
+  relay policy: one coin, several, a confidential one among them, right after the
+  wallet's own send, a coin in a block beside its own change, someone else's
+  payment not in a block yet, a coin from a transaction with one input of someone
+  else's, and an asset that is not the fee's. `PORT_MIN` and
+  `PORT_MAX` bound every port these use (`test/regtest/ports.mjs`).
 - A contract spend against a private chain: `SEQUENTIAD=/path/to/sequentiad
   SWK_TEMPLATES=/path/to/SWK/lwk_contracts/templates CHROME=/path/to/chrome node
   test/regtest/contract-spend.mjs` asks for a faucet drip through the provider
@@ -573,6 +720,17 @@ limitations.
   receive address, so one phrase is one wallet in every Sequentia wallet); the
   faucet card reads which assets the wallet has received, says so on their buttons,
   and shows a refusal in the faucet's own words.
+- Sends held at once, on a private chain:
+  `SEQUENTIAD=… PORT_BASE=… node test/regtest/send-held.mjs [case …]`. The Send screen,
+  a plain send, Speed up, a send confirmed during a scan, a transaction broadcast as hex,
+  the maker-credit sweep, a send replaced by another device and a send the explorer stops
+  showing, each read before any scan has applied. Every Sequentia broadcast of the wallet's goes through `broadcastOwn` in
+  `src/engine.js`, which extracts the transaction before anything is sent and then holds it:
+  `confirmSend` (the Send screen), `sendToAddress`, `sweepCredit` (in both the wallet and the
+  maker credits), Speed up, `broadcastRaw` (a PSET or hex: a site's transaction, a contract
+  spend, a staking step) and a same-chain DEX fill (`src/dex.js`); covenant fills and refunds
+  hold theirs in `vendor/covenant-fill-host.js`. The DEX fill is also read before any scan in
+  `test/regtest/interactive-maker.mjs honest`.
 - Icons: `node scripts/gen-icons.mjs`
 - Rebuild the SWK wasm (needs the SWK checkout + clang):
   ```sh
@@ -621,7 +779,7 @@ vendor/                modules copied from sequentia-web-wallet (btc.js,
                        user-trade.js, user-trade-btc.js, user-composer.js,
                        asset-picker.js, market-view.js, chart.js, indicators.js,
                        vendor/lightweight-charts/ (the chart library),
-                       problem-report.js,
+                       problem-report.js, stake-records.js, idle-stake.js, stake-words.js,
                        site-orders.js,
                        tooling/lsp/ single-step book and settlement router)
 pkg/                   SWK lwk_wasm build (committed)

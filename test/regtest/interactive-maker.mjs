@@ -122,6 +122,8 @@ try {
   }
 
   // The approval, read as the page reads it, approved.
+  const coinsNow = () => new Set(engine.getWollet().utxos().map((u) => `${u.outpoint().txid().toString()}:${u.outpoint().vout()}`));
+  const coinsBefore = coinsNow();
   const before = opened.length;
   const pending = ask('dexFillOnchain', { base: SEQ, quote: Y, offerId: offer.offer_id, takeBase: String(take) });
   for (let i = 0; i < 400 && opened.length === before; i++) await sleep(50);
@@ -136,6 +138,15 @@ try {
 
   if (MODE === 'honest') {
     const res = await pending;
+    // Read before any scan has applied: the wallet's coins the swap spent are gone, and what it
+    // pays the wallet is among its coins (the fill is held at once, src/dex.js).
+    const coins = coinsNow();
+    const swap = await chain.call('getrawtransaction', [res.txid, true]);
+    const spentMine = swap.vin.map((i) => `${i.txid}:${i.vout}`).filter((c) => coinsBefore.has(c));
+    assert.ok(spentMine.length > 0, 'the swap spends coins of the wallet\'s');
+    for (const c of spentMine) assert.ok(!coins.has(c), `the wallet's coin the swap spent (${c}) is gone before any scan`);
+    assert.ok([...coins].some((c) => c.startsWith(res.txid + ':')), 'what the swap pays the wallet is among its coins before any scan');
+    say(`before any scan has applied: the ${spentMine.length} coin(s) of the wallet's the swap spent are gone and what it pays the wallet is there`);
     say('result: ' + JSON.stringify(res));
     await chain.mine(1); await engine.sync();
     const tx = await chain.call('getrawtransaction', [res.txid, true]);

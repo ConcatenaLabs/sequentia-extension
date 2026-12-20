@@ -18,9 +18,12 @@ export function heldAtoms(entry, state) {
   return BigInt((state.unbonding && state.unbonding.value) || (state.stake && state.stake.value) || entry.atoms || 0);
 }
 
-/// A stake's lock, in the words the popup shows.
+/// A stake's lock, in the words the popup shows, by how long it really lasts: a
+/// time lock by its seconds, a height lock at the network's block a minute (the
+/// 43,200-block lock of older stakes lasts about 30 days).
+const BLOCK_SECONDS = 60;
 export function lockWords(csv) {
   return isTimeCsv(csv)
     ? `a time lock of about ${Math.round(csvSeconds(csv) / 86400)} days`
-    : `a lock of ${Number(csv).toLocaleString('en-US')} blocks`;
+    : `a lock of about ${Math.round(Number(csv) * BLOCK_SECONDS / 86400)} days (${Number(csv).toLocaleString('en-US')} blocks)`;
 }

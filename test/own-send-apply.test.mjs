@@ -306,7 +306,7 @@ test('beaten own send is not re-applied over a conflicting tx returned by sync (
   const client = engine.getClient();
   const origFullScan = client.fullScan.bind(client);
   let fullScanCalls = 0;
-  client.fullScan = (wArg) => { fullScanCalls++; return origFullScan(wArg); };
+  client.fullScan = (wArg) => { fullScanCalls++; return fullScanCalls === 1 ? null : origFullScan(wArg); };
   try {
     await engine.syncFresh();
     // Flush any fire-and-forget refreshScanCacheBase() that might have queued onto withWollet.
@@ -404,6 +404,15 @@ test('broadcastRaw with foreign hex (even paying this wallet) returns txid, leav
   assert.ok(utxos.some((u) => u.txid === extraTxid));
 });
 
+// Simulate an explorer scan that leaves a removed unconfirmed spender held.
+function staleNextScan() {
+  const client = engine.getClient();
+  client.fullScan = (w) => {
+    delete client.fullScan;
+    return null;
+  };
+}
+
 // Helper to set up a gone-spender state ready to trigger rebuildFromEmpty on the next syncFresh().
 async function setupGoneSpenderState(seedByte) {
   const { addr0 } = await openFundedWallet(100_000_000n, seedByte);
@@ -425,6 +434,7 @@ async function setupGoneSpenderState(seedByte) {
   // Remove rival from explorer so the next sync triggers gone-spender -> rebuildFromEmpty.
   mockChain.rawById.delete(rivalId);
   mockChain.txByAddr.set(addr0, (mockChain.txByAddr.get(addr0) || []).filter((t) => t.txid !== rivalId));
+  staleNextScan();
   return { addr0, rivalId };
 }
 
@@ -568,6 +578,7 @@ test('stale wollet after rebuildFromEmpty: dex/market live covenant hooks apply 
   await engine.syncFresh();
   mockChain.rawById.delete(rivalId);
   mockChain.txByAddr.set(addr0, (mockChain.txByAddr.get(addr0) || []).filter((t) => t.txid !== rivalId));
+  staleNextScan();
   await engine.syncFresh();
 
   const liveWollet = engine.getWollet();

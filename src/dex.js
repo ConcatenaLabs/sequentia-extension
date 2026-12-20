@@ -251,7 +251,7 @@ export function makeLiveCovenantHooks({
 function explicitHeld(asset) {
   let sum = 0n;
   try {
-    for (const u of engine.getWollet().utxos()) {
+    for (const u of engine.spendableCoins()) {
       const sec = u.unblinded();
       if (sec.asset().toString() !== asset) continue;
       if (sec.isExplicit && !sec.isExplicit()) continue;
@@ -338,15 +338,28 @@ async function prepareCovenantFill(o, takeBase) {
   needByAsset.set(fee.asset, (needByAsset.get(fee.asset) || 0n) + fee.atoms);
   const explicitize = [];
   {
+    // The fill spends the descriptor's explicit coins, which the covenant fill host signs itself
+    // from their derivation (`utxos()`); every other coin the wallet holds (blinded, or at the
+    // staking address: engine.spendableCoins) is moved to it first by the self-transfer.
     const utxos = engine.getWollet().utxos();
+    const seen = new Set();
     for (const [asset, target] of needByAsset) {
       let explicit = 0n, blinded = 0n;
       for (const u of utxos) {
         try {
           const sec = u.unblinded();
           if (sec.asset().toString() !== asset) continue;
+          const op = u.outpoint(); seen.add(op.txid().toString() + ':' + op.vout());
           const isExp = sec.isExplicit ? sec.isExplicit() : true;
           if (isExp) explicit += BigInt(sec.value()); else blinded += BigInt(sec.value());
+        } catch {}
+      }
+      for (const u of engine.spendableCoins()) {
+        try {
+          const op = u.outpoint();
+          if (seen.has(op.txid().toString() + ':' + op.vout())) continue;
+          const sec = u.unblinded();
+          if (sec.asset().toString() === asset) blinded += BigInt(sec.value());
         } catch {}
       }
       if (explicit < target) {

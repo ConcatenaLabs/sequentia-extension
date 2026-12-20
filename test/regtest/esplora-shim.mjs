@@ -27,11 +27,23 @@ const atoms = (v) => Math.round(Number(v) * 1e8);
 
 // Test controls: `pools` is served as the pool board; `failNextPost(n)`
 // refuses the n-th broadcast from now as the node would refuse an invalid
-// one; `failTipHeight(true)` makes the tip height unreadable; `setRpc`
-// follows a node restarted on another port.
+// one, and `failNextPost(n, 'transient')` drops it as an unreachable explorer
+// would (the transaction never reaches the node, and nothing says it was
+// refused); `failTipHeight(true)` makes the tip height unreadable; `failPaths(re)` makes every
+// request whose path matches `re` unavailable (null: none); `hideTx(txid)` makes the explorer lose a
+// transaction the node still holds (its status, histories and the spend of its coins); `setRpc`
+// follows a node restarted on another port; `holdScans()` keeps every answer to a wallet's
+// scan (an address's or a script hash's transactions) waiting until its `release()` (`arrived`
+// resolves at the first one held), so a test can act in the middle of a wallet's scan.
+//
+// `/tx/<txid>` is 404 for a transaction no node it reads holds (never seen, evicted, replaced or
+// hidden), as the explorer answers. `/tx/<txid>/status` is 404 here for one too, where the
+// explorer answers 200 `{"confirmed":false}` for any id it does not have in a block.
 export function startEsploraShim({ rpc, port, pools = null }) {
   const call = (m, p) => rpcCall(rpc, m, p);
-  let postsUntilFailure = 0, tipHeightFails = false;
+  let postsUntilFailure = 0, failKind = 'refused', tipHeightFails = false, feeRatesFail = false, failingPaths = null;
+  let hold = null;            // { seen, gate } while scans are held
+  const hidden = new Set();   // transactions the explorer has lost while the node still holds them
   let indexed = -1;
   const blockOf = new Map();              // txid -> { height, hash }
   const funding = new Map();              // scripthash -> [{ txid, vout, value, asset }]
@@ -79,15 +91,27 @@ export function startEsploraShim({ rpc, port, pools = null }) {
   }
 
   let mempoolSeen = new Set();
+  const hashAt = new Map();               // height -> the hash indexed there
   async function catchUp() {
+    // A replaced block (the node's tip moved to another branch): what was indexed from the first
+    // height whose block changed is read again, as esplora follows a reorganisation; a transaction
+    // of a replaced block is in the mempool again, or gone.
+    let from = indexed;
+    while (from >= 0 && hashAt.has(from) && hashAt.get(from) !== await call('getblockhash', [from]).catch(() => null)) from--;
+    if (from < indexed) {
+      for (const [txid, b] of [...blockOf]) if (b.height > from) { blockOf.delete(txid); mempoolSeen.add(txid); }
+      for (let h = from + 1; h <= indexed; h++) hashAt.delete(h);
+      indexed = from;
+    }
     const tip = await call('getblockcount');
     for (let height = indexed + 1; height <= tip; height++) {
       const hash = await call('getblockhash', [height]);
       const b = await call('getblock', [hash, 2]);
       for (const tx of b.tx) {
-        if (!mempoolSeen.has(tx.txid)) indexTx(tx);
+        if (!mempoolSeen.has(tx.txid) && !txJson.has(tx.txid)) indexTx(tx);
         blockOf.set(tx.txid, { height, hash });
       }
+      hashAt.set(height, hash);
       indexed = height;
     }
     // Parents before children, so a child's inputs find their outputs.
@@ -111,6 +135,7 @@ export function startEsploraShim({ rpc, port, pools = null }) {
   // Only what is still on chain or in the mempool: a mempool tx that was
   // evicted (replaced, or refused at a fork) is forgotten here.
   async function live(txid) {
+    if (hidden.has(txid)) return false;
     if (blockOf.has(txid)) return true;
     try { await call('getmempoolentry', [txid]); return true; } catch { return false; }
   }
@@ -146,16 +171,33 @@ export function startEsploraShim({ rpc, port, pools = null }) {
       await catchUp();
       const p = new URL(req.url, 'http://x').pathname.replace(/^\/api/, '');
       log.push(`${req.method} ${p}`);
+      if (failingPaths && failingPaths.test(p)) return send(503, 'unavailable');
       let m;
+      if (hold && /^\/(?:scripthash|address)\/[^/]+\/txs/.test(p)) { hold.seen(); await hold.gate; }
       if (p === '/pools/pools.json' && pools) return json(pools);
+      if (req.method === 'GET' && (m = p.match(/^\/delegation\/([^/]+)$/))) {
+        if (!/^0[23][0-9a-f]{64}$/.test(m[1])) return send(400, JSON.stringify({ error: 'invalid controller' }), 'application/json');
+        const before = await call('getbestblockhash');
+        const map = await call('getdelegationinfo');
+        const after = await call('getbestblockhash');
+        if (before !== after) return send(502, JSON.stringify({ error: 'tip moved during delegation snapshot' }), 'application/json');
+        const { height } = await call('getblockheader', [before]);
+        const signer = map && typeof map === 'object' && typeof map[m[1]] === 'string' ? map[m[1]].toLowerCase() : null;
+        return json({ controller: m[1], signer, tip: { height, hash: after }, age_s: 0 });
+      }
+      // The box's fee exchange rates: the node's own (getfeeexchangerates), tSEQ keyed "bitcoin".
+      if (p === '/feerates') return feeRatesFail ? send(503, 'unavailable') : json(await call('getfeeexchangerates'));
       // The box's anchor lookup: the Bitcoin height a Sequentia block is anchored to.
       if ((m = p.match(/^\/anchor\/([0-9a-f]{64})$/))) return json({ anchorheight: (await call('getblockheader', [m[1]])).anchorheight });
       if (req.method === 'POST' && p === '/tx') {
         if (postsUntilFailure > 0 && --postsUntilFailure === 0) {
-          return send(400, 'sendrawtransaction RPC error: {"code":-26,"message":"refused by the regtest shim on request"}');
+          if (failKind === 'transient') return send(502, 'the explorer is unavailable');
+          return send(400, 'bad-txns-refused-by-the-regtest-stand-in');
         }
+        // As this network's explorer answers a refusal: the last line of the node's own error, with
+        // no code (its server sends through the node's client).
         try { return send(200, await call('sendrawtransaction', [body.trim()])); }
-        catch (e) { return send(400, 'sendrawtransaction RPC error: ' + JSON.stringify({ code: e.code, message: e.message })); }
+        catch (e) { return send(400, String((e && e.message) || e).trim().split('\n').pop()); }
       }
       if (p === '/blocks/tip/hash') return send(200, await call('getbestblockhash'));
       if (p === '/blocks/tip/height' && tipHeightFails) return send(503, 'unavailable');
@@ -177,6 +219,8 @@ export function startEsploraShim({ rpc, port, pools = null }) {
         return res.end(Buffer.from(hex, 'hex'));
       }
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/hex$/))) return send(200, await call('getrawtransaction', [m[1], 0]));
+      // A transaction neither in a block nor in the mempool is unknown, as esplora answers.
+      if ((m = p.match(/^\/tx\/([0-9a-f]{64})(\/status)?$/)) && !(await live(m[1]))) return send(404, 'Transaction not found');
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/status$/))) return json(status(m[1]));
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})$/))) return json({ ...(txJson.get(m[1]) || jsonOf(await call('getrawtransaction', [m[1], true]))), status: status(m[1]) });
       if ((m = p.match(/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/))) {
@@ -216,8 +260,18 @@ export function startEsploraShim({ rpc, port, pools = null }) {
     url: `http://127.0.0.1:${port}`,
     log,
     setRpc: (r) => { rpc = r; },
-    failNextPost: (n = 1) => { postsUntilFailure = n; },
+    failNextPost: (n = 1, kind = 'refused') => { postsUntilFailure = n; failKind = kind; },
     failTipHeight: (on) => { tipHeightFails = !!on; },
+    failFeeRates: (on) => { feeRatesFail = !!on; },
+    failPaths: (re) => { failingPaths = re || null; },
+    holdScans: () => {
+      let seen, open;
+      const arrived = new Promise((r) => { seen = r; });
+      const gate = new Promise((r) => { open = r; });
+      hold = { seen, gate };
+      return { arrived, release: () => { hold = null; open(); } };
+    },
+    hideTx: (txid, on = true) => { if (on) hidden.add(txid); else hidden.delete(txid); },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
   })));
 }

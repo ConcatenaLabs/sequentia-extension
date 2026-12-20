@@ -11,6 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { delegationWarnings } from '../src/staking-warnings.js';
+import { STAKE_WORDS } from '../vendor/stake-words.js';
 
 const SIGNER = '02' + 'ab'.repeat(32);
 const record = (over = {}) => ({ signer: SIGNER, confirmed: true, ...over });
@@ -30,7 +31,7 @@ test('a pool that has committed to nothing says so', () => {
   const w = delegationWarnings(record(), board({ policy_in_force: undefined }));
   assert.ok(w.some((s) => s.includes('keeps everything its blocks earn')),
     'the honest default must be stated, not left blank');
-  assert.ok(w.some((s) => s.includes('Nothing on-chain obliges it to pay you')));
+  assert.ok(w.some((s) => s.includes('Nothing on the chain obliges it to pay you')));
 });
 
 test('direct mode does not claim a fairness the chain does not enforce', () => {
@@ -41,7 +42,7 @@ test('direct mode does not claim a fairness the chain does not enforce', () => {
 test('a split policy states its one sharp edge: claim before leaving', () => {
   const w = delegationWarnings(record(),
     board({ policy_in_force: { mode: 'split', activation: 1, commission_bp: 200 } }));
-  assert.ok(w.some((s) => s.includes('claim your rewards before you leave')),
+  assert.ok(w.some((s) => s === STAKE_WORDS.potWarning && s.includes('have it paid out first')),
     'leaving a split pool forfeits unclaimed accruals, and the wallet must say so');
 });
 
@@ -56,11 +57,11 @@ test('an announced change is reported with its deadline and how to act', () => {
     policy_in_force: { mode: 'lottery', activation: 1, commission_bp: 0 },
     policy_pending: [{ mode: 'lottery', activation: 9000, commission_bp: 2500, blocks_away: 1440 }],
   }));
-  const notice = w.find((s) => s.includes('announced a NEW payout policy'));
+  const notice = w.find((s) => s.includes('announced a change to what it pays'));
   assert.ok(notice, 'the notice period is worthless if the notice is not shown');
-  assert.ok(notice.includes('25.00% commission'), 'the new terms must be spelled out');
-  assert.ok(notice.includes('1440 blocks'), 'how long is left to act');
-  assert.ok(notice.includes('leaving is immediate'), 'and that acting is possible');
+  assert.ok(notice.includes('25% commission'), 'the new terms must be spelled out: ' + notice);
+  assert.ok(notice.includes('in 1,440 blocks'), 'how long is left to act');
+  assert.ok(notice.includes('leave the pool before then'), 'and that acting is possible');
 });
 
 test('every pending change is reported, not just the first', () => {
@@ -71,14 +72,14 @@ test('every pending change is reported, not just the first', () => {
       { mode: 'direct', activation: 9500, blocks_away: 600 },
     ],
   }));
-  assert.equal(w.filter((s) => s.includes('announced a NEW payout policy')).length, 2);
+  assert.equal(w.filter((s) => s.includes('announced a change to what it pays')).length, 2);
 });
 
 test('a pool producing far below its share is flagged', () => {
   const w = delegationWarnings(record(), board({
     policy_in_force: { mode: 'lottery', activation: 1, commission_bp: 0 }, reliability: 0.1,
   }));
-  assert.ok(w.some((s) => s.includes('earning you nothing')));
+  assert.ok(w.some((s) => s === STAKE_WORDS.lowReliability));
 });
 
 test('a pool merely a little under target is not flagged', () => {
@@ -88,22 +89,21 @@ test('a pool merely a little under target is not flagged', () => {
   assert.deepEqual(w, [], 'normal variance must not cry wolf');
 });
 
-test('an unconfirmed change says the weight still counts for you', () => {
+test('an unconfirmed membership is the status line\'s, not a warning', () => {
   const w = delegationWarnings(record({ confirmed: false }),
     board({ policy_in_force: { mode: 'lottery', activation: 1, commission_bp: 0 } }));
-  assert.ok(w.some((s) => s.includes('still counts for you')));
+  assert.deepEqual(w, []);
 });
 
 test('an unreachable board never implies you are stuck', () => {
   const w = delegationWarnings(record(), null);
   assert.equal(w.length, 1);
-  assert.ok(w[0].includes('Leaving always works'),
-    'leaving needs only this wallet\'s own key, and the copy must not suggest otherwise');
+  assert.equal(w[0], STAKE_WORDS.notOnBoard, 'what it committed to cannot be shown, and nothing more is promised');
 });
 
 test('a pool missing from the board is treated the same way', () => {
   const w = delegationWarnings(record(), { block_seconds: 60, pools: [] });
-  assert.ok(w[0].includes('Leaving always works'));
+  assert.equal(w[0], STAKE_WORDS.notOnBoard);
 });
 
 test('a signer that never declared itself a pool is named as such', () => {

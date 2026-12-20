@@ -183,9 +183,17 @@ export function refValueStr(hex, atoms, ref) {
 }
 
 // ---- any-asset fee exchange rates ----
+// The node's rates, read with a time limit. Answers true when they were read now; false when the
+// read failed or took too long, and then the rates read before stay as they were (never taken as
+// a fresh read).
+export const FEERATES_TIMEOUT_MS = 10_000;
 export async function fetchFeeRates() {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), FEERATES_TIMEOUT_MS);
   try {
-    const d = await fetch(FEERATES_URL).then((r) => r.json());
+    const r = await fetch(FEERATES_URL, { cache: 'no-store', signal: abort.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
     const ref = d.bitcoin;   // tSEQ (policy) reference rate — or ABSENT; never fabricated
     const map = {};
     if (ref > 0 && POLICY_HEX) map[POLICY_HEX] = { rate: ref, source: 'reference' };
@@ -195,7 +203,12 @@ export async function fetchFeeRates() {
     }
     feeRates = map;
     await stSet('local', 'ext.feeRatesCache', map);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // /feerates is keyed by ticker plus "bitcoin" (=tSEQ); resolve by hex OR ticker.

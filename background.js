@@ -9,11 +9,13 @@
 // All amounts cross this boundary as strings (BigInt does not survive
 // extension messaging).
 
-import './src/shim.js';
+import { hydrateShim } from './src/shim.js';
 import * as engine from './src/engine.js';
 import * as A from './src/assets.js';
+import { STAKE_WORDS } from './vendor/stake-words.js';
 import * as openamp from './src/openamp.js';
 import * as staking from './src/staking.js';
+import * as stakeRecordsLib from './vendor/stake-records.js';
 import * as ln from './src/ln.js';
 import * as dex from './src/dex.js';
 import * as rewards from './src/rewards.js';
@@ -45,7 +47,6 @@ import {
 } from './src/vault.js';
 import { stGet, stSet, parseAtoms } from './src/util.js';
 import { vestingFor, vestingAtoms, vestingAssets } from './vendor/default-arca.js';
-import { RECORD_ATOMS } from './vendor/stake-records.js';
 import { tagOf } from './src/mode.js';
 import { EXPLORER_TX, EXPLORER_T4_TX } from './src/config.js';
 
@@ -187,6 +188,8 @@ async function afterUnlock() {
 
 async function doLock() {
   await vaultLock();
+  // No review outlives the lock: a confirm after it sends nothing.
+  staking.dropAllReviews();
   engine.closeWallet();
   await leaves.stop();
   await dm.stopArk();
@@ -504,21 +507,36 @@ const uiMethods = {
   // key on the machine producing blocks, so it is not offered from a browser
   // popup.
   'stakingOverview': async () => {
-    await engine.ensureOpen();
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED_READ);
     if (!staking.supported()) return { supported: false };
     // The board is advisory. Leaving must work whether or not it answers, so a
     // board failure is reported rather than allowed to fail the whole call.
     let board = null, boardError = null;
     try { board = await staking.fetchPools(); }
     catch (e) { boardError = String((e && e.message) ?? e); }
-    const delegation = await staking.findDelegation(board).catch(() => null);
+    // This worker's first read of today's network fees: no step is planned before it.
+    await staking.freshRates();
+    // Where the wallet stands with pools, read from the chain and the mempool now (never
+    // remembered): in a pool, leaving, a step waiting, none, or could not read. `notices`
+    // are said once by the popup that receives them.
+    const signer = engine.getSigner();
+    if (!signer) throw new Error(staking.WALLET_LOCKED_READ);
+    const stakerKey = signer.stakerPublicKey();
+    const st = await staking.stakingStateNow(board, { notices: true });
+    const delegation = st.state === 'in-pool' || st.state === 'leaving' ? st.record : null;
+    const kept = st.state === 'unknown' && engine.getSigner()?.stakerPublicKey() === stakerKey
+      ? await staking.keptReadingNow() : null;
     return {
       supported: true,
       board,
       boardError,
-      delegation: delegation && { ...delegation, atoms: delegation.atoms.toString() },
+      staking: st,
+      // While it cannot be read, the last reading the balance keeps (ten minutes at most), and when.
+      kept,
+      delegation,
       warnings: staking.warnings(delegation, board),
-      stakerKey: engine.getSigner().stakerPublicKey(),
+      stakerKey,
+      rates: staking.ratesState(),
     };
   },
   // --- staking rewards, and converting them --------------------------------
@@ -563,38 +581,57 @@ const uiMethods = {
   // The stakes of this wallet's key, under either lock, and the two steps that end
   // one: each reviewed in the popup before the kit builds and signs it.
   'stakes': async () => {
-    await engine.ensureOpen();
-    return await staking.listStakes();
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED_READ);
+    // Whether this session has read today's fees: until it has, no step of a stake is offered.
+    await staking.freshRates();
+    return { ...(await staking.listStakes()), rates: staking.ratesState() };
   },
   'stakeUnbondReview': async ({ txid }) => { await engine.ensureOpen(); return await staking.prepareUnbond(txid); },
   'stakeClaimReview': async ({ txid }) => { await engine.ensureOpen(); return await staking.prepareClaim(txid); },
-  'stakeStepConfirm': async ({ id }) => {
-    await engine.ensureOpen();
-    const r = await staking.confirmStakeStep(id);
+  'stakeStepConfirm': async ({ id, shown, remember }) => {
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED);
+    const r = await staking.confirmStakeStep(id, shown, remember || null);
     engine.syncFresh().catch(() => {});
     return r;
   },
   'stakeStepDrop': async ({ id }) => { staking.dropStakeReview(id); return { ok: true }; },
-  'stakingDelegate': async ({ signer }) => {
+  // Joining, moving and leaving a pool: each built here as a review, shown in the
+  // popup, and sent only once it is confirmed there.
+  'stakeJoinReview': async ({ signer }) => {
     await engine.ensureOpen();
-    // Default mode: tSEQ that vests later cannot pay the record; said with its date.
-    if ((await leaves.mode()) === 'user') await dm.refuseIfVesting(engine.getPolicyHex(), RECORD_ATOMS);
+    // Default mode: tSEQ that vests later cannot pay what a join takes; said with its date.
+    if ((await leaves.mode()) === 'user') await dm.refuseIfVesting(engine.getPolicyHex(), await staking.joinCostAtoms());
     // Two transactions: the wallet pays its staking key, then the record is
-    // created from that coin. `txid` is the record's.
-    return await staking.delegate(signer);
+    // created from that coin (or from a coin an earlier join of this wallet left there).
+    return await staking.prepareJoinReview(signer);
   },
-  'stakingSpend': async ({ rotateTo }) => {
-    await engine.ensureOpen();
-    // Pass the board so a record created by a MOVE (which touches nothing this
-    // wallet owns) is still found.
-    let board = null;
-    try { board = await staking.fetchPools(); } catch {}
-    const record = await staking.findDelegation(board);
-    const built = await staking.buildSpend(record, rotateTo || null);
-    const { txid } = await engine.broadcastRaw({ hex: built.rawHex });
-    return { txid, repointed: built.repointed, signing: built.signing };
+  // `rotateTo` null: leave.
+  'stakeSpendReview': async ({ rotateTo }) => { await engine.ensureOpen(); return await staking.prepareSpendReview(rotateTo || null); },
+  'stakeRecordConfirm': async ({ id, shown }) => {
+    if (!(await engine.ensureOpen())) throw new Error(staking.WALLET_LOCKED);
+    const r = await staking.confirmRecordReview(id, shown);
+    engine.syncFresh().catch(() => {});
+    return r;
+  },
+  'stakeRecordDrop': async ({ id }) => { staking.dropRecordReview(id); return { ok: true }; },
+  // An idle stake: the question to ask now (null: none), whether a delegation is
+  // live now (the question's Join reads it again), and the owner's answer.
+  'stakeIdleQuestion': async () => {
+    if (!(await engine.ensureOpen())) return null;
+    return await staking.idleQuestion();
+  },
+  'stakeDelegationNow': async () => { await engine.ensureOpen(); return await staking.delegationNow(); },
+  'stakeIdleAnswer': async (a) => { await engine.ensureOpen(); return staking.answerIdle(a || {}); },
+  // A stake set to be taken back: Keep staked clears it.
+  'stakeSetFlag': async ({ txids, withdraw }) => { await engine.ensureOpen(); return staking.setStakeFlag(txids || [], !!withdraw); },
+  // The steps due for stakes set to be taken back, each for the popup to show as its review.
+  'stakeWithdrawDue': async () => {
+    if (!(await engine.ensureOpen())) return [];
+    try { return await staking.withdrawDue(); } catch { return []; }
   },
   'prepareSend': prepareSend,
+  'sendMax': async (p) => { await engine.ensureOpen(); return await engine.seqSendMax(p || {}); },
+  'sendFigures': async (p) => { await engine.ensureOpen(); return engine.sendFigures(String((p && p.asset) || '')); },
   'confirmSend': confirmSend,
   'dropSend': async ({ id, kind }) => { kind === 'oamp' ? openamp.dropTransfer(id) : engine.dropPrepared(id); return { ok: true }; },
   'history': async () => {
@@ -659,6 +696,18 @@ const uiMethods = {
   'default.faucet': async ({ asset }) => await dm.faucet(asset || ''),
   'default.faucetReceived': async () => ({ claimed: await dm.faucetReceived() }),
   'default.prepareSend': async (p) => await dm.prepareSend(p || {}),
+  'default.sendMax': async (p) => await dm.sendMax(p || {}),
+  // All of the wallet's tSEQ to its own address in the clear, through the mode's own Send review
+  // (default mode's plan, or developer mode's prepared send): what ends a join's wait on its coin.
+  'sendAllHome': async () => {
+    await engine.ensureOpen();
+    // Its fee is paid in tSEQ: without tSEQ's rate this session, it says so and sends nothing.
+    try { A.policyFeeRate(); } catch { throw new Error(STAKE_WORDS.sendAllNoFee); }
+    if ((await leaves.mode()) === 'user') return { mode: 'user', plan: await dm.sendAllHome() };
+    const policy = engine.getPolicyHex();
+    const prep = await engine.prepareSeqSend([{ addr: engine.currentAddress(false).address, amtS: '0', asset: policy, drain: true }], policy);
+    return { mode: 'developer', prep: { ...prep, kind: 'seq' } };
+  },
   'default.confirmSend': async (p) => { const r = await dm.confirmSend(p || {}); engine.sync().catch(() => {}); return r; },
   'default.addressPayment': async (p) => await dm.addressPayment(p || {}),
   'default.addressNews': async () => ({ news: await dm.addressNews() }),
@@ -696,6 +745,8 @@ const uiMethods = {
   'removeWallet': async ({ password }) => {
     await vaultUnlock(password);
     const tag = tagOf(engine.getWollet() ? engine.getWollet().descriptor().toString() : '');
+    // What the staking steps noted for this wallet's staking key goes with it.
+    try { await engine.ensureOpen(); stakeRecordsLib.forgetStakeNotes(globalThis.localStorage, engine.getSigner().stakerPublicKey()); } catch {}
     await dm.closeWallets();
     engine.closeWallet();
     await vaultDestroy(password);
@@ -1012,9 +1063,10 @@ async function runRewardPass() {
     if (!(await rewards.rewardSettings()).enabled) return;
     await engine.ensureOpen();
     try {
-      const d = await staking.findDelegation(await staking.fetchPools().catch(() => null));
+      // Read completely; a read that does not answer keeps what was read before.
+      const d = await staking.findDelegation(await staking.fetchPools().catch(() => null), { strict: true });
       REWARD_DELEGATED = !!(d && d.signer);
-    } catch { /* the board is advisory */ }
+    } catch { /* could not read: never taken for "not in a pool" */ }
     await rewards.runAutoConvert(rewardConvertContext());
   } catch (e) {
     console.warn('[rewards] conversion pass failed:', (e && e.message) ?? e);
@@ -1026,7 +1078,19 @@ async function runRewardPass() {
 // Rewards arrive at block pace at best, and every pass reads the book, so
 // looking more often would only cost requests. The alarm survives the service
 // worker being unloaded, which a setInterval would not.
+// At every start of the worker, what earlier versions kept to finish a join later is dropped, for
+// every staking key this browser has held (the storage outlives a removed wallet): any coin such a
+// join left at the staking address is in that wallet's balance, and its popup says so once.
+hydrateShim().then(() => {
+  const n = staking.dropLegacyJoins();
+  if (n) console.log('[staking] dropped ' + n + ' join(s) an earlier version kept to finish later');
+}).catch(() => {});
+
 try {
+  // Nothing about staking is done by itself: no pool step is kept to be sent later, and a stake's
+  // steps are reviewed in the popup. The alarm earlier builds created to finish a join in flight
+  // is cleared where it still exists.
+  chrome.alarms.clear('stakeUpkeep').catch(() => {});
   chrome.alarms.create('rewardConvert', { periodInMinutes: 15 });
   chrome.alarms.onAlarm.addListener((a) => {
     if (a && a.name === 'rewardConvert') runRewardPass().catch(() => {});
