@@ -26,7 +26,7 @@ export function figureOf(row) {
 
 /// User mode's details, one tap away: only what a person may act on (docs/DEFAULT_MODE.md
 /// in the web wallet). Where an asset is held is never said; what is staked is, when the
-/// figure holds more than the stake. What is arriving is said under the figure itself.
+/// figure holds more than the stake. Moving and arriving lines belong only to developer mode.
 export function userSplit(row, fmt) {
   const parts = [];
   const staked = big(row.staked);

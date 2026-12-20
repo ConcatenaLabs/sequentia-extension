@@ -45,11 +45,9 @@ test('a fresh wallet lists BTC alone to send; an asset once held', () => {
 });
 
 test('the balance details in default mode name no place an asset is held', () => {
-  const row = { onchain: '5', leaves: '6', ln: '7', staked: '0', ark: '9' };
+  const row = { onchain: '5', leaves: '6', ln: '7', staked: '0', ark: '9', moving: '3', arriving: '4',
+    vesting: [{ atoms: '2', arriving: true }] };
   assert.equal(userSplit(row, String), null);
-  const popup = read('popup/popup.js');
-  // The arriving line is drawn in default mode only, in the contract's words.
-  assert.match(popup, /DEFAULT_WORDS\.arriving\(/);
 });
 
 test('removing the wallet closes its leaf and ark wallets before the vault goes', () => {
@@ -63,12 +61,12 @@ test('removing the wallet closes its leaf and ark wallets before the vault goes'
   assert.match(cw, /stopArk\(\)/);
 });
 
-test('a coin kept safe while the wallet was away is said under its figure, from the leaf wallet\'s balance', async () => {
+test('a coin kept safe while the wallet was away is available for developer mode, from the leaf wallet\'s balance', async () => {
   const { keptSafeAtoms } = await import('../vendor/default-arca.js');
   const A = 'a'.repeat(64);
   assert.equal(keptSafeAtoms({ arca: { [A]: { exiting: '7', kept_safe: '7' } } }, A), 7n);
   assert.equal(DEFAULT_WORDS.keptSafe('0.07', 'GOLD'), '0.07 GOLD moved out of the Ark to keep it safe while you were away');
-  // The leaf sum keeps it, the row carries it, the popup says it in default mode.
+  // The leaf sum keeps it and the row carries it for developer mode's rendering.
   assert.match(read('src/leaves.js'), /keptSafe: kept/);
   assert.match(read('background.js'), /keptSafe: key === 'BTC' \? '0' : String\(keptSafePer\[key\]/);
   assert.match(read('popup/popup.js'), /DEFAULT_WORDS\.keptSafe\(/);

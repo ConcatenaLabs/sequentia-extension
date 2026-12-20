@@ -265,7 +265,8 @@ function renderOverview() {
   refSel.onchange = async () => { await rpc('setSettings', { refCcy: refSel.value }); refreshOverview(); };
 
   const list = $('assetList'); list.innerHTML = '';
-  if (OV.pendingMove && OV.pendingMove.ticker) {
+  const dev = OV.mode === 'developer';
+  if (dev && OV.pendingMove && OV.pendingMove.ticker) {
     const n = el('div', 'status', 'Finishing a pending move of ' + OV.pendingMove.ticker + ' to Lightning…');
     list.appendChild(n);
   }
@@ -273,7 +274,6 @@ function renderOverview() {
   // token, staked) in both modes. User mode shows that one figure, its parts a tap away
   // in plain words; developer mode names every rail under it, with Move to and from
   // Lightning.
-  const dev = OV.mode === 'developer';
   // Hidden assets leave the list for a folded "Hidden assets (N)" at its foot; they still count in
   // the total, which the service worker made over every row.
   const { shown, folded } = partitionHidden(OV.rows, OV.hidden);
@@ -294,8 +294,8 @@ function renderOverview() {
     // A holding its issuer has frozen for this wallet: one plain sentence, in both modes,
     // never hidden.
     if (BigInt(r.frozen || 0) > 0n) row.appendChild(el('div', 'sub frozen-line', frozenSentence(fmtAtoms(r.frozen, r.precision), r.ticker)));
-    // Developer mode: what is held but cannot be spent yet, under the figure. Default mode shows
-    // the figure alone, which counts it (the web wallet's default mode, Balance).
+    // Only developer mode says what is moving or arriving under the figure (#143, web #477).
+    // Default mode shows the balance alone; freezes and vesting dates remain in both modes.
     // Of it, what a Bitcoin reorganisation took back out of the chain is said apart: never a loss.
     if (dev) {
       // What has vested and the wallet is taking up counts as arriving.
