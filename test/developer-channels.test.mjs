@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { channelLines, renderChannels } from '../popup/channels.js';
+import { channelLines, renderChannels, resetChannels } from '../popup/channels.js';
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.value = ''; this.classList = { toggle: (_, value) => { this.hidden = value; } }; }
@@ -101,4 +101,36 @@ test('real host post-action round publishes channels before balance redraw', asy
     S, AFTER, call, 1, readChannels, async () => assert.deepEqual(S.channels, channels), () => false, () => {});
   await run();
   assert.equal(AFTER.finished, 1);
+});
+test('resetChannels and mode or join changes clear stale wallet state', async () => {
+  globalThis.document = { createElement: tag => new Node(tag) };
+  globalThis.confirm = () => true;
+  const root = new Node();
+  const snap = { mode: 'developer', joined: true, operator: 'opA', status: { channels: [{ leaf_id: 'abc', coin_state: 'live' }] } };
+  const opts = { refresh: async () => {}, rpc: async (_, p) => ({ code: 'wallet-a-code', steps: [{ kind: 'exit', txid: 'txA', vsize: 111 }] }) };
+  renderChannels(root, snap, opts);
+  const input = all(root).find(n => n.tag === 'input'); input.value = 'secret-a'; input.oninput();
+  await all(root).find(n => n.tag === 'button' && n.textContent === 'Payment code').onclick();
+  await all(root).find(n => n.tag === 'button' && n.textContent === 'Exit').onclick();
+  assert.ok(all(root).some(n => n.value === 'wallet-a-code'));
+  assert.ok(all(root).some(n => n.textContent === 'exit · txA · 111 vB'));
+
+  // Lock / unlock / wallet switch clears cached payment code, inputs and exit steps.
+  resetChannels(root);
+  assert.equal(root.hidden, true);
+  renderChannels(root, snap, opts);
+  assert.equal(all(root).filter(n => n.readOnly).length, 0);
+  assert.equal(all(root).find(n => n.tag === 'input').value, '');
+  assert.equal(all(root).some(n => n.textContent === 'exit · txA · 111 vB'), false);
+
+  // Switching to user mode or leaving also clears cached state.
+  await all(root).find(n => n.tag === 'button' && n.textContent === 'Payment code').onclick();
+  assert.ok(all(root).some(n => n.value === 'wallet-a-code'));
+  renderChannels(root, { mode: 'user', joined: true }, opts);
+  renderChannels(root, snap, opts);
+  assert.equal(all(root).filter(n => n.readOnly).length, 0);
+
+  // Verify popup lifecycle hooks call resetChannels on lock, unlock, create, import, remove and auto-lock.
+  const popup = readFileSync(new URL('../popup/popup.js', import.meta.url), 'utf8');
+  assert.ok((popup.match(/resetChannels\(\$\('leafChannels'\)\)/g) || []).length >= 6);
 });

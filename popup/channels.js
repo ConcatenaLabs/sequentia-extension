@@ -10,13 +10,24 @@ export function channelLines(ch) {
     `State ${st.number ?? 0}: yours ${st.owner ?? '?'}, operator ${st.operator ?? '?'}, folded ${st.folded ?? 0}`,
   ];
 }
-export function renderChannels(root, snapshot, { rpc, refresh }) {
-  let state = states.get(root);
-  if (!state) { state = { busy: false, inputs: {}, code: '', exits: {}, status: '' }; states.set(root, state); }
-  state.redraw = () => renderChannels(root, snapshot, { rpc, refresh });
+export function resetChannels(root) {
+  if (!root) return;
+  states.delete(root);
   root.replaceChildren();
-  root.classList.toggle('hide', snapshot.mode !== 'developer' || !snapshot.joined);
-  if (snapshot.mode !== 'developer' || !snapshot.joined) return;
+  root.classList.toggle('hide', true);
+}
+export function renderChannels(root, snapshot, { rpc, refresh }) {
+  const visible = snapshot.mode === 'developer' && !!snapshot.joined;
+  if (!visible) { resetChannels(root); return; }
+  const scope = [snapshot.operator || '', snapshot.server || '', snapshot.nodeUrl || ''].join('\0');
+  let state = states.get(root);
+  if (!state || state.scope !== scope) {
+    state = { scope, busy: false, inputs: {}, code: '', exits: {}, status: '' };
+    states.set(root, state);
+  }
+  state.redraw = () => { if (states.get(root) === state) renderChannels(root, snapshot, { rpc, refresh }); };
+  root.replaceChildren();
+  root.classList.toggle('hide', false);
   const make = (tag, text, parent = root) => {
     const node = document.createElement(tag);
     if (text) node.textContent = text;
@@ -29,11 +40,11 @@ export function renderChannels(root, snapshot, { rpc, refresh }) {
   const action = (label, fn, parent = root, disabled = false) => {
     const b = make('button', label, parent); b.className = 'ghost tiny'; b.disabled = disabled || state.busy;
     b.onclick = async () => {
-      if (state.busy) return;
+      if (state.busy || states.get(root) !== state) return;
       state.busy = true; state.status = 'Working…'; state.redraw();
       try { await fn(); if (state.status === 'Working…') state.status = ''; }
       catch (e) { state.status = e.message || 'The action could not be completed.'; }
-      finally { state.busy = false; state.redraw(); }
+      finally { state.busy = false; if (states.get(root) === state) state.redraw(); }
     };
   };
   const channels = snapshot.status?.channels || [];
