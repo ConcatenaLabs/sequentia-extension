@@ -648,7 +648,7 @@ const uiMethods = {
     }));
     // What the wallet sped up (child pays for parent): each child, and the transaction it sped up.
     const children = await engine.spedChildren().catch(() => ({}));
-    return { seq: withMeta(seq), btc: withMeta(btc), oamp, children };
+    return { seq: await dm.withInstantRows(withMeta(seq)), btc: withMeta(btc), oamp, children };
   },
   // Developer mode: speed up one waiting transaction (`chain` seq | btc; `rate` optional:
   // reference atoms a kvB for Sequentia, sat/vB for Bitcoin).
@@ -878,7 +878,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // A payment into a channel was paid to the code shown: a new one is made, as after any
       // payment to it.
       if (msg.event === 'leafArrived' && msg.data && msg.data.kind === 'channel') dm.forgetCode().catch(() => {});
-      leaves.mode().then((m) => { if (m === 'developer') return emitToConnected(msg.event, msg.data); }).catch(() => {});
+      if (msg.event === 'leafArrived') dm.noteInstantArrival(msg.data).catch(() => {});
+      // The wallet tag is for the history only; sites are not told it.
+      const { tag: _tag, ...pub } = msg.data || {};
+      leaves.mode().then((m) => { if (m === 'developer') return emitToConnected(msg.event, msg.data ? pub : msg.data); }).catch(() => {});
     } else if (msg.event === 'channelsChanged') {
       // The channels a payer can pay changed: the receive code is made again, to name them.
       dm.forgetCode().catch(() => {});
