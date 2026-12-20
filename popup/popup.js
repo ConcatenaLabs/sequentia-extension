@@ -1,3 +1,4 @@
+import { renderChannels } from './channels.js';
 import { uiRequest, keepPopupConnected } from '../src/ui-message.js';
 import { reviewWait } from '../src/send-review-wait.js';
 let activeSendReview = null;
@@ -906,6 +907,7 @@ async function renderLeaves() {
   if (asked !== leavesAsked) return;
   $('setMode').value = st.mode;
   $('leafCard').classList.toggle('hide', st.mode !== 'developer');
+  renderChannels($('leafChannels'), st, { rpc, refresh: renderLeaves });
   if (st.mode !== 'developer') return;
   $('leafJoin').classList.toggle('hide', st.joined);
   $('leafJoined').classList.toggle('hide', !st.joined);

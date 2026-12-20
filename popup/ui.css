@@ -145,3 +145,8 @@ a.link { color: var(--gold); text-decoration: none; cursor: pointer; }
 .recv-simple .recv-btns, .recv-simple .recv-more-toggle { justify-content: center; text-align: center; }
 .recv-simple .recv-arrive { text-align: center; margin-top: 10px; }
 .recv-simple #recvMore { border-top: 1px solid var(--line); padding-top: 12px; }
+
+#leafChannels { min-width: 0; overflow-wrap: anywhere; }
+#leafChannels input, #leafChannels textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+#leafChannels .channel-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+#leafChannels .leaf-channel { border-bottom: 1px solid currentColor; padding-bottom: 10px; }
