@@ -88,7 +88,18 @@ test('the service worker refuses approvals when a tab closes and when a site\'s 
   assert.match(bg, /chrome\.tabs\.onRemoved\.addListener\(\(tabId\) => \{ router\.approvalTabClosed\(tabId\); \}\)/);
   assert.match(bg, /if \(s\) \{ s\.delete\(port\); if \(!s\.size\) dappPorts\.delete\(origin\); \}\n[\s\S]{0,300}if \(!dappPorts\.has\(origin\)\) router\.originGone\(origin\);/);
   const pr = readFileSync(new URL('../src/provider-router.js', import.meta.url), 'utf8');
-  assert.match(pr, /export \{ pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed, originGone \} from '\.\/approvals\.js';/);
+  assert.match(pr, /export \{ pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed \} from '\.\/approvals\.js';/);
+  assert.match(pr, /export function originGone\(origin\) \{ cancelPrepareCoins\(origin\); return approvalsOriginGone\(origin\); \}/);
+  assert.match(bg, /await perms\.revoke\(origin\);\n\s*router\.cancelSitePrepareCoins\(origin\);/);
   assert.match(pr, /const o = await leaves\.run\('swap_offer', args, \{ origin \}\);/, 'the offer is the site\'s, before approval');
   assert.match(pr, /await leaves\.run\('swap_cancel', \{ swap: o\.swap \}\)\.catch/, 'its cancel the person\'s');
+});
+
+test('an already-aborted signal refuses at once: nothing pending, no tab opened', async () => {
+  const before = opened.length;
+  const ctl = new AbortController(); ctl.abort();
+  await assert.rejects(A.requestApproval('https://z.example', 'm', { text: 't' }, async () => 1, ctl.signal), /cancelled/);
+  await settle();
+  assert.equal(opened.length, before);
+  assert.equal(A.anyPendingApproval(), null);
 });

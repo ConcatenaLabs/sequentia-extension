@@ -50,14 +50,24 @@ function refuse(id, why) {
 }
 
 // Ask the user. `display` is the serializable summary the approval page renders.
-export function requestApproval(origin, method, display, exec) {
+export function requestApproval(origin, method, display, exec, signal) {
   // `exec(shown)` receives what the approval page says it showed (`decideApproval`).
   return new Promise((resolve, reject) => {
+    // Already withdrawn: refused before anything is queued, timed or opened.
+    if (signal && signal.aborted) return reject(new Error('the request was cancelled'));
     const id = newRequestId();
     const p = { origin, method, display, exec, resolve, reject, at: Date.now(), tabId: null, timer: null };
     pending.set(id, p);
     // Expire abandoned approvals after 5 minutes.
     p.timer = setTimeout(() => refuse(id, 'approval timed out'), APPROVAL_MS);
+    // `signal` withdraws it: the request is refused and its timer stopped, as a rejection does.
+    if (signal) {
+      const off = () => refuse(id, 'the request was cancelled');
+      signal.addEventListener('abort', off, { once: true });
+      const was = p.resolve, wasR = p.reject;
+      p.resolve = (v) => { signal.removeEventListener('abort', off); was(v); };
+      p.reject = (e) => { signal.removeEventListener('abort', off); wasR(e); };
+    }
     openApprovalWindow(id).then((tab) => {
       if (tab && tab.id != null) p.tabId = tab.id;
     }, (e) => refuse(id, 'could not open the approval window: ' + (e?.message ?? e)));
