@@ -765,6 +765,10 @@ const uiMethods = {
     dm.autoJoin().then(() => leaves.ensureRunning()).then(() => dm.syncDefaults()).catch(() => {});
     return { mode: m };
   },
+  'default.reviewBusy': async () => {
+    const s = await leaves.status();
+    return !!(s.diag?.running && s.diag?.queue?.waiting);
+  },
   'leaves.state': async () => {
     const cfg = await leaves.config();
     const out = { mode: await leaves.mode(), joined: !!cfg, status: null, balance: null, schedule: null, error: null };
@@ -850,7 +854,7 @@ const uiMethods = {
 // The popup's reads, which a person opening it does not count as asking for anything.
 const PASSIVE_UI = new Set(['default.nameCode', 'default.nameIndices', 'default.name', 'default.nameEnsure', 'default.receiveChoices', 'default.assetInvoiceState', 'state', 'overview', 'stakingOverview', 'rewardsOverview', 'stakes', 'history', 'feeAssets', 'getMode',
   'default.joined', 'default.leafInfo', 'default.assetMeta', 'default.btcAtAddress', 'leaves.state', 'leaves.channels', 'leaves.home', 'getSettings', 'sites', 'sync',
-  'ownCloseScripts']);
+  'ownCloseScripts', 'default.reviewBusy']);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The leaf wallet's events, from its host in the offscreen document: relayed to
   // connected sites (an open wallet page hears the same message itself).

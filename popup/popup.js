@@ -1,3 +1,5 @@
+import { reviewWait } from '../src/send-review-wait.js';
+let activeSendReview = null;
 // Popup UI. All wallet logic lives in the background engine; this file only
 // renders state and relays user intents over the ui RPC scope.
 import { lnInvoiceKind } from '../src/util.js';
@@ -86,6 +88,7 @@ const TABS = ['balance', 'send', 'receive', 'trade', 'stake', 'history', 'settin
 function tab(name) {
   // Receive's Confidential switch is a choice for one payment: off again once Receive is left.
   if (name !== 'receive') { recvConf0 = false; recvFull = false; recvMore = false; recvOampOpen = false; recvW.stop(); }
+  if (name !== 'send' && activeSendReview) { activeSendReview.cancel(); activeSendReview = null; }
   for (const t of TABS) $('t' + t[0].toUpperCase() + t.slice(1)).classList.toggle('hide', t !== name);
   for (const b of document.querySelectorAll('.tabs [data-tab]')) b.classList.toggle('on', b.dataset.tab === name);
   if (name === 'receive') { if (isDefault()) renderDefaultReceive(); else renderReceive(); }
@@ -2277,22 +2280,23 @@ $('btnSendDMax').onclick = async () => {
 const MOVE_ASK_MS = 10_000;
 $('btnDReview').onclick = async () => {
   $('sendDErr').className = 'status'; $('sendDErr').textContent = '';
+  const wait = activeSendReview = reviewWait({ say: text => { $('sendDErr').textContent = text; }, busy: () => rpc('default.reviewBusy') });
   const ask = { to: $('sendDTo').value.trim(), amtS: $('sendDAmt').value.trim(), asset: $('sendDAsset').value };
   // Still the Max it was (same recipient, asset and amount): sent as the kit's drain.
   const d = sendDDrainFor;
   if (d && d.to === ask.to && d.asset === ask.asset && d.amtS === ask.amtS) ask.drain = true;
   try {
     $('btnDReview').disabled = true;
-    let plan = await rpc('default.prepareSend', ask);
+    let plan = await wait.run(rpc('default.prepareSend', ask));
     while (plan && plan.moving) {
       $('sendDErr').className = 'status'; $('sendDErr').textContent = plan.text;
       await new Promise((r) => setTimeout(r, MOVE_ASK_MS));
-      plan = await rpc('default.prepareSend', ask);
+      plan = await wait.run(rpc('default.prepareSend', ask));
     }
     $('sendDErr').textContent = '';
-    defaultReview(plan);
-  } catch (e) { $('sendDErr').className = 'status err'; $('sendDErr').textContent = e.message; }
-  finally { $('btnDReview').disabled = false; }
+    if (activeSendReview === wait) defaultReview(plan);
+  } catch (e) { wait.close(); if (activeSendReview === wait) { $('sendDErr').className = 'status err'; $('sendDErr').textContent = e.message; } }
+  finally { if (activeSendReview === wait) activeSendReview = null; wait.close(false); $('btnDReview').disabled = false; }
 };
 // The host's last `releasing` (null once nothing waits): a payment of default mode's Send that waits
 // for a round of the wallet's own reads "Goes through within about N minutes" meanwhile, never a

@@ -196,7 +196,7 @@ test('default mode, idle: a payment to another store\'s code shows within second
   console.log(`coin-a: ${at ? (at - paid) / 1000 + ' s' : 'not shown'} after it was paid; ${L.syncs.length - n} sync(s)`);
   assert.ok(at && at - paid <= 15_000);
   assert.equal(L.syncs.length - n, 1, 'one sync took it in');
-  assert.deepEqual(L.syncs.at(-1).args, { deposits: false });
+  assert.deepEqual(L.syncs.at(-1).args, { deposits: false, budget_ms: 100 });
 }));
 
 test('default mode, idle: paid minutes after a catch-up, it shows when the library\'s catch-up opens, with one sync', timed(async () => {
@@ -224,7 +224,7 @@ test('M1: a refusal read between ticks never pushes the next tick back', timed(a
   const first = after(L, paid)[0];
   console.log(`M1: schedule due at +20 s; first sync after the refusal at +${first ? (first.at - paid) / 1000 : '-'} s; ticks in 7 min: ${L.scheduleReads.filter((t) => t > paid).length}`);
   assert.ok(first && first.at - (paid + 20_000) <= 61_000, `the schedule's sync ran at +${first ? (first.at - paid) / 1000 : 'never'} s`);
-  assert.deepEqual(first.args, {}, 'the schedule\'s own sync, whole');
+  assert.deepEqual(first.args, { budget_ms: 100 }, 'the schedule\'s own sync, sliced');
 }));
 
 test('M2: with the node down during a wait, the host asks at its cadence, not without pause', timed(async () => {
