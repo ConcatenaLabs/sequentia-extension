@@ -1,10 +1,9 @@
 // Only explicitly known queries receive the shorter bound.
 export const HUNG_MS = 600_000;
 const READS = new Set([
-  'channels', 'balance', 'coins', 'places', 'server_info', 'receive',
-  'history', 'status', 'summary', 'address', 'addresses', 'utxos',
-  'participations', 'deposits_status', 'watch_status', 'swap_read',
-  'order_read', 'info', 'orders', 'swaps', 'offboards',
+  'channels', 'balance', 'coins', 'places', 'server_info',
+  'history', 'status', 'address', 'participations', 'swap_read',
+  'info', 'orders', 'swaps', 'offboards',
   'record', 'boards', 'schedule', 'refusals', 'quote', 'board_quote',
   'exit_quote', 'take_quote', 'order_quote', 'plans', 'claims', 'distributions',
   'settle_quote', 'order_fill_resting_quote', 'offboard_quote',

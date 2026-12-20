@@ -4,10 +4,10 @@ import { commandDeadline, workerRefusal } from '../src/leaf-deadline.js';
 import { createQueue } from '../src/leaf-queue.js';
 
 test('exact conservative deadline tiers', () => {
-  for (const command of ['balance', 'channels', 'receive', 'history', 'swap_read', 'order_read']) assert.equal(commandDeadline('run', { command }), 60_000);
+  for (const command of ['balance', 'channels', 'history', 'swap_read', 'info']) assert.equal(commandDeadline('run', { command }), 60_000);
   for (const op of ['exists', 'open']) assert.equal(commandDeadline(op), 120_000);
   for (const command of ['sync', 'deposits']) assert.equal(commandDeadline('run', { command }), 240_000);
-  for (const command of ['send', 'offboard', 'board', 'swap_accept', 'restore', 'restore_history', 'channel_sync', 'unknown']) assert.equal(commandDeadline('run', { command }), 600_000);
+  for (const command of ['receive', 'send', 'offboard', 'board', 'swap_accept', 'restore', 'restore_history', 'channel_sync', 'unknown']) assert.equal(commandDeadline('run', { command }), 600_000);
 });
 
 test('read and write refusals stay plain and safe', async () => {
