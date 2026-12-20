@@ -114,12 +114,29 @@ export function recordedElsewhere(keys, read, tag, ownTag) {
 // order another site's review (or the review of the records kept before) records must not be one of
 // them, or a site's placement would take that order for its own, list it and take it back from its
 // records (the review of #227). `elsewhere()` -> the Set of those orders' ids, read when asked.
-export function reviewLeaves(side, elsewhere) {
+export function reviewLeaves(side, elsewhere, personal = async () => [], reviewOrigin = null, siteRecords = () => ({})) {
   return {
     async command(cmd, args) {
       const r = await side.leaves.command(cmd, args);
       if (cmd !== 'orders' || !Array.isArray(r)) return r;
-      const other = elsewhere();
+      const other = new Set(await elsewhere());
+      // Read personal records on each reconciliation, including orders placed since boot.
+      // Both the participation and final order ids can identify a resting order.
+      const own = new Set();
+      for (const [id, record] of Object.entries((siteRecords() || {}).orders || {})) {
+        own.add(String(id));
+        for (const value of [record?.order, record?.participation, record?.rested_by]) {
+          if (value) own.add(String(value));
+        }
+      }
+      let records;
+      try { records = await personal(); } catch { records = []; }
+      for (const record of Array.isArray(records) ? records : []) {
+        if (!record || typeof record !== 'object') continue;
+        if ((reviewOrigin && record.origin === reviewOrigin) ||
+            [record.order, record.participation, record.rested_by].some(id => id && own.has(String(id)))) continue;
+        for (const id of [record.order, record.participation, record.rested_by]) if (id) other.add(String(id));
+      }
       return r.filter((o) => !(o && other.has(String(o.order))));
     },
   };

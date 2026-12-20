@@ -734,7 +734,7 @@ export async function prepareSeqSend(rows, feeAssetHex, feeRateS) {
   // own fee output (the one with an empty script), as the web wallet's review does.
   if (feeEst == null) feeEst = psetFeeAtoms(pset);
   const id = stash({ kind: 'seq', pset, feeHex });
-  return { id, review: { network: 'Sequentia (testnet); not parent-chain BTC', rows: review, feeAssetHex: feeHex, feeEst } };
+  return { id, review: { network: 'Sequentia testnet', rows: review, feeAssetHex: feeHex, feeEst } };
 }
 
 // The kit's builder for a Sequentia send, its fee set, unfinished. `pin` hands the kit only those
@@ -974,7 +974,7 @@ export async function prepareBtcSend(dest, amtS, feeRateS) {
   return {
     id,
     review: {
-      network: 'Bitcoin testnet4 (parent chain)',
+      network: 'Bitcoin testnet4',
       rows: [{ addr: dest, atoms: sats.toString(), hex: 'BTC' }],
       feeAssetHex: 'BTC',
       feeEst: String(p.feeSats ?? p.fee_sats ?? ''),

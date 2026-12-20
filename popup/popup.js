@@ -1,3 +1,4 @@
+import { uiRequest, keepPopupConnected } from '../src/ui-message.js';
 import { reviewWait } from '../src/send-review-wait.js';
 let activeSendReview = null;
 // Popup UI. All wallet logic lives in the background engine; this file only
@@ -53,16 +54,10 @@ const $ = (id) => document.getElementById(id);
 let recvConf0 = false, recvFull = false, recvMore = false, recvOampOpen = false;
 const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
 
-const rpc = (method, params = {}) => new Promise((resolve, reject) => {
-  chrome.runtime.sendMessage({ scope: 'ui', method, params }, (resp) => {
-    if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-    if (resp && resp.ok) resolve(resp.result);
-    else reject(new Error((resp && resp.error) || 'request failed'));
-  });
-});
+const rpc = (method, params = {}) => uiRequest(chrome.runtime, method, params);
 
 // Keep the service worker (and its wasm engine) warm while the popup is open.
-try { chrome.runtime.connect({ name: 'seq-ui' }); } catch {}
+keepPopupConnected(chrome.runtime);
 
 function fmtAtoms(atoms, d) {
   let a = BigInt(atoms); const neg = a < 0n; if (neg) a = -a;
@@ -282,7 +277,7 @@ function renderOverview() {
     const row = el('div', 'asset-row'); row.dataset.key = r.key;
     const head = el('div', 'arow-head');
     const tk = el('span', 'tk', r.ticker); tk.title = r.ticker; head.appendChild(tk);
-    if (r.verified) { const b = el('span', 'badge-v', '✓'); b.title = r.key === 'BTC' ? 'Bitcoin, the parent chain' : (r.domain ? 'Verified · ' + r.domain : 'Verified in the Sequentia asset registry'); head.appendChild(b); }
+    if (r.verified) { const b = el('span', 'badge-v', '✓'); b.title = r.key === 'BTC' ? 'Bitcoin testnet4' : (r.domain ? 'Verified · ' + r.domain : 'Verified in the Sequentia asset registry'); head.appendChild(b); }
     else if (!r.registered) { const b = el('span', 'badge-u', '⚠'); b.title = 'Not in the asset registry. Anyone can issue an asset with any ticker; verify the issuer before trusting it.'; head.appendChild(b); }
     const mid = el('div', 'grow');
     const nm = el('div', 'sub', r.name); nm.title = r.name + (r.domain ? ' · registered by ' + r.domain : '');
@@ -722,7 +717,7 @@ async function renderReceive() {
       $('btnConfToggle').textContent = recvConf ? 'Standard' : 'Confidential';
       $('recvTip').textContent = recvConf
         ? 'Confidential (tsqb1…): amounts and assets are hidden on-chain. Opt-in, Sequentia only.'
-        : 'Standard (tb1…), Bitcoin-compatible: this same address also receives parent-chain BTC.';
+        : 'Standard (tb1…), Bitcoin-compatible: this same address also receives bitcoin.';
     } catch (e) { $('recvStatus').className = 'status err'; $('recvStatus').textContent = e.message; }
   } else {
     const sel = $('lnRecvAsset'); sel.innerHTML = '';

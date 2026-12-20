@@ -51,8 +51,8 @@ button.tiny { padding: 4px 10px; font-size: 11px; margin-top: 0; }
 .hdr select { width: auto; margin: 0; padding: 3px 6px; font-size: 11px; }
 
 /* tabs */
-.tabs { display: flex; gap: 2px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
-.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--sub); padding: 8px 10px; margin: 0; font-weight: 600; }
+.tabs { display: flex; width: 100%; min-width: 0; gap: 2px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.tabs button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; font-size: 11px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--sub); padding: 8px 1px; margin: 0; font-weight: 600; }
 .tabs button.on { color: var(--gold); border-bottom-color: var(--gold); }
 
 /* balance */
