@@ -34,8 +34,9 @@ async function hostWith(L) {
   globalThis.localStorage = { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) };
   globalThis.chrome = { runtime: { id: 'test', onMessage: { addListener: (f) => { listener = f; } }, sendMessage: async () => {} } };
   globalThis.Worker = class {
-    constructor() { this.chain = Promise.resolve(); }
+    constructor() { this.chain = Promise.resolve(); L.worker = this; }
     postMessage({ id, op, args }) {
+      if (L.hang === (args?.command || op)) return;
       this.chain = this.chain.then(() => new Promise((done) => setTimeout(() => {
         let m;
         try { m = { id, ok: true, value: op === 'exists' ? true : op === 'run' ? { result: L.run(args.command, args.args || {}) } : true }; }
@@ -43,7 +44,7 @@ async function hostWith(L) {
         this.onmessage({ data: m }); done();
       }, 5)));
     }
-    terminate() {}
+    terminate() { L.terminated = (L.terminated || 0) + 1; }
   };
   for (const k of ['info', 'warn', 'log']) console[k] = () => {};
   await import('../offscreen-leaves.js?host=' + Math.random());
@@ -75,3 +76,34 @@ test('host: default mode cares with no channels and closes the live one; develop
   assert.ok(v.calls.filter((x) => x.command === 'care').every((x) => x.args.channels === true));
   assert.equal(v.calls.filter((x) => x.command === 'participate').length, 0);
 });
+
+for (const failure of ['deadline', 'onerror', 'onmessageerror']) {
+  test(`host recovers after ${failure}`, async () => {
+    const saved = { info: console.info, warn: console.warn, log: console.log };
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
+    try {
+      const L = lib([]);
+      const ask = await hostWith(L);
+      async function finish(p) {
+        let answer;
+        p.then(v => { answer = v; });
+        for (let t = 0; t < 200_000 && !answer; t += 50) { mock.timers.tick(50); await flush(); }
+        assert.ok(answer, 'bridge answers within the deadline');
+        return answer;
+      }
+      assert.equal((await finish(ask('start', { mnemonic: 'test phrase' }))).ok, true);
+      L.hang = 'balance';
+      const pending = ask('run', { command: 'balance' });
+      await flush();
+      if (failure !== 'deadline') L.worker[failure]({ message: 'crash' });
+      assert.equal((await finish(pending)).ok, false);
+      assert.equal(L.terminated, 1);
+      assert.equal((await ask('status', {})).value.open, false);
+      L.hang = null;
+      // ensureRunning in the service worker performs this start from saved credentials.
+      assert.equal((await finish(ask('start', { mnemonic: 'test phrase' }))).ok, true);
+      assert.equal((await finish(ask('run', { command: 'balance' }))).ok, true);
+      await finish(ask('stop', {}));
+    } finally { mock.timers.reset(); Object.assign(console, saved); }
+  });
+}

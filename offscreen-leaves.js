@@ -1,3 +1,4 @@
+import { commandDeadline, workerRefusal } from './src/leaf-deadline.js';
 import { slicedSync } from './src/sliced-sync.js';
 import { reserveRefresh, deferredLeaf, instantBudgetRefusal } from './src/deferred-leaf.js';
 // The leaf wallet's host in the offscreen document.
@@ -152,10 +153,10 @@ function errorOf(e) {
 }
 
 // The commands, one in the worker at a time, the person's first (src/leaf-queue.js). A command
-// that has not answered in HUNG_MS is taken for a hung library: the worker is ended and every
+// that has not answered within its command deadline is taken for a hung library: the worker is ended and every
 // command waiting fails at once, so a hung call costs one refusal instead of the session; the wallet
 // opens again at the next request (the service worker's ensureRunning).
-const HUNG_MS = 10 * 60_000;
+
 const Q = createQueue({
   send: (op, args) => {
     if (op === 'deferred') {
@@ -164,10 +165,11 @@ const Q = createQueue({
     }
     return post(op, args);
   },
-  hungAfter: () => HUNG_MS,
+  hungAfter: commandDeadline,
+  onCommand: ({ phase, command, ms }) => console.info(`[leaves] ${phase} ${command}${phase === 'end' ? ` ${ms} ms` : ''}`),
   onHung: ({ op, args, ms }) => {
     console.warn(`[leaves] the library did not answer ${op === 'run' ? args.command : op} in ${Math.round(ms / 1000)} s: the leaf wallet is started again`);
-    restartWorker({ kind: 'worker', message: 'the leaf wallet did not answer' });
+    restartWorker(workerRefusal(op, args));
   },
   // Every command over ten seconds is named, with what it waited behind: the one long command that
   // holds every other can then be told.
@@ -228,11 +230,15 @@ function noteCapped(c) {
 }
 
 function restartWorker(e) {
+  walletGeneration++;
+  S.syncing = null; S.running = 0; S.releasing = null;
+  S.syncTicket = null; S.syncOnOpen = false;
+  startEpoch++; starting = Promise.resolve();
   try { worker && worker.terminate(); } catch {}
   worker = null;
-  for (const p of pending.values()) p.no(e);
+  for (const p of pending.values()) p.no(workerRefusal(p.op, p.args));
   pending.clear();
-  Q.failAll(e);
+  Q.failAll(job => workerRefusal(job.op, job.args));
   S.open = false; S.fp = null;
   clearTimeout(S.timer); clearTimeout(S.mailTimer); clearTimeout(S.chanTimer);
   ticking = false;
@@ -250,11 +256,14 @@ function ensureWorker() {
     pending.delete(m.id);
     if (m.ok) p.ok(m.value); else p.no(m.error || { kind: 'error', message: 'the leaf wallet failed' });
   };
-  worker.onerror = (ev) => {
-    failed = { kind: 'worker', message: 'the leaf wallet did not start: ' + ((ev && ev.message) || 'the worker failed') };
-    for (const p of pending.values()) p.no(failed);
-    pending.clear();
+  const owned = worker;
+  const crash = (ev) => {
+    if (worker !== owned) return;
+    console.warn('[leaves] worker failed:', ev?.message);
+    restartWorker(workerRefusal());
   };
+  worker.onerror = crash;
+  worker.onmessageerror = crash;
   // The library's pauses wait on the node route's hold, as the web wallet's do (leaves/worker.js):
   // a setting of the worker, answered at once, not a command of the library's.
   post('pause', { url: LEAF_PAUSE_URL }).catch((e) => console.warn('[leaves] pause:', e && e.message));
@@ -284,8 +293,10 @@ function post(op, args) {
   if (failed) return Promise.reject(failed);
   const id = next++;
   return new Promise((ok, no) => {
-    pending.set(id, { ok, no });
-    worker.postMessage({ id, op, args });
+    pending.set(id, { ok, no, op, args });
+    try { worker.postMessage({ id, op, args }); } catch {
+      restartWorker(workerRefusal(op, args));
+    }
   });
 }
 
@@ -1065,8 +1076,8 @@ async function runCommand(command, cargs, prio = PASS, opts) {
       }
     }
   } finally {
-    S.running--;
-    if (!READS.has(command)) {
+    if (generation === walletGeneration) S.running--;
+    if (generation === walletGeneration && !READS.has(command)) {
       // A command that moves coins (a take, an order, a board, a send) changes what
       // the schedule follows: read the coins and participations again now, so the
       // next tick syncs for what moves instead of waiting for the next sync to see it. A command
@@ -1120,8 +1131,10 @@ function setDefaultMode(on, at) {
 
 // Starts run one at a time, so two at once open the wallet once.
 let starting = Promise.resolve();
+let startEpoch = 0;
 
 async function start(args) {
+  const epoch = startEpoch;
   if (!args.mnemonic) throw { kind: 'refused', message: 'the wallet is locked' };
   if (args.tickMs) S.tickMs = Number(args.tickMs);
   if (args.careMs) S.careMs = Math.max(1000, Number(args.careMs));
@@ -1132,6 +1145,7 @@ async function start(args) {
   // this mnemonic, already open, is left as it is. Only a digest of the mnemonic
   // is kept to tell.
   const fp = await fingerprint(args.mnemonic);
+  if (epoch !== startEpoch) throw workerRefusal();
   if (S.open && S.fp === fp && !args.config) return { created: false, info: null };
   walletGeneration++;
   const has = await call('exists', { mnemonic: args.mnemonic });
@@ -1145,6 +1159,7 @@ async function start(args) {
     // wallet) finds them under its mailbox key: restore once, as Ambra's join does.
     try { await call('run', { command: 'restore', args: {} }); } catch (e) { console.warn('[leaves] restore after joining:', e && e.message); }
   }
+  if (epoch !== startEpoch) throw workerRefusal();
   S.open = true;
   S.fp = fp;
   // The wait for another wallet's coins and the library's catch-up time, as this wallet left them.
@@ -1189,7 +1204,11 @@ globalThis.leafHostDiag = diag;
 
 async function handle(op, args) {
   if (op === 'start') {
-    const run = starting.then(() => start(args));
+    const epoch = startEpoch;
+    const run = starting.then(() => {
+      if (epoch !== startEpoch) throw workerRefusal();
+      return start(args);
+    });
     starting = run.catch(() => {});
     return run;
   }
