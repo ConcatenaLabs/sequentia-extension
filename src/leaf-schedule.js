@@ -84,6 +84,8 @@ export const CATCH_UP_RETRY_MS = 60_000;
 export const CATCH_UP_SLOW_AFTER = 10;
 export const CATCH_UP_SLOW_MS = 10 * 60_000;
 export const CATCH_UP_TRIES = 6;
+// Allow six slower retries after ten attempts that could not run catch-up.
+export const CATCH_UP_EMPTY_TRIES = CATCH_UP_SLOW_AFTER + CATCH_UP_TRIES;
 export const CATCH_UP_LAST_MS = 24 * 3600_000;
 const listed = (v) => (Array.isArray(v) ? v : []);
 
@@ -98,7 +100,7 @@ export function phraseCoinRefused(mailbox) {
 // none ran), `{ error }` when it failed, and carries `more` when its time ran out before the end.
 export function caughtUpWhole(syncResult) {
   const c = syncResult && syncResult.caught_up;
-  return !!c && typeof c === 'object' && c.error == null && !c.more;
+  return !!c && typeof c === 'object' && !(c instanceof Error) && c.error == null && !c.more;
 }
 
 // When the library's catch-up is open next (`openAt`, median-time seconds; 0 open now; null not
@@ -112,7 +114,7 @@ export function catchUpGate(openAt, syncResult, libNow) {
   const at = s && typeof s.now === 'number' ? s.now : libNow;
   const c = syncResult && syncResult.caught_up;
   if (c && typeof c === 'object') {
-    if (c.more || c.error != null) return 0;
+    if (c instanceof Error || c.more || c.error != null) return 0;
     return typeof at === 'number' ? at + CATCH_UP_EVERY_S : openAt;
   }
   if (openAt == null && typeof at === 'number') return at + CATCH_UP_EVERY_S / 2;
@@ -120,8 +122,8 @@ export function catchUpGate(openAt, syncResult, libNow) {
 }
 
 // The wait: null, or { since, pending: [leaf id], tries, nulls, attemptAt } (`tries`: whole
-// catch-ups since it began; `nulls`: attempts in a row that ran no catch-up; times in ms).
-const ended = (w, now) => !w || !w.pending.length || w.tries >= CATCH_UP_TRIES || now - w.since >= CATCH_UP_LAST_MS;
+// catch-ups since it began; `nulls`: attempts in a row that ran no successful catch-up; times in ms).
+const ended = (w, now) => !w || !w.pending.length || w.tries >= CATCH_UP_TRIES || w.nulls >= CATCH_UP_EMPTY_TRIES || now - w.since >= CATCH_UP_LAST_MS;
 // A mailbox answer that refused coins of the phrase adds them (a second refusal keeps the start).
 export function catchUpWait(w, { mailbox = null, now }) {
   if (w && ended(w, now)) w = null;
@@ -156,7 +158,7 @@ export function catchUpAfterSync(w, { sync, now }) {
   w = catchUpWait(w, { mailbox: sync && sync.mailbox, now });
   if (!w) return { wait: null, arrived: [] };
   const c = sync && sync.caught_up;
-  const ran = !!c && typeof c === 'object';
+  const ran = !!c && typeof c === 'object' && c.error == null && !(c instanceof Error);
   const counted = { ...w, attemptAt: now, tries: w.tries + (caughtUpWhole(sync) ? 1 : 0), nulls: ran ? 0 : w.nulls + 1 };
   const found = new Map(listed(ran ? c.restored : null).filter((r) => r && r.leaf_id).map((r) => [String(r.leaf_id), r]));
   return take(counted, found, now);

@@ -7,6 +7,8 @@ import { DEFAULT_WORDS, heldAssetList } from '../vendor/default-arca.js';
 import { BTC_WORDS } from '../vendor/btc-ark.js';
 import { userSplit } from '../src/balance-view.js';
 
+const protocolWords = (s) => [...forbiddenIn(s), ...(/parent[ -]chain/i.test(s) ? ['parent chain'] : [])];
+
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
 test('a BigInt crosses the message boundary and comes back', () => {
@@ -33,7 +35,7 @@ test('default mode says none of the forbidden words', () => {
   // Every sentence src/default-mode.js can say itself.
   const js = read('src/default-mode.js');
   for (const m of js.matchAll(/new Error\('([^']+)'\)/g)) said.push(m[1]);
-  for (const s of said) assert.deepEqual(forbiddenIn(s), [], s);
+  for (const s of said) assert.deepEqual(protocolWords(s), [], s);
 });
 
 test('a fresh wallet lists BTC alone to send; an asset once held', () => {
@@ -70,4 +72,16 @@ test('a coin kept safe while the wallet was away is said under its figure, from 
   assert.match(read('src/leaves.js'), /keptSafe: kept/);
   assert.match(read('background.js'), /keptSafe: key === 'BTC' \? '0' : String\(keptSafePer\[key\]/);
   assert.match(read('popup/popup.js'), /DEFAULT_WORDS\.keptSafe\(/);
+});
+
+test('protocol wording catches spaced and hyphenated parent chain in every default UI source', () => {
+  for (const text of ['parent chain', 'parent-chain BTC', 'Bitcoin testnet4 (parent chain)', 'Bitcoin, the parent chain']) {
+    assert.ok(protocolWords(text).length, text);
+  }
+  // Include reviews built in the engine and dynamic Receive text and tooltips, not only HTML cards.
+  for (const path of ['popup/popup.html', 'popup/popup.js', 'approval/approval.html', 'approval/approval.js', 'src/engine.js', 'src/default-mode.js']) {
+    const source = read(path);
+    const shown = path.endsWith('.html') ? source : [...source.matchAll(/(['"`])(?:(?!\1)[^\n])*?\1/g)].map(m => m[0]).join('\n');
+    assert.doesNotMatch(shown, /parent[ -]chain/i, path);
+  }
 });

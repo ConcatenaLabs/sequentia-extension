@@ -366,3 +366,23 @@ test('idle with nothing paid: no sync beyond the open one; the mailbox read once
     await ask('stop');
   }
 }));
+
+for (const error of [{ error: 'offline' }, new Error('offline')]) test('failed catch-up slows down and exhausts its wait', () => {
+  assert.equal(catchUpGate(1600, { caught_up: error }, 1000), 0);
+  assert.equal(caughtUpWhole({ caught_up: error }), false);
+  let now = 0, attempts = 0;
+  let w = catchUpWait(null, { mailbox: refusal('x'), now });
+  while (w) {
+    const gap = catchUpSyncIn(w, { now });
+    if (attempts >= CATCH_UP_SLOW_AFTER) assert.equal(gap, CATCH_UP_SLOW_MS);
+    else if (attempts) assert.equal(gap, CATCH_UP_RETRY_MS);
+    now += gap;
+    w = catchUpAfterSync(w, { sync: { caught_up: error }, now }).wait;
+    attempts++;
+    assert.ok(attempts <= CATCH_UP_SLOW_AFTER + CATCH_UP_TRIES, 'errors count toward ending');
+    if (w) assert.equal(w.nulls, attempts);
+  }
+  assert.equal(attempts, CATCH_UP_SLOW_AFTER + CATCH_UP_TRIES);
+  assert.ok(now < CATCH_UP_LAST_MS);
+  assert.equal(catchUpSyncIn(w, { now }), Infinity);
+});

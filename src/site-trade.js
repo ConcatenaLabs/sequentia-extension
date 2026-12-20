@@ -22,6 +22,8 @@ import * as A from './assets.js';
 import * as dm from './default-mode.js';
 import { BASE, ESPLORA, USER_PAIRS_URL, LEAF_MAKERS } from './config.js';
 import { stGet, stSet, fmtAtoms } from './util.js';
+import * as personalOrders from './leaf-orders.js';
+import * as personalResting from './leaf-resting.js';
 import { walletTag } from './mode.js';
 import * as engineMod from './engine.js';
 import { servedPairs, supervisedAssets } from './leaf-profiles.js';
@@ -118,7 +120,8 @@ function makeTrades(st, walletTag, tag, side) {
   const orders = makeSiteOrders({
     engine, store: st, tag: () => tag,
     // The library's orders another review records are never this review's to take for a placement.
-    leaves: reviewLeaves(side, () => recordedElsewhere(Object.keys(mem || {}), (k) => st.getItem(k), walletTag, tag)),
+    leaves: reviewLeaves(side, () => recordedElsewhere(Object.keys(mem || {}), (k) => st.getItem(k), walletTag, tag),
+      async () => [...await personalOrders.orderRecords(), ...await personalResting.records()]),
     assetMeta: (h) => A.assetMeta(h),
     fmtAtoms: (atoms, p) => fmtAtoms(atoms, p),
     log: (...a) => console.log(...a),

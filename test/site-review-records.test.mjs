@@ -24,7 +24,7 @@ const libOrder = (order, sell, price) => ({ order, state: 'resting', amount: '50
   terms: { asset_a: rev(sell), asset_b: rev(DD), rate_num: String(price), rate_den: '1' } });
 
 // One store, as the extension's (src/site-trade.js store): every review's records side by side.
-function world(records, lib) {
+function world(records, lib, personal = []) {
   const mem = {};
   for (const [k, v] of Object.entries(records)) mem[k] = JSON.stringify(v);
   const st = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
@@ -32,7 +32,7 @@ function world(records, lib) {
   const engine = { records: () => [], quote: async () => ({ ok: false }), drop() {}, advance: async (r) => r };
   // A review as src/site-trade.js makes it: its side's leaves, less the orders other reviews record.
   const review = (tag, side, filtered = true) => makeSiteOrders({ engine, store: st, tag: () => tag, assetMeta: meta, fmtAtoms,
-    leaves: filtered ? reviewLeaves(side, () => recordedElsewhere(Object.keys(mem), (k) => st.getItem(k), W, tag)) : side.leaves });
+    leaves: filtered ? reviewLeaves(side, () => recordedElsewhere(Object.keys(mem), (k) => st.getItem(k), W, tag), async () => personal) : side.leaves });
   return { mem, st, runUser, review, db: (tag) => JSON.parse(mem['swk.siteorders.' + tag]) };
 }
 
@@ -110,4 +110,21 @@ test('the orders recorded elsewhere: every other site\'s review and the kept one
   const read = (k) => mem[k];
   assert.deepEqual([...recordedElsewhere(Object.keys(mem), read, W, siteTag(W, A))].sort(), ['b1', 'k1']);
   assert.deepEqual([...recordedElsewhere(Object.keys(mem), read, W, W)].sort(), ['a1', 'a2', 'b1']);
+});
+
+for (const field of ['order', 'rested_by']) test(`interrupted placement excludes identical personal order by ${field}`, async () => {
+  const tag = siteTag(W, B);
+  const records = { ['swk.siteorders.' + tag]: { trades: {}, orders: {}, placing: { y: rec(B, AA, 2, 'y') } } };
+  const personal = [];
+  const w = world(records, [libOrder('mine', AA, 2)], personal);
+  const review = w.review(tag, siteSide(B, w.runUser));
+  personal.push({ [field]: 'mine' }); // Read live, even when saved after review creation.
+  assert.deepEqual((await review.orders(B)).orders.map(o => o.state), ['placing']);
+  assert.deepEqual(Object.keys(w.db(tag).orders), []);
+  await assert.rejects(review.quoteCancel({ order: 'mine' }, B), /no such order of this site/);
+  const unfiltered = world(records, [libOrder('mine', AA, 2)]);
+  await unfiltered.review(tag, siteSide(B, unfiltered.runUser), false).orders(B);
+  assert.deepEqual(Object.keys(unfiltered.db(tag).orders), ['mine'], 'identical order would be hijacked without filtering');
+  // The personal order remains available to its owner.
+  assert.equal((await w.runUser('orders'))[0].order, 'mine');
 });
