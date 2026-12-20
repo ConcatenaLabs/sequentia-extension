@@ -1,3 +1,4 @@
+import { NETWORK_REFUSAL } from './node-rpc-retry.js';
 // What an operator's profiles mean for what the wallet shows: pure rules over the leaf
 // wallet library's answers, shared by the offscreen host, the service worker, the popup
 // and the tests. The web wallet's leaves.js holds the same rules and the same words; the
@@ -104,6 +105,7 @@ export const UPDATE_REFUSAL = 'This wallet is out of date for this: update it, t
 // A refusal for user mode: one the operator declines (asking for the wallet to be updated, or
 // not), the bond's and a frozen coin's said plainly; every other refusal as it is.
 export function plainRefusal(e) {
+  if (/cannot reach the node|XMLHttpRequest|Failed to load|Nothing was sent: the network did not answer just now/i.test(String(e?.message || e || ""))) return withMessage(e, NETWORK_REFUSAL);
   if (e && e.code === 'declined' && /\bupdate the wallet\b/i.test(String(e.message || ''))) return withMessage(e, UPDATE_REFUSAL);
   if (e && e.code === 'declined') return withMessage(e, DECLINED_REFUSAL);
   if (holdingRefusal(e)) return withMessage(e, BOND_WORDS.holding);
