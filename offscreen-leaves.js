@@ -1,3 +1,4 @@
+import { slicedSync } from './src/sliced-sync.js';
 import { reserveRefresh, deferredLeaf, instantBudgetRefusal } from './src/deferred-leaf.js';
 // The leaf wallet's host in the offscreen document.
 //
@@ -484,7 +485,7 @@ async function syncOnce(by, args) {
   const generation = walletGeneration;
   let v;
   // Every sync is an attempt at the catch-up a wait holds, one that throws too.
-  try { v = await syncStep('run', { command: 'sync', args }); } catch (e) { setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
+  try { v = await slicedSync(syncStep, args, () => generation === walletGeneration); } catch (e) { setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
   if (args.deposits === false) deferLeaf('deposits', generation);
   S.lastSyncValue = v;
   S.mailReadAt = S.mailReadEnd = Date.now();   // a sync reads the mailbox
