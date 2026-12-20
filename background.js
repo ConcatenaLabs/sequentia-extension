@@ -443,6 +443,7 @@ async function overview({ withLn = false } = {}) {
     lnDeployed: lnSum.deployed,
     heldSeq,
     lnCapable: ln.capableKinds(heldSeq),
+    registryAssets: A.registryAssets(),
     oampAid: openamp.aid() || null,
     oampAssets: Object.values(openamp.assets()).map((a) => ({ id: a.id, ticker: a.ticker, name: a.name, precision: a.precision })),
     pendingMove: await ln.pendingMove(),
