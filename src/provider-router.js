@@ -29,6 +29,7 @@ import { requestApproval } from './approvals.js';
 import { approvalLines } from './psetscope.js';
 import { isAllowedDappOrigin } from './origin.js';
 import { prepareCoins as prepareCoinsFor } from './prepare-coins.js';
+import { walletTag } from './mode.js';
 import { MOVE_WAIT_MS, KEEP_ON_CHAIN_MS } from './confidential-send.js';
 
 // ---- pending approvals (src/approvals.js) ----
@@ -104,7 +105,7 @@ function sanitizeSiteNote(raw) {
 // ---- prepareCoins: the wallet's parts (src/prepare-coins.js) ----
 // Written for a person who never sees the word for where the rest is kept: coins, the wallet's own
 // address, and a fee.
-function prepareCoinsDeps(origin) {
+function prepareCoinsDeps(origin, originTag) {
   const quotes = new Map();
   const word = (atoms, hex) => {
     const m = A.assetMeta(hex);
@@ -114,6 +115,7 @@ function prepareCoinsDeps(origin) {
   const ownAddress = () => (own ||= engine.freshAddress());
   const movable = async () => (await leaves.mode()) === 'user' && !!(await leaves.config().catch(() => null));
   return {
+    isSameWallet: async () => !!(await sessionMnemonic()) && (await walletTag()) === originTag && (await perms.isConnected(origin)),
     onchain: async (asset) => await leaves.onchainLess(asset, engine.availableFor(asset), engine.seqTxHeld).catch(() => engine.availableFor(asset)),
     quote: async (asset, atoms) => {
       if (!(await movable())) return null;
@@ -136,12 +138,14 @@ function prepareCoinsDeps(origin) {
       try { await leaves.runUser('offboard', { asset, amount: String(atoms), address: ownAddress(), shown: quotes.get(asset) }); }
       catch (e) { console.warn('[prepareCoins] move:', e.message); throw new Error('These coins could not be made ready. Nothing was spent: try again in a moment.'); }
     },
-    wait: async (needs) => {
+    wait: async (needs, same) => {
       const until = Date.now() + MOVE_WAIT_MS;
       for (;;) {
+        if (!(await same())) throw new Error('The wallet was locked, switched or disconnected, so nothing more was moved. Check your balance before trying again.');
         await engine.sync().catch(() => {});
         let ok = true;
         for (const n of needs) if (BigInt(await leaves.onchainLess(n.asset, engine.availableFor(n.asset), engine.seqTxHeld).catch(() => engine.availableFor(n.asset))) < n.atoms) ok = false;
+        if (!(await same())) throw new Error('The wallet was locked, switched or disconnected, so nothing more was moved. Check your balance before trying again.');
         if (ok) return;
         if (Date.now() > until) throw new Error('The coins are on their way but have not arrived yet: ask again in a few minutes.');
         await new Promise((r) => setTimeout(r, 10_000));
@@ -264,7 +268,8 @@ export async function handleDappRequest(origin, method, params = {}) {
       // moves without the person's approval; what the chain holds already is answered at once.
       await requireUnlockedAndConnected(origin);
       await engine.syncIfStale();
-      return await prepareCoinsFor(params && params.coins, origin, prepareCoinsDeps(origin));
+      const originTag = await walletTag();
+      return await prepareCoinsFor(params && params.coins, origin, prepareCoinsDeps(origin, originTag));
     }
 
     case 'lnChannels': {

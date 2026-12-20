@@ -12,7 +12,10 @@
 //        this wallet has no other rail to move from
 //   deps.approve({ shortfalls, site }) -> resolves once the person approves, rejects otherwise
 //   deps.move(asset, atoms) -> starts the move to the wallet's own address
-//   deps.wait(needs) -> resolves once every need is on the chain, rejects on timeout
+//   deps.isSameWallet() -> true while the wallet is unlocked, is the one the request came from, and
+//        the site is still connected
+//   deps.wait(needs, same) -> resolves once every need is on the chain, rejects on timeout or when
+//        same() turns false (checked on every poll)
 //   deps.short(asset, atoms) -> the sentence for a wallet that cannot move it (nothing is held
 //        elsewhere, or developer mode)
 
@@ -42,8 +45,12 @@ export function readCoins(raw) {
 // never queued behind a window the person may not have seen.
 let busy = false;
 
+const GONE = 'The wallet was locked, switched or disconnected, so nothing more was moved. Check your balance before trying again.';
+const GONE_EARLY = 'The wallet was locked, switched or disconnected before anything moved. Nothing was spent: ask again.';
+
 export async function prepareCoins(rawCoins, site, deps) {
   const coins = readCoins(rawCoins);
+  const same = async () => !!(await deps.isSameWallet());
   const short = [];
   for (const c of coins) {
     const have = BigInt(await deps.onchain(c.asset));
@@ -52,7 +59,9 @@ export async function prepareCoins(rawCoins, site, deps) {
   if (!short.length) return { moved: [] };
   if (busy) throw new Error('another request to get coins ready is waiting; try again once it is done');
   busy = true;
+  const moved = [];
   try {
+    if (!(await same())) throw new Error(GONE_EARLY);
     // Quoted before anything is asked: a move that cannot be made is refused without a window.
     const shortfalls = [];
     for (const s of short) {
@@ -61,8 +70,22 @@ export async function prepareCoins(rawCoins, site, deps) {
       shortfalls.push({ asset: s.asset, atoms: s.atoms, fee: q.fee && BigInt(q.fee.atoms) > 0n ? { asset: q.fee.asset || s.asset, atoms: BigInt(q.fee.atoms) } : null });
     }
     await deps.approve({ shortfalls, site });
-    for (const s of shortfalls) await deps.move(s.asset, s.atoms);
-    await deps.wait(short.map((s) => ({ asset: s.asset, atoms: s.need })));
-    return { moved: shortfalls.map((s) => ({ asset: s.asset, amount: String(s.atoms) })) };
+    for (const s of shortfalls) {
+      if (!(await same())) throw new Error(moved.length ? GONE : GONE_EARLY);
+      try { await deps.move(s.asset, s.atoms); }
+      catch (e) {
+        if (!moved.length) throw e;
+        throw new Error('Some of these coins were already moved, and the rest could not be moved. Check your balance before trying again.');
+      }
+      moved.push({ asset: s.asset, amount: String(s.atoms) });
+    }
+    // Every asked-for asset, not only the ones that were short: one that was enough may have been
+    // spent while the person decided or the move settled.
+    await deps.wait(coins.map((c) => ({ asset: c.asset, atoms: c.atoms })), same);
+    for (const c of coins) {
+      if (BigInt(await deps.onchain(c.asset)) < c.atoms) throw new Error('These coins are no longer all on the chain: check your balance before asking again.');
+    }
+    if (!(await same())) throw new Error(GONE);
+    return { moved };
   } finally { busy = false; }
 }

@@ -11,12 +11,16 @@ function deps(over = {}) {
   const log = [];
   const d = {
     log,
-    onchain: async (a) => (over.have || {})[a] ?? 0n,
+    same: true,
+    waited: false,
+    isSameWallet: async () => d.same,
+    // once the wait has passed, the chain holds what was asked (unless a test says what it holds then)
+    onchain: async (a) => (d.waited && over.after ? over.after[a] : d.waited ? 10n ** 30n : (over.have || {})[a]) ?? 0n,
     quote: async (a, n) => { log.push(['quote', a, n]); return over.noQuote ? null : { fee: over.fee === undefined ? { asset: a, atoms: '7' } : over.fee }; },
     short: (a, n) => 'short ' + a.slice(0, 2) + ' ' + n,
     approve: async (x) => { log.push(['approve', x]); if (over.reject) throw new Error('the user rejected the request'); },
-    move: async (a, n) => { log.push(['move', a, n]); },
-    wait: async (needs) => { log.push(['wait', needs]); if (over.timeout) throw new Error('not yet'); },
+    move: async (a, n) => { log.push(['move', a, n]); if (over.onMove) await over.onMove(d, a, n); if (over.failMove === a) throw new Error('boom ' + a.slice(0, 2)); },
+    wait: async (needs, same) => { log.push(['wait', needs]); if (over.onWait) await over.onWait(d, same); if (over.timeout) throw new Error('not yet'); d.waited = true; },
   };
   return d;
 }
@@ -103,4 +107,88 @@ test('a second request while one waits is refused, not queued', async () => {
   await new Promise((r) => setImmediate(r));
   await assert.rejects(prepareCoins([{ asset: A, amount: '1' }], 's', deps()), /another request/);
   release(); await first;
+});
+
+const later = () => prepareCoins([{ asset: A, amount: '1' }], 's', deps());
+
+test('a lock or a switch during approval aborts before any move and frees the lock', async () => {
+  const d = deps(); d.approve = async () => { d.log.push(['approve']); d.same = false; };
+  await assert.rejects(prepareCoins([{ asset: A, amount: '1' }, { asset: B, amount: '1' }], 's', d), /locked, switched or disconnected before anything moved/);
+  assert.ok(!d.log.some((x) => x[0] === 'move' || x[0] === 'wait'));
+  await later();
+});
+
+test('a wallet already gone before the quote is refused without a quote', async () => {
+  const d = deps(); d.same = false;
+  await assert.rejects(prepareCoins([{ asset: A, amount: '1' }], 's', d), /before anything moved/);
+  assert.deepEqual(d.log, []);
+  await later();
+});
+
+test('a switch between two moves stops the second and says some coins moved', async () => {
+  const d = deps({ onMove: async (x) => { x.same = false; } });
+  await assert.rejects(prepareCoins([{ asset: A, amount: '1' }, { asset: B, amount: '1' }], 's', d), (e) => /nothing more was moved/.test(e.message) && !/Nothing was spent/.test(e.message));
+  assert.equal(d.log.filter((x) => x[0] === 'move').length, 1);
+  await later();
+});
+
+test('a lock or switch while polling aborts at once, frees the lock, and reads no balance after', async () => {
+  let reads = 0, polls = 0;
+  const d = deps();
+  // the wait polls the way the router does: ask `same` first on every pass
+  d.wait = async (needs, same) => {
+    d.log.push(['wait', needs]);
+    for (;;) {
+      polls++;
+      if (!(await same())) throw new Error('nothing more was moved (locked, switched or disconnected)');
+      if (polls === 2) d.same = false;
+      if (polls > 5) throw new Error('kept polling');
+    }
+  };
+  d.onchain = async () => { reads++; return 0n; };
+  const t0 = Date.now();
+  await assert.rejects(prepareCoins([{ asset: A, amount: '1' }], 's', d), /nothing more was moved/);
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(polls, 3); // gone after the second pass, refused on the very next
+  const after = reads;
+  await later();
+  assert.ok(reads >= after);
+  assert.equal(d.log.filter((x) => x[0] === 'wait').length, 1);
+});
+
+test('the router checks the wallet on every poll, before the sync, and binds the tag before quoting', () => {
+  const r = readFileSync(new URL('../src/provider-router.js', import.meta.url), 'utf8');
+  assert.match(r, /isSameWallet: async \(\) => !!\(await sessionMnemonic\(\)\) && \(await walletTag\(\)\) === originTag && \(await perms\.isConnected\(origin\)\)/);
+  const w = r.slice(r.indexOf('wait: async (needs, same)'), r.indexOf('// ---- the method table'));
+  assert.ok(w.indexOf('!(await same())') < w.indexOf('engine.sync()'));
+  assert.ok(w.indexOf('!(await same())', w.indexOf('onchainLess')) < w.indexOf('if (ok) return'));
+  const c = r.slice(r.indexOf("case 'prepareCoins': {"));
+  assert.ok(c.indexOf('const originTag = await walletTag()') < c.indexOf('prepareCoinsFor('));
+});
+
+test('asset A moves, asset B fails: partial completion is disclosed, never "Nothing was spent"', async () => {
+  const d = deps({ failMove: B });
+  await assert.rejects(prepareCoins([{ asset: A, amount: '1' }, { asset: B, amount: '1' }], 's', d),
+    (e) => /already moved/.test(e.message) && /Check your balance/.test(e.message) && !/Nothing was spent/i.test(e.message));
+  await later();
+});
+
+test('a failure on the first asset reports the wallet\'s own nothing-spent sentence', async () => {
+  const d = deps({ failMove: A });
+  await assert.rejects(prepareCoins([{ asset: A, amount: '1' }, { asset: B, amount: '1' }], 's', d), /boom aa/);
+  assert.equal(d.log.filter((x) => x[0] === 'move').length, 1);
+});
+
+test('an asset that was enough but is spent during approval fails the full check', async () => {
+  // A is short (moved), B was sufficient at first and is gone by the end
+  const d = deps({ have: { [A]: 0n, [B]: 5n }, after: { [A]: 10n, [B]: 2n } });
+  await assert.rejects(prepareCoins([{ asset: A, amount: '5' }, { asset: B, amount: '5' }], 's', d), /no longer all on the chain/);
+  assert.deepEqual(d.log.find((x) => x[0] === 'wait')[1], [{ asset: A, atoms: 5n }, { asset: B, atoms: 5n }]);
+  assert.deepEqual(d.log.filter((x) => x[0] === 'move').map((x) => x[1]), [A]);
+  await later();
+});
+
+test('when every asset is covered at the end it resolves', async () => {
+  const d = deps({ have: { [A]: 0n, [B]: 5n }, after: { [A]: 5n, [B]: 5n } });
+  assert.deepEqual(await prepareCoins([{ asset: A, amount: '5' }, { asset: B, amount: '5' }], 's', d), { moved: [{ asset: A, amount: '5' }] });
 });
