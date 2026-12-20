@@ -5,6 +5,7 @@
 // methods run through an approval window (one per request); `connect` is
 // approved once per origin and persists until revoked in Settings.
 
+import { validateMessage } from './message-signing.js';
 import * as engine from './engine.js';
 import * as perms from './permissions.js';
 import * as openamp from './openamp.js';
@@ -204,7 +205,7 @@ export async function handleDappRequest(origin, method, params = {}) {
         // getBalances answers `total` and `arriving` (and `by_place` in developer mode).
         // ORDER_FEATURES name placeOrder's limit options (post only, rest: false, min_fill,
         // take_back_after), served in either mode.
-        features: ['pset-site-built', 'pset-sighash', 'contract-spend', 'leaves', 'leaf-orders', 'leaf-swaps', 'resting-orders', 'orders', 'balances-total', ...ORDER_FEATURES],
+        features: ['sign-message', 'pset-site-built', 'pset-sighash', 'contract-spend', 'leaves', 'leaf-orders', 'leaf-swaps', 'resting-orders', 'orders', 'balances-total', ...ORDER_FEATURES],
         events: ['accountsChanged', 'disconnect', 'modeChanged', 'leafArrived', 'leafSyncDue', 'leafTake', 'dexProgress', 'dexJobDone'],
       };
 
@@ -394,13 +395,13 @@ export async function handleDappRequest(origin, method, params = {}) {
     }
 
     case 'signMessage': {
-      await requireConnected(origin);
-      const message = String(params.message ?? '');
-      if (!message) throw new Error('message is required');
+      const message = validateMessage(params?.message);
+      await ensureOpenOrThrow();
+      const shown = engine.currentAddress(false);
       return requestApproval(origin, 'signMessage', {
-        text: origin + ' asks you to sign a message.',
-        message,
-      }, async () => { await ensureOpenOrThrow(); return { signature: engine.signMessage(message) }; });
+        text: 'This proves the wallet is yours. It moves no coins.',
+        rows: [['Site', origin], ['Message', message], ['Signed by', shown.address]],
+      }, async () => { await ensureOpenOrThrow(); return engine.signMessage(message, shown); });
     }
 
     case 'getStakerPublicKey': {
@@ -411,7 +412,7 @@ export async function handleDappRequest(origin, method, params = {}) {
     case 'signStakerMessage': {
       // A signature under the STAKING key (m/2/0), in the same base64 form
       // `signMessage` returns. It proves control of the key a stake is bonded
-      // to, which a master-key signature cannot. It authorises no payment and
+      // to, which a receive-address-key signature cannot. It authorises no payment and
       // cannot move a stake: only a transaction can do either.
       await requireConnected(origin);
       const message = String(params.message ?? '');

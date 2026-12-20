@@ -6,7 +6,7 @@
 //  1. two vesting distributions (`arca distribute --vest`) from a command-line payer: one to
 //     the key of the address the Receive tab shows, vesting a few minutes on; one a day later
 //     to the staking key a site's sign-in names (`signStakerMessage`), and to the key
-//     `signMessage` signs with (the master key, which the wallet does not look claims up
+//     derived directly from the mnemonic (the master key, which the wallet does not look claims up
 //     under: its claim must not show);
 //  2. before either date: the asset's row, its one figure counting what vests, a line for each
 //     date, and Send and Trade refused with the sentence, nothing signed;
@@ -126,7 +126,7 @@ async function main() {
     await b.close();
 
     // The keys: the Receive tab's address key; the staking key `signStakerMessage` signs a site's
-    // sign-in with (the wallet's own answer); the master key `signMessage` signs with.
+    // sign-in with (the wallet's own answer); the master key derived directly from the mnemonic.
     const root = HDKey.fromMasterSeed(mnemonicToSeedSync(phrase));
     const index = Number(recv.result.index) || 0;
     const recvKey = Buffer.from(root.derive(`m/84'/1'/0'/0/${index}`).publicKey).toString('hex');
@@ -134,7 +134,7 @@ async function main() {
     const stakerDerived = Buffer.from(root.derive('m/2/0').publicKey).toString('hex');
     const masterKey = Buffer.from(root.publicKey).toString('hex');
     check('the staking key the wallet signs a sign-in with is m/2/0', stakerKey === stakerDerived, stakerKey);
-    note(`     keys: receive index ${index} ${recvKey}; staking key ${stakerKey}; signMessage's master key ${masterKey}`);
+    note(`     keys: receive index ${index} ${recvKey}; staking key ${stakerKey}; the master key ${masterKey}`);
 
     // --- The payer and the two distributions ---
     cli('payer', ...create);
@@ -181,7 +181,7 @@ async function main() {
     // know: whole units, ungrouped).
     const want1 = `3000000 ${xr.ticker} vests on ${d1.vests}`, want2 = `3500000 ${xr.ticker} vests on ${d2.vests}`;
     check('default mode: the asset held only as what vests has its row, a line for each date', !!row && row.vests.length === 2 && row.vests[0] === want1 && row.vests[1] === want2, row);
-    check('the second line is the staking key\'s claim alone (3500000): the claim under signMessage\'s master key is not found', !!row && row.vests[1] === want2);
+    check('the second line is the staking key\'s claim alone (3500000): the claim under the master key is not found', !!row && row.vests[1] === want2);
     check('the figure counts what vests: 6,500,000, of which nothing can be spent', digits(row && row.figure) === 6500000n && xr.vestingAtoms === '6500000', { figure: row && row.figure, vestingAtoms: xr.vestingAtoms });
     check('the row carries no developer word and none of the words default mode never says', !!row && developerWordsIn(row.text).length === 0 && forbiddenIn(row.text).length === 0, row && [developerWordsIn(row.text), forbiddenIn(row.text)]);
     note(`     ticker ${tk}; headline ${(await pop2.text('#headline'))}`);
