@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const calls = (file) => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
-  .split('\n').filter((l) => /seqlnChannelInbound\(\{/.test(l));
+  .split('\n').filter((l) => /buyInboundRoom\(\{|method: \'lnBuyRoom\'/.test(l));
 
 test('every request for room names its asset, BTC included', () => {
   const all = [...calls('offscreen.js'), ...calls('src/ln.js')];

@@ -1,3 +1,4 @@
+import { clearPaidRoomReceipts } from './src/paid-room.js';
 // Background service worker: owns the wallet engine and routes every message.
 //
 // Three kinds of clients talk to it:
@@ -676,6 +677,7 @@ const uiMethods = {
     if (!priced.includes(policy) && (() => { try { A.feeRateFor(policy); return true; } catch { return false; } })()) priced.unshift(policy);
     return { assets: priced.map((h) => ({ hex: h, ticker: A.assetMeta(h).ticker })) };
   },
+  'lnBuyRoom': async (p) => { await engine.ensureOpen(); return ln.buyInboundRoom(p); },
   'lnInvoice': async ({ kind, amount, memo }) => await ln.createInvoice({ kind, atoms: amount, memo }),
   'lnPay': async ({ kind, bolt11 }) => (kind === 'BTC' ? await dm.duringPayment(() => ln.payInvoice({ kind, bolt11 })) : await ln.payInvoice({ kind, bolt11 })),
   'lnMove': async ({ kind, amount }) => await ln.moveToLightning({ kind, atoms: amount }),
@@ -765,6 +767,7 @@ const uiMethods = {
     engine.closeWallet();
     await vaultDestroy(password);
     await lnCache.clearCache(lnIo.del);
+    await clearPaidRoomReceipts(chrome.storage.local);
     await dm.forgetWallet(tag).catch(() => {});
     emitToAll('accountsChanged', { accounts: [] });
     return { ok: true };

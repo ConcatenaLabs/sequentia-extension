@@ -12,7 +12,7 @@
 // fee-priced Sequentia asset can go over LN; OpenAMP assets cannot.
 
 import {
-  initSeqln, seqlnState, seqlnGetStatus, seqlnChannelInbound, seqlnNodeReceive,
+  initSeqln, seqlnState, seqlnGetStatus, seqlnChannelInbound, seqlnInboundQuote, seqlnNodeReceive,
   seqlnNodePay, provisionAndConnect, waitNodeReady, deviceTransportPubkey,
   registerOwnStatusKeys, closeChannelLsp, fundChannel, resumeFundChannel, approveCloseDestination,
   setOwnCloseScripts,
@@ -24,6 +24,7 @@ import { btc as btcLib } from '../vendor/btc.js';
 import * as signerSdk from '../vendor/lightning/seqln-signer-sdk.js';
 import { lnDeriveNode, lnDeriveAsset } from '../vendor/seqln-keys.js';
 import { LSP } from './config.js';
+import { paidRoomBuyer, inboundServiceResult } from './paid-room.js';
 import { ensureRoom } from './inbound-room.js';
 import { unansweredNodes } from './ln-sum-cache.js';
 import * as A from './assets.js';
@@ -251,6 +252,21 @@ export async function channelsSerialized(heldHexes) {
   return { deployed: true, channels: out };
 }
 
+const buyRoom = paidRoomBuyer({
+  capture: () => engine.getWalletGen(),
+  guard: (gen) => { if (!engine.isOpen() || engine.getWalletGen() !== gen) throw new Error('wallet changed or locked'); },
+  quote: seqlnInboundQuote, claim: seqlnChannelInbound,
+  pay: async (p) => {
+    const balances = await engine.balances();
+    const available = p.asset === 'BTC' ? balances.btc : balances.seq[p.asset];
+    if (BigInt(available || 0) < BigInt(p.amount)) throw new Error('Not enough on-chain funds to pay the room fee. Receive funds on-chain first. Nothing was paid.');
+    return engine.sendToAddress(p);
+  },
+  load: (key) => stGet('local', 'ext.paidRoom.' + key),
+  save: (key, value) => value ? stSet('local', 'ext.paidRoom.' + key, value) : stDel('local', 'ext.paidRoom.' + key),
+});
+export async function buyInboundRoom(p) { lnInit(); return buyRoom(p); }
+
 // Marketplace phase one: buy JIT inbound liquidity from the LSP for `kind`.
 export async function requestInbound({ kind, atoms }) {
   lnInit();
@@ -261,8 +277,8 @@ export async function requestInbound({ kind, atoms }) {
   await waitNodeReadyPatient(prov.key, meta.ticker);
   say('Requesting inbound capacity…');
   const node_key = kind === 'BTC' ? await btcNodeKey() : await assetNodeKey(kind);
-  const r = await seqlnChannelInbound({ node_key, asset: kind, amount: Number(atoms) });
-  return { ok: true, result: r ?? null };
+  const r = await ensureRoom({ request: () => buyInboundRoom({ node_key, asset: kind, amount: Number(atoms) }), channels: async () => ((await seqlnGetStatus()) || {}).channels || [], kind, ticker: meta.ticker, nodeKey: node_key, atoms, checkFirst: true });
+  return inboundServiceResult(r);
 }
 
 // ---- invoice / pay ----
@@ -281,7 +297,8 @@ export async function createInvoice({ kind, atoms, memo }) {
   // A refusal with no channel already holding the room stops here: an invoice the payer cannot
   // reach is no invoice (#157).
   await ensureRoom({
-    request: () => seqlnChannelInbound({ node_key, asset: kind, amount: Number(atoms) }),
+    checkFirst: true,
+    request: () => buyInboundRoom({ node_key, asset: kind, amount: Number(atoms) }),
     channels: async () => ((await seqlnGetStatus()) || {}).channels || [],
     kind, ticker: meta.ticker, nodeKey: node_key, atoms,
     fmt: (a) => engine.fmt(String(a), kind === 'BTC' ? 'BTC' : kind),

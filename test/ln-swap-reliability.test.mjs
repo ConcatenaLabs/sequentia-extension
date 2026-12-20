@@ -63,7 +63,7 @@ test('#157: a refused request with no room stops, naming the reason', async () =
   let paid = false;
   await assert.rejects(
     ensureRoom({ request: refused, channels: async () => [ch({ receivable_units: 50 })], kind: KIND, ticker: 'GOLD', nodeKey: NODE, atoms: '1000' }).then(() => { paid = true; }),
-    (e) => e.inboundRefused && /GOLD/.test(e.message) && /162992508 GOLD short/.test(e.message) && /Nothing was paid/.test(e.message) && !/WIRE_/.test(e.message));
+    (e) => e.inboundRefused && /GOLD/.test(e.message) && /162992508 GOLD short/.test(e.message) && /receiving operation was stopped/.test(e.message) && !/WIRE_/.test(e.message));
   assert.equal(paid, false);
 });
 
@@ -177,7 +177,7 @@ test('#158: the cache is cleared on lock and removal, and refreshed when a swap 
 test('#157: a warm node is still checked for room; it skips only the request, on a live channel with the room', async () => {
   const o = src('offscreen.js');
   assert.doesNotMatch(o, /if \(!hotRecv\) \{\n\s+progress\(job, 'Ensuring inbound/);
-  assert.match(o, /checkFirst: !!hotRecv/);
+  assert.match(o, /checkFirst: true/);
   let asked = 0;
   const request = async () => { asked++; return { ok: true }; };
   const a = { request, kind: KIND, ticker: 'GOLD', nodeKey: NODE, checkFirst: true };
