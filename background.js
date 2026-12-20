@@ -879,7 +879,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // payment to it.
       if (msg.event === 'leafArrived' && msg.data && msg.data.kind === 'channel') dm.forgetCode().catch(() => {});
       if (msg.event === 'leafArrived') dm.noteInstantArrival(msg.data).catch(() => {});
-      leaves.mode().then((m) => { if (m === 'developer') return emitToConnected(msg.event, msg.data); }).catch(() => {});
+      // The wallet tag is for the history only; sites are not told it.
+      const { tag: _tag, ...pub } = msg.data || {};
+      leaves.mode().then((m) => { if (m === 'developer') return emitToConnected(msg.event, msg.data ? pub : msg.data); }).catch(() => {});
     } else if (msg.event === 'channelsChanged') {
       // The channels a payer can pay changed: the receive code is made again, to name them.
       dm.forgetCode().catch(() => {});

@@ -239,7 +239,7 @@ function restartWorker(e) {
   for (const p of pending.values()) p.no(workerRefusal(p.op, p.args));
   pending.clear();
   Q.failAll(job => workerRefusal(job.op, job.args));
-  S.open = false; S.fp = null;
+  S.open = false; S.fp = null; S.tag = null;
   clearTimeout(S.timer); clearTimeout(S.mailTimer); clearTimeout(S.chanTimer);
   ticking = false;
   emit('leafStopped', { why: e.message });
@@ -306,6 +306,8 @@ async function fingerprint(text) {
 }
 
 function emit(event, data) {
+  // An arrival names the wallet whose host saw it, so the service worker writes it under that one.
+  if (event === 'leafArrived') data = { ...data, tag: S.tag || null };
   chrome.runtime.sendMessage({ scope: 'leaf-event', event, data }).catch(() => {});
 }
 
@@ -1146,6 +1148,7 @@ async function start(args) {
   // is kept to tell.
   const fp = await fingerprint(args.mnemonic);
   if (epoch !== startEpoch) throw workerRefusal();
+  if (args.tag !== undefined && S.open && S.fp === fp) S.tag = args.tag || null;
   if (S.open && S.fp === fp && !args.config) return { created: false, info: null };
   walletGeneration++;
   const has = await call('exists', { mnemonic: args.mnemonic });
@@ -1162,6 +1165,7 @@ async function start(args) {
   if (epoch !== startEpoch) throw workerRefusal();
   S.open = true;
   S.fp = fp;
+  S.tag = args.tag || null;
   // The wait for another wallet's coins and the library's catch-up time, as this wallet left them.
   ({ wait: S.catchUp, openAt: S.catchUpOpenAt } = keptCatchUp());
   S.careAt = null;      // care once after the wallet opens,
@@ -1340,6 +1344,7 @@ async function handle(op, args) {
       if (S.open) console.info('[leaves] the leaf wallet is closed');
       S.open = false;
       S.fp = null;
+      S.tag = null;
       clearTimeout(S.timer);
       if (worker) await call('close').catch(() => {});
       return true;

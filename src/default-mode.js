@@ -893,8 +893,11 @@ async function confirmSendPlan(id, p) {
   const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
   try {
     if (p.kind === 'tree') {
+      // The wallet this payment leaves is fixed before it is sent, so a switch of wallet meanwhile
+      // never writes it under another.
+      const tag = await walletTag();
       await leaves.runUser('send', { request: p.request, amount: String(p.atoms), asset: p.asset });
-      await noteInstantSent({ asset: p.asset, atoms: p.atoms }).catch(() => {});
+      await noteInstantSent({ asset: p.asset, atoms: p.atoms }, tag).catch(() => {});
       await forgetCode().catch(() => {});
       console.info(`[default] paid a receive code in the tree in ${Date.now() - t0} ms`);
       return { text: DEFAULT_WORDS.sent(p.amt, p.ticker, secs()), ms: Date.now() - t0 };
@@ -947,10 +950,14 @@ export async function closeWallets() {
   arkAddress = null;
 }
 export async function forgetWallet(tag) {
-  for (const k of [CODE_KEY, ARK_SUM_KEY, MOVES_KEY, PAID_KEY, INSTANT_KEY]) {
+  for (const k of [CODE_KEY, ARK_SUM_KEY, MOVES_KEY, PAID_KEY]) {
     const all = (await stGet('local', k)) || {};
     if (tag && all[tag]) { delete all[tag]; await stSet('local', k, all); }
   }
+  if (!tag) return;
+  // Strictly after every write queued before it; a write queued for this wallet from before is dropped.
+  instantEpoch.set(tag, (instantEpoch.get(tag) || 0) + 1);
+  await changeInstant(null, tag, (all) => { if (all[tag] === undefined) return null; const rest = { ...all }; delete rest[tag]; return rest; });
 }
 
 // ---- payments to an address out of the tree, followed to their end (#604 of the web wallet) ----
@@ -978,7 +985,9 @@ async function keepAddressPayment(rec) {
 let following = null;
 async function followAddressPayments({ sync = false } = {}) {
   let list = await addressPaymentRecords();
-  if (!list.some((r) => r.stage === 'pending' || !r.stage) || !(await leafOpen())) return list;
+  // Also a settled payment that has not got its chain transaction yet, looked up once.
+  const wantsTx = (r) => r.stage === 'made' && r.offboard && !r.txid && !r.txidAsked;
+  if (!list.some((r) => r.stage === 'pending' || !r.stage || wantsTx(r)) || !(await leafOpen())) return list;
   if (following) { await following.catch(() => {}); return await addressPaymentRecords(); }
   following = (async () => {
     if (sync) await leaves.runAny('sync').catch(() => {});
@@ -993,6 +1002,8 @@ async function followAddressPayments({ sync = false } = {}) {
       // The chain transaction the library names for it, so History shows the payment once it is there.
       const tx = byId.get(String(r.offboard)) && byId.get(String(r.offboard)).txid;
       if (typeof tx === 'string' && /^[0-9a-f]{64}$/.test(tx) && r.txid !== tx) { r.txid = tx; changed = true; }
+      // The operator no longer names it: not asked again.
+      else if (r.stage === 'made' && !r.txid && !r.txidAsked) { r.txidAsked = true; changed = true; }
     }
     if (changed) await saveAddressPayments(list);
   })();
@@ -1028,25 +1039,34 @@ export async function addressPaymentTold({ id }) {
 // ---- History's rows for payments made and received in seconds (#193) ----
 // Written one at a time, so two arriving together never overwrite each other.
 let instantQueue = Promise.resolve();
-async function changeInstant(change) {
+const instantEpoch = new Map(); // wallet tag -> times it was removed: a write queued before a removal is dropped
+// `tag`: the wallet the change is for, fixed by the caller before it queued. `whole`: replaces the
+// change with one over the whole store (a removal).
+async function changeInstant(change, tag, whole = null) {
+  if (!tag) return false;
+  const epoch = instantEpoch.get(tag) || 0;
   const run = instantQueue.then(async () => {
-    const tag = await walletTag();
-    if (!tag) return false;
-    const all = (await stGet('local', INSTANT_KEY)) || {};
-    const next = change(cleanLog(all && all[tag]));
+    if (!whole && (instantEpoch.get(tag) || 0) !== epoch) return false;
+    const raw = (await stGet('local', INSTANT_KEY)) || {};
+    const all = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    if (whole) { const next = whole(all); if (!next) return false; await stSet('local', INSTANT_KEY, next); return true; }
+    const next = change(cleanLog(all[tag]));
     if (!next) return false;
-    await stSet('local', INSTANT_KEY, { ...(all && typeof all === 'object' ? all : {}), [tag]: next });
+    await stSet('local', INSTANT_KEY, { ...all, [tag]: next });
     return true;
   });
   instantQueue = run.catch(() => {});
   return run;
 }
-// A payment to a receive code, the moment it leaves.
-export function noteInstantSent(p) { return changeInstant((list) => addSent(list, p)); }
-// A coin the mailbox took in (a faucet coin too), in default mode only.
+// A payment to a receive code, the moment it leaves, for the wallet `tag` it left.
+export function noteInstantSent(p, tag) { return changeInstant((list) => addSent(list, p), tag); }
+// A coin the mailbox took in (a faucet coin too), in default mode only. `coin.tag` names the wallet
+// whose host saw it: one that is not the open wallet's is a stale event and is dropped.
 export async function noteInstantArrival(coin) {
   if (!(await isDefault())) return false;
-  return changeInstant((list) => addArrival(list, coin));
+  const tag = await walletTag();
+  if (!tag || !coin || coin.tag !== tag) return false;
+  return changeInstant((list) => addArrival(list, coin), tag);
 }
 // The chain's rows with this wallet's rows for payments in seconds, and to an address, set in by time.
 export async function withInstantRows(chain) {

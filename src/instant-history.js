@@ -43,6 +43,10 @@ export function addSent(list, { asset, atoms, fee = null }, at = Date.now()) {
 export function addArrival(list, coin, at = Date.now()) {
   if (!coin || coin.kind === 'board' || !HEX64.test(String(coin.asset || '').toLowerCase()) || !(big(coin.value) > 0n)) return null;
   const log = cleanLog(list);
+  // A channel keeps one leaf id through every credit it takes: each credit is its own payment.
+  if (coin.kind === 'channel') {
+    return [...log, { id: `c${at}-${seq++}`, dir: 'in', at, asset: String(coin.asset).toLowerCase(), atoms: String(big(coin.value)) }].slice(-INSTANT_KEEP);
+  }
   const leaf = coin.leaf_id ? String(coin.leaf_id) : null;
   if (leaf && log.some((r) => r.leaf === leaf)) return null;
   const row = { id: `i${at}-${seq++}`, dir: 'in', at, asset: String(coin.asset).toLowerCase(), atoms: String(big(coin.value)) };

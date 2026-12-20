@@ -166,7 +166,7 @@ export async function join(cfg) {
     if (cfg[k] !== undefined && cfg[k] !== null && cfg[k] !== '') clean[k] = cfg[k];
   }
   const st = await modeStamp();
-  const v = await host('start', { mnemonic, config: clean, nodePassword: clean.node_password, tickMs: clean.tick_ms, careMs: clean.care_ms, scan: scanNow(), defaultMode: st.mode === 'user', defaultModeAt: st.at });
+  const v = await host('start', { tag: await walletTag(), mnemonic, config: clean, nodePassword: clean.node_password, tickMs: clean.tick_ms, careMs: clean.care_ms, scan: scanNow(), defaultMode: st.mode === 'user', defaultModeAt: st.at });
   // A wallet created now answers its `info` as every command answers, { result, start }.
   const info = (v.info && v.info.result) || (await host('run', { command: 'info' })).result;
   await setConfig({ ...clean, operator: info && info.operator, joinedAt: Date.now() });
@@ -198,7 +198,7 @@ export async function ensureRunning() {
     return true;
   }
   const ms = await modeStamp();
-  await host('start', { mnemonic, nodePassword: cfg.node_password, tickMs: cfg.tick_ms, careMs: cfg.care_ms, scan: scanNow(), defaultMode: ms.mode === 'user', defaultModeAt: ms.at,
+  await host('start', { tag: await walletTag(), mnemonic, nodePassword: cfg.node_password, tickMs: cfg.tick_ms, careMs: cfg.care_ms, scan: scanNow(), defaultMode: ms.mode === 'user', defaultModeAt: ms.at,
     inUse: (() => { try { return !!popupOpen(); } catch { return false; } })() });
   return true;
 }
