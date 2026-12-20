@@ -259,7 +259,7 @@ test('duringPayment: overlapping payments block until both end, and a minute mor
 });
 
 test('quote fee: missing or negative is a refusal, not a move of the unreduced amount', async () => {
-  for (const fee of [undefined, null, -1n, 'x']) {
+  for (const fee of [undefined, null, -1n, 'x', '', '   ', false, true, 1.5, Number.NaN]) {
     const r = rig();
     r.fee = fee;
     assert.equal(await quiet(() => r.mover.moveDownSoon()), null);

@@ -55,8 +55,10 @@ export function createMoveDown(d) {
         const q = await d.host('quote', { to, sats: String(over) });
         if (gen !== generation) return null;
         if (!q || q.short) throw new Error('the ark cannot quote the move');
-        let fee;
-        try { fee = q.fee == null ? null : BigInt(q.fee); } catch { fee = null; }
+        let fee = null;
+        if (typeof q.fee === 'bigint') fee = q.fee;
+        else if (typeof q.fee === 'number' && Number.isSafeInteger(q.fee)) fee = BigInt(q.fee);
+        else if (typeof q.fee === 'string' && /^\d+$/.test(q.fee)) fee = BigInt(q.fee);
         if (fee === null || fee < 0n) throw new Error('the ark quoted no valid fee for the move');
         const max = big(await d.host('max', { to }));
         if (gen !== generation) return null;
