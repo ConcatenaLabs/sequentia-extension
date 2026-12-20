@@ -32,6 +32,7 @@ import { leafPerAsset } from './balance-view.js';
 import { plainRefusal } from './leaf-profiles.js';
 import { fromWire } from './wire.js';
 import { codeNamesChannels, codeChannelsNow, receiveArgs } from './leaf-schedule.js';
+import { createMoveDown } from './move-down.js';
 import { boardCap, moveDown, direct, lnFits } from './ark-band.js';
 import {
   pinnedOperator, defaultWatchtowers, checkPinned, treeRoute, parseReceiveCode, arrivingAtoms, addressRoute, arrivalMinutes, moveOutMinutes, offboardOutcome,
@@ -83,6 +84,9 @@ export async function ensureArk() {
   try { return !!(await arkHost('start', { mnemonic: m })).open; } catch (e) { console.warn('[btc ark] open:', e.message); return false; }
 }
 export async function stopArk() {
+  // A lock or another wallet: no review, quiet or backoff carries over (#166).
+  for (const [k, v] of plans) if (v.btc) plans.delete(k);
+  mover.reset();
   if (!(await offscreenUp())) return;
   try { await chrome.runtime.sendMessage({ scope: 'ark', op: 'stop', args: {} }); } catch {}
 }
@@ -153,29 +157,30 @@ export async function boardBtcFor(sats) {
   if (r) { console.info('[btc ark] boarded', r.amount, 'sat in', r.txid, 'for a trade asking', String(sats)); engine.sync().catch(() => {}); }
   return r;
 }
-// Once the ark holds the band's ceiling, everything above its resting level moves to the wallet's
-// own address in one move: default mode only, one move at a time, at most every two minutes.
-let movingDown = false, movedDownAt = 0;
-const MOVE_DOWN_EVERY_MS = 120_000;
-export async function moveDownSoon() {
-  if (movingDown || Date.now() - movedDownAt < MOVE_DOWN_EVERY_MS || !(await isDefault()) || !(await arkOpen())) return null;
-  movingDown = true; movedDownAt = Date.now();
-  try {
-    const over = moveDown({ held: await arkHeld(), override: await bandOverride(), price: A.priceFor('BTC') });
-    if (!(over > 0n)) return null;
-    await engine.ensureOpen();
-    const to = engine.currentAddress(false).address;
-    const max = big(await arkHost('max', { to }));
-    const sats = over < max ? over : max;
-    if (!(sats > 0n)) return null;
-    const r = fromWire(await arkHost('send', { to, sats: String(sats) }));
-    console.info('[ark limit] moved', String(sats), 'sat of BTC to the wallet\'s address', r && r.txid);
-    engine.sync().catch(() => {});
-    return { sats: String(sats), txid: (r && r.txid) || null };
-  } catch (e) {
-    console.warn('[ark limit] moving out:', (e && e.message) || e);
-    return null;
-  } finally { movingDown = false; }
+// Once the ark holds the band's ceiling, everything above its resting level (less the move's own
+// fee) moves to the wallet's own address in one move: default mode only, one move at a time, at
+// most every two minutes, never while a person makes a BTC payment, and after a refusal at longer
+// and longer intervals (src/move-down.js).
+const mover = createMoveDown({
+  isDefault: () => isDefault(),
+  arkOpen: () => arkOpen(),
+  tag: () => walletTag(),
+  over: async () => moveDown({ held: await arkHeld(), override: await bandOverride(), price: A.priceFor('BTC') }),
+  reviewing: () => btcReviewing(),
+  address: async () => { await engine.ensureOpen(); return engine.currentAddress(false).address; },
+  host: async (op, args) => fromWire(await arkHost(op, args)),
+  afterMove: () => { engine.sync().catch(() => {}); },
+});
+export const moveDownSoon = () => mover.moveDownSoon();
+// Runs a BTC prepare or send so the move down stays off for as long as it takes (#166).
+export const duringPayment = (fn) => mover.duringPayment(fn);
+// Whether a BTC payment is under review: a plan kept for it, not yet confirmed, dropped or lapsed.
+function btcReviewing() {
+  for (const [k, v] of plans) {
+    if (Date.now() - v.at > PLAN_KEEP_MS) { plans.delete(k); continue; }
+    if (v.btc) return true;
+  }
+  return false;
 }
 
 // Developer mode's exit of BTC from the Bitcoin ark by hand (offscreen-ark.js).
@@ -486,10 +491,11 @@ export async function faucet(asset) {
 const looksLikeBolt11 = (s) => /^(lightning:)?ln(bc|tb|tbs|bcrt|sq|tsq)[0-9a-z]+$/i.test(String(s || '').trim());
 const plans = new Map();
 let planSeq = 0;
+const PLAN_KEEP_MS = 600_000;
 function stash(plan) {
   const id = 'd' + (++planSeq) + '.' + Date.now();
   plans.set(id, { ...plan, at: Date.now() });
-  for (const [k, v] of plans) if (Date.now() - v.at > 600_000) plans.delete(k);
+  for (const [k, v] of plans) if (Date.now() - v.at > PLAN_KEEP_MS) plans.delete(k);
   return id;
 }
 const meta = (asset) => (asset === 'BTC' ? { ticker: 'BTC', precision: 8 } : A.assetMeta(asset));
@@ -796,7 +802,16 @@ async function confidentialReview({ address, asset, atoms, amt, margin, onchain,
   return { id: stash({ kind: 'engine', prepId: prep.id, chain: 'sequentia', amt, ticker: m.ticker }), title: DEFAULT_WORDS.sendTitle(amt, m.ticker), lines, button: DEFAULT_WORDS.send };
 }
 
+// A BTC payment under review holds the move down off (#166); its plan is marked, and ends the
+// hold when confirmed (confirmSend) or when preparing it fails, a minute later.
 async function prepareBtc(text, amtS) {
+  return await mover.duringPayment(async () => {
+    const r = await prepareBtcPlan(text, amtS);
+    if (r && r.id && plans.has(r.id)) plans.get(r.id).btc = true;
+    return r;
+  });
+}
+async function prepareBtcPlan(text, amtS) {
   let d = destination(text, (s) => decodeBolt11(s));
   if (!d) {
     if (/^bitcoin:/i.test(text) || parseReceiveCode(text)) throw new Error(DEFAULT_WORDS.codeBtc);
@@ -865,6 +880,10 @@ async function prepareBtc(text, amtS) {
 // -> { text }
 export async function confirmSend({ id }) {
   const p = plans.get(id);
+  if (p && p.btc) return await mover.duringPayment(() => confirmSendPlan(id, p));
+  return await confirmSendPlan(id, p);
+}
+async function confirmSendPlan(id, p) {
   if (!p) throw new Error('This review expired; review the payment again.');
   plans.delete(id);
   const t0 = Date.now();
