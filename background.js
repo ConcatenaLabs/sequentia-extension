@@ -45,7 +45,8 @@ import {
   vaultExists, vaultCreate, vaultUnlock, vaultLock, vaultDestroy, sessionMnemonic,
   armAutoLock, touchAutoLock,
 } from './src/vault.js';
-import { stGet, stSet, parseAtoms } from './src/util.js';
+import { stGet, stSet, stDel, parseAtoms } from './src/util.js';
+import * as lnCache from './src/ln-sum-cache.js';
 import { vestingFor, vestingAtoms, vestingAssets } from './vendor/default-arca.js';
 import { tagOf } from './src/mode.js';
 import { EXPLORER_TX, EXPLORER_T4_TX } from './src/config.js';
@@ -187,7 +188,9 @@ async function afterUnlock() {
 }
 
 async function doLock() {
+  await lnCache.clearCache(lnIo.del);
   await vaultLock();
+  await lnCache.clearCache(lnIo.del);
   // No review outlives the lock: a confirm after it sends nothing.
   staking.dropAllReviews();
   engine.closeWallet();
@@ -282,6 +285,18 @@ try {
 leaves.setReceiveIndexSource(() => engine.receiveIndex());
 
 // ---- overview composition for the popup ----
+// The Lightning summary's one cache, bound to the wallet it was read for (src/ln-sum-cache.js).
+const lnIo = { get: (k) => stGet('local', k), set: (k, v) => stSet('local', k, v), del: (k) => stDel('local', k) };
+// After a swap settles the channels have moved: read them again, off the swap's path.
+// A wallet is open and unlocked now: `walletTagNow` is the last-opened tag and survives the lock.
+const lnWalletOpen = async () => !!engine.getWollet() && !!(await sessionMnemonic().catch(() => null));
+async function refreshLnAfterSwap(job) {
+  const rec = (await stGet('local', 'ext.olnjob.' + job).catch(() => null)) || null;
+  if (!rec || !rec.done || !rec.ok) return;
+  if (!engine.getWollet()) return;   // locked or removed: nothing to read for
+  const bal = await engine.balances();
+  await lnCache.refresh({ io: lnIo, summarize: () => ln.summary(Object.keys(bal.seq)), tagNow: walletTagNow, isOpen: lnWalletOpen });
+}
 async function overview({ withLn = false } = {}) {
   await engine.ensureOpen();
   // Keep display data fresh without the unlock-time warm-up: refresh prices,
@@ -301,13 +316,12 @@ async function overview({ withLn = false } = {}) {
   // it rendered NO LN rows, so LN balances vanished on every popup open and
   // crawled back seconds later.) storage.local survives worker restarts and
   // extension reloads; a failed live read keeps serving the cache.
-  let lnSum = { deployed: false, perKind: {} };
-  const lnCached = await stGet('local', 'ext.lnSum').catch(() => null);
-  if (lnCached) lnSum = lnCached.v;
-  if (withLn && (!lnCached || Date.now() - lnCached.at >= 60_000)) {
+  const lnTag = await walletTagNow();
+  const lnCached = await lnCache.readCache(lnIo.get, lnTag);
+  let lnSum = lnCached ? lnCached.v : { deployed: false, perKind: {} };
+  if (withLn && (!lnCached || Date.now() - lnCached.at >= lnCache.MAX_AGE_MS)) {
     try {
-      lnSum = await ln.summary(Object.keys(bal.seq));
-      await stSet('local', 'ext.lnSum', { v: lnSum, at: Date.now() });
+      lnSum = (await lnCache.refresh({ io: lnIo, summarize: () => ln.summary(Object.keys(bal.seq)), tagNow: walletTagNow, isOpen: lnWalletOpen })) || lnSum;
     } catch { /* keep the cache */ }
   }
 
@@ -750,6 +764,7 @@ const uiMethods = {
     await dm.closeWallets();
     engine.closeWallet();
     await vaultDestroy(password);
+    await lnCache.clearCache(lnIo.del);
     await dm.forgetWallet(tag).catch(() => {});
     emitToAll('accountsChanged', { accounts: [] });
     return { ok: true };
@@ -908,7 +923,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Offscreen-document job telemetry: relay progress to the dapp pages.
   if (msg && (msg.scope === 'oln-progress' || msg.scope === 'oln-done' || msg.scope === 'oln-ping' || msg.scope === 'oln-store')) {
     if (msg.scope === 'oln-progress') emitToAll('dexProgress', { text: msg.text, job: msg.job });
-    if (msg.scope === 'oln-done') emitToAll('dexJobDone', { job: msg.job });
+    if (msg.scope === 'oln-done') { emitToAll('dexJobDone', { job: msg.job }); refreshLnAfterSwap(msg.job).catch(() => {}); }
     // oln-ping wakes/extends this worker (a live worker retains the offscreen
     // page); stamp its arrival so a post-mortem can see the page was alive.
     if (msg.scope === 'oln-ping') stSet('local', 'ext.olnping.' + msg.job, Date.now()).catch(() => {});

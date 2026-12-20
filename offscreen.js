@@ -7,7 +7,7 @@ const OFFSCREEN_BUILD = '0.5.95';
 // death cannot lose the outcome. The mnemonic arrives over extension
 // messaging (trusted contexts only) and never leaves this page.
 import {
-  initSeqln, provisionAndConnect, waitNodeReady, seqlnChannelInbound, seqlnSwap,
+  initSeqln, provisionAndConnect, waitNodeReady, seqlnChannelInbound, seqlnSwap, seqlnGetStatus,
   seqlnNodeInvoice, seqlnInvoiceStatus, seqlnNodeSettle, seqlnNodePay,
   provisionedState, deviceTransportPubkey, setOwnCloseScripts,
 } from './vendor/seqln.js';
@@ -16,6 +16,9 @@ import {
 } from './vendor/seqob.js';
 import { lnDeriveNode, lnDeriveAsset } from './vendor/seqln-keys.js';
 import { LSP, BASE } from './src/config.js';
+import { ensureRoom } from './src/inbound-room.js';
+import { swapFailure } from './src/swap-reason.js';
+import { fmtAtoms } from './src/util.js';
 import './offscreen-leaves.js';
 import './offscreen-ark.js';
 
@@ -150,15 +153,26 @@ async function runSwap(job, p, marks) {
   const recvAsset = p.side === 'buy' ? p.base : (p.counterKind === 'BTC' ? undefined : p.counterKind);
   const recvLabel = p.side === 'buy' ? p.baseTicker : p.counterTicker;
   const hotRecv = (p.side === 'buy' ? hotBase : hotCounter);
-  if (!hotRecv) {
+  {
+    // Every swap (and every market-order slice) is checked for room, warm node or not: what a
+    // warm node had left last time may not take this amount. A warm node skips only the request,
+    // and only when one live channel already has the room (#157).
     progress(job, 'Ensuring inbound capacity on your receiving leg…');
-    try {
-      if (p.side === 'buy') await seqlnChannelInbound({ node_key: provBase.key, asset: p.base, amount: Number(p.recvAtoms) });
-      else await seqlnChannelInbound({ node_key: provCounter.key, asset: p.counterKind, amount: Number(p.recvAtoms) });
-    } catch {}
+    // A refusal stops the swap here, before anything is committed to the maker's hold, unless a
+    // channel the wallet already has can take the whole amount (#157).
+    const prec = Number(p.recvPrecision);
+    await ensureRoom({
+      request: () => seqlnChannelInbound({ node_key: recvProv.key, asset: p.side === 'buy' ? p.base : p.counterKind, amount: Number(p.recvAtoms) }),
+      channels: async () => ((await seqlnGetStatus()) || {}).channels || [],
+      kind: p.side === 'buy' ? p.base : p.counterKind, ticker: recvLabel, nodeKey: recvProv.key, atoms: p.recvAtoms,
+      fmt: Number.isInteger(prec) && prec >= 0 ? (a) => fmtAtoms(BigInt(a), prec) : undefined,
+      checkFirst: !!hotRecv,
+    });
     mark('inbound-ensured');
-    await waitHintable(job, recvProv.key, recvAsset, recvLabel);
-    mark('hintable');
+    if (!hotRecv) {
+      await waitHintable(job, recvProv.key, recvAsset, recvLabel);
+      mark('hintable');
+    }
   }
   progress(job, 'Settling over Lightning…');
   const r = await seqlnSwap({
@@ -420,7 +434,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             quoteTotal += BigInt(r.quoteAtoms || s.quoteAtoms);
             done.push({ ok: true, offerId: s.offerId, baseAtoms: String(r.baseAtoms || s.takeAtoms), quoteAtoms: String(r.quoteAtoms || s.quoteAtoms) });
           } catch (e) {
-            done.push({ ok: false, offerId: s.offerId, error: String((e && e.message) ?? e) });
+            done.push({ ok: false, offerId: s.offerId, ...swapFailure(e) });
           }
         }
         await storeSure(key, {
@@ -459,7 +473,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           filled += BigInt(r.baseAtoms || s.takeAtoms);
           quoteTotal += BigInt(r.quoteAtoms || s.quoteAtoms);
           done.push({ ok: true, offerId: s.offerId });
-        } catch (e) { done.push({ ok: false, offerId: s.offerId, error: String((e && e.message) ?? e) }); }
+        } catch (e) { done.push({ ok: false, offerId: s.offerId, ...swapFailure(e) }); }
       }
       const restBase = BigInt(p.restBase || '0');
       if (restBase <= 0n) {
@@ -473,7 +487,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           prefill: { baseAtoms: filled.toString(), quoteAtoms: quoteTotal.toString(), slices: done } });
       } catch (e) {
         await storeSure(key, { done: true, ok: filled > 0n,
-          error: 'resting failed: ' + String((e && e.message) ?? e),
+          error: 'resting failed: ' + swapFailure(e).error,
           result: { settled: filled > 0n, baseAtoms: filled.toString(), quoteAtoms: quoteTotal.toString(), slices: done }, at: Date.now() });
         chrome.runtime.sendMessage({ scope: 'oln-done', job: msg.job }).catch(() => {});
       }
@@ -499,7 +513,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await storeSure(key, { done: true, ok: true, result, marks, at: Date.now() });
       progress(msg.job, 'Swap settled.');
     } catch (e) {
-      await storeSure(key, { done: true, ok: false, error: String((e && e.message) ?? e), marks, at: Date.now() });
+      await storeSure(key, { done: true, ok: false, ...swapFailure(e), marks, at: Date.now() });
     } finally {
       clearInterval(pinger);
     }

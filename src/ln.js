@@ -24,6 +24,8 @@ import { btc as btcLib } from '../vendor/btc.js';
 import * as signerSdk from '../vendor/lightning/seqln-signer-sdk.js';
 import { lnDeriveNode, lnDeriveAsset } from '../vendor/seqln-keys.js';
 import { LSP } from './config.js';
+import { ensureRoom } from './inbound-room.js';
+import { unansweredNodes } from './ln-sum-cache.js';
 import * as A from './assets.js';
 import * as engine from './engine.js';
 import { stGet, stSet, stDel, lnInvoiceKind } from './util.js';
@@ -34,6 +36,7 @@ setOwnCloseScripts(() => engine.ownCloseScripts());
 
 let inited = false;
 let lastStatus = null;
+let lastRequested = [];   // the node keys the last status read asked about
 let progressSink = null;
 export function setProgressSink(fn) { progressSink = fn; }
 function say(text) { try { progressSink && progressSink(text); } catch {} }
@@ -126,6 +129,7 @@ async function refreshOwnKeys() {
   try { keys.push(await btcNodeKey()); } catch {}
   for (const a of held) { try { keys.push(await assetNodeKey(a)); } catch {} }
   registerOwnStatusKeys(keys);
+  lastRequested = keys;
   _keysSig = sig;
 }
 
@@ -177,7 +181,24 @@ export function balanceFor(kind) {
   return { units, channels: n };
 }
 
-// Summary for the popup: per-kind Lightning balance (`balanceFor`), serializable (strings).
+// The wallet's share of its own channels for a kind, node by node.
+function balanceByNode(kind) {
+  const chs = (lastStatus && lastStatus.channels) || [];
+  const nodes = {};
+  for (const c of chs) {
+    if (!c.node_key) continue;
+    const isBtc = (c.asset_label === 'BTC' || c.leg === 'btc');
+    const match = kind === 'BTC' ? isBtc : (!isBtc && (c.asset === kind || c.asset_label === A.assetMeta(kind).ticker));
+    if (!(match && String(c.state || '').startsWith('CHANNELD'))) continue;
+    const n = nodes[c.node_key] || (nodes[c.node_key] = { units: 0, channels: 0 });
+    n.units += Number(c.balance_units ?? c.spendable_units ?? 0); n.channels++;
+  }
+  for (const k of Object.keys(nodes)) nodes[k] = { units: String(Math.round(nodes[k].units)), channels: nodes[k].channels };
+  return nodes;
+}
+
+// Summary for the popup: per-kind Lightning balance (`balanceFor`), serializable (strings), each
+// with its nodes' shares so a node that does not answer can keep its last known one (ln-sum-cache.js).
 export async function summary(heldHexes) {
   lnInit();
   if (!seqlnState().deployed) return { deployed: false, perKind: {} };
@@ -186,9 +207,9 @@ export async function summary(heldHexes) {
   const perKind = {};
   for (const k of [...new Set(['BTC', ...heldHexes, ...swapped])]) {
     const s = balanceFor(k);
-    if (s.channels > 0) perKind[k] = { units: String(Math.round(s.units)), channels: s.channels };
+    if (s.channels > 0) perKind[k] = { units: String(Math.round(s.units)), channels: s.channels, nodes: balanceByNode(k) };
   }
-  return { deployed: true, perKind };
+  return { deployed: true, perKind, unanswered: unansweredNodes(lastStatus, lastRequested) };
 }
 
 // LN-capable kinds: BTC plus held, fee-priced Sequentia assets (a hosted node
@@ -257,7 +278,14 @@ export async function createInvoice({ kind, atoms, memo }) {
   await waitNodeReadyPatient(prov.key, meta.ticker);
   const node_key = kind === 'BTC' ? await btcNodeKey() : await assetNodeKey(kind);
   say('Ensuring inbound liquidity…');
-  try { await seqlnChannelInbound({ node_key, asset: kind, amount: Number(atoms) }); } catch {}
+  // A refusal with no channel already holding the room stops here: an invoice the payer cannot
+  // reach is no invoice (#157).
+  await ensureRoom({
+    request: () => seqlnChannelInbound({ node_key, asset: kind, amount: Number(atoms) }),
+    channels: async () => ((await seqlnGetStatus()) || {}).channels || [],
+    kind, ticker: meta.ticker, nodeKey: node_key, atoms,
+    fmt: (a) => engine.fmt(String(a), kind === 'BTC' ? 'BTC' : kind),
+  });
   say('Creating the invoice…');
   const inv = await seqlnNodeReceive({ node_key, amount: Number(atoms), description: memo || ('Receive ' + meta.ticker) });
   if (!inv || !inv.bolt11) throw new Error((inv && inv.error) || 'no invoice returned');
