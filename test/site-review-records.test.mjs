@@ -26,14 +26,15 @@ const libOrder = (order, sell, price) => ({ order, state: 'resting', amount: '50
 // One store, as the extension's (src/site-trade.js store): every review's records side by side.
 function world(records, lib, personal = []) {
   const mem = {};
+  const listed = [];
   for (const [k, v] of Object.entries(records)) mem[k] = JSON.stringify(v);
   const st = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
   const runUser = async (cmd) => { if (cmd === 'orders') return lib; throw new Error('no ' + cmd); };
   const engine = { records: () => [], quote: async () => ({ ok: false }), drop() {}, advance: async (r) => r };
   // A review as src/site-trade.js makes it: its side's leaves, less the orders other reviews record.
-  const review = (tag, side, filtered = true) => makeSiteOrders({ engine, store: st, tag: () => tag, assetMeta: meta, fmtAtoms,
-    leaves: filtered ? reviewLeaves(side, () => recordedElsewhere(Object.keys(mem), (k) => st.getItem(k), W, tag), async () => personal) : side.leaves });
-  return { mem, st, runUser, review, db: (tag) => JSON.parse(mem['swk.siteorders.' + tag]) };
+  const review = (tag, side, filtered = true) => makeSiteOrders({ engine, store: st, tag: () => tag, assetMeta: meta, fmtAtoms, list: async (o) => { listed.push(o.order); },
+    leaves: filtered ? reviewLeaves(side, () => recordedElsewhere(Object.keys(mem), (k) => st.getItem(k), W, tag), async () => typeof personal === 'function' ? personal() : personal, tag.includes('|site|') ? tag.split('|site|')[1] : null, () => JSON.parse(st.getItem('swk.siteorders.' + tag) || '{}')) : side.leaves });
+  return { mem, st, runUser, review, listed, db: (tag) => JSON.parse(mem['swk.siteorders.' + tag]) };
 }
 
 test('site B\'s interrupted placement never claims site A\'s resting order of the same amount', async () => {
@@ -127,4 +128,25 @@ for (const field of ['order', 'rested_by']) test(`interrupted placement excludes
   assert.deepEqual(Object.keys(unfiltered.db(tag).orders), ['mine'], 'identical order would be hijacked without filtering');
   // The personal order remains available to its owner.
   assert.equal((await w.runUser('orders'))[0].order, 'mine');
+});
+
+
+for (const personal of [[{ order: 'mine', origin: B }], [{ participation: 'mine' }], [null, { order: 'mine' }], () => { throw new Error('store unavailable'); }]) {
+  test('confirmed site order survives personal records and store failures: ' + JSON.stringify(personal), async () => {
+    const tag = siteTag(W, B);
+    const w = world({ ['swk.siteorders.' + tag]: { trades: {}, orders: { mine: rec(B, AA, 2, 'y') }, placing: {} } },
+      [libOrder('mine', AA, 2)], personal);
+    const review = w.review(tag, siteSide(B, w.runUser));
+    await review.follow();
+    assert.deepEqual(w.listed, ['mine']);
+    assert.deepEqual((await review.orders(B)).orders.map(o => o.order), ['mine']);
+    assert.ok((await review.quoteCancel({ order: 'mine' }, B)).id);
+  });
+}
+test('matching origin allows interrupted site order reconciliation', async () => {
+  const tag = siteTag(W, B);
+  const w = world({ ['swk.siteorders.' + tag]: { trades: {}, orders: {}, placing: { y: rec(B, AA, 2, 'y') } } },
+    [libOrder('mine', AA, 2)], [{ order: 'mine', origin: B }]);
+  await w.review(tag, siteSide(B, w.runUser)).orders(B);
+  assert.deepEqual(Object.keys(w.db(tag).orders), ['mine']);
 });

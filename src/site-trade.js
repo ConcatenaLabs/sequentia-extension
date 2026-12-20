@@ -121,7 +121,9 @@ function makeTrades(st, walletTag, tag, side) {
     engine, store: st, tag: () => tag,
     // The library's orders another review records are never this review's to take for a placement.
     leaves: reviewLeaves(side, () => recordedElsewhere(Object.keys(mem || {}), (k) => st.getItem(k), walletTag, tag),
-      async () => [...await personalOrders.orderRecords(), ...await personalResting.records()]),
+      async () => [...await personalOrders.orderRecords(), ...await personalResting.records()],
+      tag === walletTag ? null : tag.slice(siteTag(walletTag, '').length),
+      () => { try { return JSON.parse(st.getItem('swk.siteorders.' + tag) || '{}'); } catch { return {}; } }),
     assetMeta: (h) => A.assetMeta(h),
     fmtAtoms: (atoms, p) => fmtAtoms(atoms, p),
     log: (...a) => console.log(...a),
