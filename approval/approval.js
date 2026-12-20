@@ -32,6 +32,7 @@ const TITLES = {
   openampSignSupervision: 'Authorize this as the asset\u2019s issuer?',
   signContractSpend: 'Sign this contract spend?',
   signContractStatement: 'Sign a statement with your contract key?',
+  prepareCoins: 'Get coins ready for this site?',
   prepareBtcSend: 'Sign a Bitcoin payment for this site?',
   signBtcTaproot: 'Sign an unreadable Bitcoin digest?',
   requestLeafReceive: 'Hand out a receive request for leaves?',

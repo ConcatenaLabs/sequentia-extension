@@ -28,6 +28,8 @@ import { ORDER_FEATURES } from './market-plan.js';
 import { requestApproval } from './approvals.js';
 import { approvalLines } from './psetscope.js';
 import { isAllowedDappOrigin } from './origin.js';
+import { prepareCoins as prepareCoinsFor } from './prepare-coins.js';
+import { MOVE_WAIT_MS, KEEP_ON_CHAIN_MS } from './confidential-send.js';
 
 // ---- pending approvals (src/approvals.js) ----
 export { pendingApproval, anyPendingApproval, decideApproval, approvalTabClosed, originGone } from './approvals.js';
@@ -98,6 +100,56 @@ function sanitizeSiteNote(raw) {
   return cps.length > 200 ? cps.slice(0, 200).join('') + '\u2026' : cleaned;
 }
 
+
+// ---- prepareCoins: the wallet's parts (src/prepare-coins.js) ----
+// Written for a person who never sees the word for where the rest is kept: coins, the wallet's own
+// address, and a fee.
+function prepareCoinsDeps(origin) {
+  const quotes = new Map();
+  const word = (atoms, hex) => {
+    const m = A.assetMeta(hex);
+    return engine.fmt(String(atoms), hex) + ' ' + (m.ticker && m.ticker !== '?' ? m.ticker : hex.slice(0, 12) + '\u2026');
+  };
+  let own = null;
+  const ownAddress = () => (own ||= engine.freshAddress());
+  const movable = async () => (await leaves.mode()) === 'user' && !!(await leaves.config().catch(() => null));
+  return {
+    onchain: async (asset) => await leaves.onchainLess(asset, engine.availableFor(asset), engine.seqTxHeld).catch(() => engine.availableFor(asset)),
+    quote: async (asset, atoms) => {
+      if (!(await movable())) return null;
+      let q;
+      try { q = await leaves.runUser('offboard_quote', { asset, amount: String(atoms), address: ownAddress() }, { person: true, origin }); }
+      catch (e) { console.warn('[prepareCoins] quote:', e.message); throw new Error('These coins cannot be made ready just now. Nothing has moved: try again in a moment.'); }
+      quotes.set(asset, q);
+      return { fee: q && q.fee ? { asset: q.fee.asset || asset, atoms: q.fee.amount } : null };
+    },
+    short: (asset, atoms) => 'Not enough of these coins are on the chain: ' + word(atoms, asset) + ' short.',
+    approve: ({ shortfalls, site }) => requestApproval(site, 'prepareCoins', {
+      text: site + ' needs these coins ready to use. They are moved to your wallet\u2019s own address, and stay yours.',
+      deltas: [],
+      rows: [...shortfalls.flatMap((s) => [['Move', word(s.atoms, s.asset)], ...(s.fee ? [['Fee', word(s.fee.atoms, s.fee.asset)]] : [])]), ['Asked by', site]],
+      detail: 'Nothing moves unless you approve, and only the amounts and fees shown.',
+    }, async () => true),
+    move: async (asset, atoms) => {
+      await ensureOpenOrThrow();
+      await leaves.hostOp('defaults', { on: true, quietUntil: Date.now() + MOVE_WAIT_MS + KEEP_ON_CHAIN_MS }).catch(() => {});
+      try { await leaves.runUser('offboard', { asset, amount: String(atoms), address: ownAddress(), shown: quotes.get(asset) }); }
+      catch (e) { console.warn('[prepareCoins] move:', e.message); throw new Error('These coins could not be made ready. Nothing was spent: try again in a moment.'); }
+    },
+    wait: async (needs) => {
+      const until = Date.now() + MOVE_WAIT_MS;
+      for (;;) {
+        await engine.sync().catch(() => {});
+        let ok = true;
+        for (const n of needs) if (BigInt(await leaves.onchainLess(n.asset, engine.availableFor(n.asset), engine.seqTxHeld).catch(() => engine.availableFor(n.asset))) < n.atoms) ok = false;
+        if (ok) return;
+        if (Date.now() > until) throw new Error('The coins are on their way but have not arrived yet: ask again in a few minutes.');
+        await new Promise((r) => setTimeout(r, 10_000));
+      }
+    },
+  };
+}
+
 // ---- the method table ----
 export async function handleDappRequest(origin, method, params = {}) {
   if (!isAllowedDappOrigin(origin)) throw new Error('bad origin');
@@ -111,7 +163,7 @@ export async function handleDappRequest(origin, method, params = {}) {
         methods: ['connect', 'getAccounts', 'getNetwork', 'getBalances', 'getAddress',
           'signPset', 'signMessage', 'signStakerMessage', 'getStakerPublicKey',
           'broadcast', 'createInvoice', 'payInvoice',
-          'getUtxos', 'lnChannels', 'lnRequestInbound', 'dexFillOnchain', 'dexSwapLn', 'dexJobResult', 'dexMarketOrder', 'dexPlaceLimit', 'placeOrder', 'getOrders', 'cancelOrder', 'getBtcPublicKey', 'getBtcAddress', 'signBtcTaproot', 'prepareBtcSend',
+          'getUtxos', 'prepareCoins', 'lnChannels', 'lnRequestInbound', 'dexFillOnchain', 'dexSwapLn', 'dexJobResult', 'dexMarketOrder', 'dexPlaceLimit', 'placeOrder', 'getOrders', 'cancelOrder', 'getBtcPublicKey', 'getBtcAddress', 'signBtcTaproot', 'prepareBtcSend',
           'openampGetIdentity', 'openampSignTagged', 'openampSignSpend', 'openampSignSupervision',
           'signContractSpend', 'getContractKey', 'signContractStatement', 'getWalletMode', 'getLeafBalances', 'getLeafAddress', 'requestLeafReceive', 'sendLeaves',
           'boardLeaves', 'exitLeaf', 'getLeafOperator', 'takeOrder', 'getLeafTakes', 'placeOrderFromLeaves', 'getLeafOrders',
@@ -205,6 +257,14 @@ export async function handleDappRequest(origin, method, params = {}) {
       let utxos = engine.utxosSerialized();
       if (params.asset) utxos = utxos.filter((u) => u.asset === params.asset);
       return { utxos };
+    }
+
+    case 'prepareCoins': {
+      // Coins on the chain in the clear, for a transaction the site composes from getUtxos. Nothing
+      // moves without the person's approval; what the chain holds already is answered at once.
+      await requireUnlockedAndConnected(origin);
+      await engine.syncIfStale();
+      return await prepareCoinsFor(params && params.coins, origin, prepareCoinsDeps(origin));
     }
 
     case 'lnChannels': {
