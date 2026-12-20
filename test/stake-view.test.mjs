@@ -392,3 +392,10 @@ test('popup treats STAKE_WORDS.joinFamiliesApart as shared step text and attache
     assert.equal(!!findById(els.stakeMsg, 'btnSendAllHome'), expectWayOut, `stakeJoinAgain way-out button for: ${errMsg}`);
   }
 });
+
+test('extension retains both stake locks; bonding is owned by the web wallet', () => {
+  // This checkout exposes delegation, discovery and unbonding, not a bond creator.
+  assert.equal(TIME_CSV, (1 << 22) | 2532);
+  assert.match(lockWords(TIME_CSV), /about 15 days/);
+  assert.match(lockWords(HEIGHT_CSV), /about 30 days \(43,200 blocks\)/);
+});
