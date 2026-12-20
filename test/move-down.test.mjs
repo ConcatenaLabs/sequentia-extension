@@ -2,7 +2,6 @@
 // refusal, and is sized for its own fee (the web wallet's arkHoldTick).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createMoveDown, MOVE_DOWN_EVERY_MS } from '../src/move-down.js';
 import { moveRetryMs, moveOutSats } from '../vendor/ark-limits.js';
 
@@ -167,10 +166,105 @@ test('backoff: a wallet switch and a close reset it', async () => {
   assert.deepEqual(r.mover.state(), { fails: 0, nextAt: 0, personAt: 0 });
 });
 
-test('wired: default mode builds the guard, marks BTC plans and clears them on stop', () => {
-  const dm = readFileSync(new URL('../src/default-mode.js', import.meta.url), 'utf8');
-  assert.match(dm, /createMoveDown\(/);
-  assert.match(dm, /if \(v\.btc\) plans\.delete\(k\)/);
-  assert.match(dm, /plans\.get\(r\.id\)\.btc = true/);
-  assert.match(dm, /finally \{ if \(p\.btc\) mover\.notePerson\(\); \}/);
+function deferred() { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); return { p, res, rej }; }
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('single flight: two simultaneous calls make at most one move', async () => {
+  const r = rig();
+  const [a, b] = await quiet(() => Promise.all([r.mover.moveDownSoon(), r.mover.moveDownSoon()]));
+  assert.equal(r.sends.length, 1);
+  assert.equal([a, b].filter(Boolean).length, 1);
+});
+
+test('reset while a quote is slow: the stale move sends nothing and leaves the new session alone', async () => {
+  const r = rig();
+  const gate = deferred();
+  const host = r.mover; void host;
+  const slow = createMoveDown({
+    now: () => r.t, isDefault: async () => true, arkOpen: async () => true, tag: async () => 'w1',
+    over: async () => 100_000n, reviewing: () => false, address: async () => 'a', afterMove: async () => {},
+    host: async (op, a) => {
+      if (op === 'quote') { r.quotes.push(a); await gate.p; return { fee: 1n }; }
+      if (op === 'max') return 10n ** 9n;
+      r.sends.push(a); return { txid: 't' };
+    },
+  });
+  const first = quiet(() => slow.moveDownSoon());
+  await tick(); await tick();
+  slow.reset();
+  gate.res();
+  assert.equal(await first, null);
+  assert.equal(r.sends.length, 0, 'the stale move is cancelled');
+  assert.deepEqual(slow.state(), { fails: 0, nextAt: 0, personAt: 0 });
+});
+
+test('reset: a stale failure does not clobber the new session\'s lock or backoff', async () => {
+  const r = rig();
+  const gate = deferred();
+  let n = 0;
+  const m = createMoveDown({
+    now: () => r.t, isDefault: async () => true, arkOpen: async () => true, tag: async () => 'w1',
+    over: async () => 100_000n, reviewing: () => false, address: async () => 'a', afterMove: async () => {},
+    host: async (op) => {
+      if (op === 'quote') { if (n++ === 0) { await gate.p; throw new Error('old'); } return { fee: 1n }; }
+      if (op === 'max') return 10n ** 9n;
+      r.sends.push(op); return { txid: 't' };
+    },
+  });
+  const old = quiet(() => m.moveDownSoon());
+  await tick(); await tick();
+  m.reset();
+  const fresh = quiet(() => m.moveDownSoon());     // the new session takes the lock
+  await tick(); await tick();
+  gate.res();
+  await old;
+  assert.equal(m.state().fails, 0, 'the old failure is not counted');
+  assert.equal(m.state().nextAt, 0);
+  assert.ok(await fresh, 'the new session moves');
+  assert.equal(r.sends.length, 1);
+});
+
+test('duringPayment: a payment longer than a minute blocks the move for all of it and a minute after (even if it throws)', async () => {
+  for (const fails of [false, true]) {
+    const r = rig();
+    const gate = deferred();
+    const pay = r.mover.duringPayment(async () => { await gate.p; if (fails) throw new Error('boom'); }).catch(() => {});
+    for (const dt of [30_000, 30_000, 30_000]) {   // 90 s in all
+      r.t += dt;
+      assert.equal(await r.mover.moveDownSoon(), null, 'blocked while in flight');
+    }
+    assert.equal(r.quotes.length, 0);
+    gate.res(); await pay;
+    r.t += 59_000;
+    assert.equal(await r.mover.moveDownSoon(), null, 'blocked within the minute after');
+    r.t += 2_000;
+    assert.ok(await quiet(() => r.mover.moveDownSoon()), 'allowed after');
+  }
+});
+
+test('duringPayment: overlapping payments block until both end, and a minute more', async () => {
+  const r = rig();
+  const g1 = deferred(), g2 = deferred();
+  const p1 = r.mover.duringPayment(() => g1.p), p2 = r.mover.duringPayment(() => g2.p);
+  r.t += 5 * MIN;
+  g1.res(); await p1;
+  r.t += 5 * MIN;
+  assert.equal(await r.mover.moveDownSoon(), null, 'one still runs');
+  g2.res(); await p2;
+  r.t += 59_000;
+  assert.equal(await r.mover.moveDownSoon(), null);
+  r.t += 2_000;
+  assert.ok(await quiet(() => r.mover.moveDownSoon()));
+  assert.equal(r.quotes.length, 1);
+});
+
+test('quote fee: missing or negative is a refusal, not a move of the unreduced amount', async () => {
+  for (const fee of [undefined, null, -1n, 'x']) {
+    const r = rig();
+    r.fee = fee;
+    assert.equal(await quiet(() => r.mover.moveDownSoon()), null);
+    assert.equal(r.sends.length, 0);
+    assert.equal(r.mover.state().fails, 1);
+    assert.ok(r.mover.state().nextAt > r.t);
+  }
 });

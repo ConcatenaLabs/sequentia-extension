@@ -444,7 +444,7 @@ async function prepareSend({ rows, feeAsset, feeRate }) {
   const kind = [...kinds][0];
   if (kind === 'btc') {
     if (rows.length !== 1) throw new Error('one recipient per Bitcoin transaction');
-    const r = await engine.prepareBtcSend(rows[0].addr, rows[0].amtS, feeRate);
+    const r = await dm.duringPayment(() => engine.prepareBtcSend(rows[0].addr, rows[0].amtS, feeRate));
     return { ...r, kind: 'btc' };
   }
   if (kind === 'oamp') {
@@ -461,7 +461,7 @@ async function prepareSend({ rows, feeAsset, feeRate }) {
 
 async function confirmSend({ id, kind }) {
   if (kind === 'oamp') return await openamp.completeTransfer(id);
-  const r = await engine.confirmSend(id);
+  const r = kind === 'btc' ? await dm.duringPayment(() => engine.confirmSend(id)) : await engine.confirmSend(id);
   dm.noteOwnPayment(r.chain);
   return r;
 }
@@ -663,7 +663,7 @@ const uiMethods = {
     return { assets: priced.map((h) => ({ hex: h, ticker: A.assetMeta(h).ticker })) };
   },
   'lnInvoice': async ({ kind, amount, memo }) => await ln.createInvoice({ kind, atoms: amount, memo }),
-  'lnPay': async ({ kind, bolt11 }) => await ln.payInvoice({ kind, bolt11 }),
+  'lnPay': async ({ kind, bolt11 }) => (kind === 'BTC' ? await dm.duringPayment(() => ln.payInvoice({ kind, bolt11 })) : await ln.payInvoice({ kind, bolt11 })),
   'lnMove': async ({ kind, amount }) => await ln.moveToLightning({ kind, atoms: amount }),
   'lnClose': async ({ kind }) => await ln.closeToChain({ kind }),
   // --- the wallet's mode, and leaves (developer mode) ---

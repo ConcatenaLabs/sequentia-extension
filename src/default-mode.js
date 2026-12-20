@@ -172,6 +172,8 @@ const mover = createMoveDown({
   afterMove: () => { engine.sync().catch(() => {}); },
 });
 export const moveDownSoon = () => mover.moveDownSoon();
+// Runs a BTC prepare or send so the move down stays off for as long as it takes (#166).
+export const duringPayment = (fn) => mover.duringPayment(fn);
 // Whether a BTC payment is under review: a plan kept for it, not yet confirmed, dropped or lapsed.
 function btcReviewing() {
   for (const [k, v] of plans) {
@@ -803,12 +805,11 @@ async function confidentialReview({ address, asset, atoms, amt, margin, onchain,
 // A BTC payment under review holds the move down off (#166); its plan is marked, and ends the
 // hold when confirmed (confirmSend) or when preparing it fails, a minute later.
 async function prepareBtc(text, amtS) {
-  mover.notePerson();
-  try {
+  return await mover.duringPayment(async () => {
     const r = await prepareBtcPlan(text, amtS);
     if (r && r.id && plans.has(r.id)) plans.get(r.id).btc = true;
     return r;
-  } finally { mover.notePerson(); }
+  });
 }
 async function prepareBtcPlan(text, amtS) {
   let d = destination(text, (s) => decodeBolt11(s));
@@ -879,9 +880,12 @@ async function prepareBtcPlan(text, amtS) {
 // -> { text }
 export async function confirmSend({ id }) {
   const p = plans.get(id);
+  if (p && p.btc) return await mover.duringPayment(() => confirmSendPlan(id, p));
+  return await confirmSendPlan(id, p);
+}
+async function confirmSendPlan(id, p) {
   if (!p) throw new Error('This review expired; review the payment again.');
   plans.delete(id);
-  if (p.btc) mover.notePerson();
   const t0 = Date.now();
   const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
   try {
@@ -927,7 +931,7 @@ export async function confirmSend({ id }) {
     throw new Error('unknown payment');
   } catch (e) {
     throw userRefusal(e);
-  } finally { if (p.btc) mover.notePerson(); }
+  }
 }
 
 // ---- removing the wallet ----
