@@ -147,7 +147,7 @@ function fakeIo() {
 
 test('#158: refresh merges into the cache and binds it to the wallet', async () => {
   const io = fakeIo();
-  io.store.set(KEY, { v: prev, at: 1, tag: 'w1' });
+  io.store.set(cacheKey('w1'), { v: prev, at: 1, tag: 'w1' });
   const v = await refresh({ io, tagNow: async () => 'w1', now: () => 99,
     summarize: async () => ({ deployed: true, perKind: {}, unanswered: [A, B] }) });
   assert.equal(v.perKind.BTC.units, '500');
@@ -156,19 +156,19 @@ test('#158: refresh merges into the cache and binds it to the wallet', async () 
 
 test('#158: another wallet\'s cache is not read, and a read that outlives its wallet writes nothing', async () => {
   const io = fakeIo();
-  io.store.set(KEY, { v: prev, at: 1, tag: 'w1' });
+  io.store.set(cacheKey('w1'), { v: prev, at: 1, tag: 'w1' });
   assert.equal(await readCache(io.get, 'w2'), null);
   let tag = 'w2';
   await refresh({ io, tagNow: async () => tag, summarize: async () => { tag = 'w3'; return { deployed: true, perKind: {}, unanswered: [] }; } });
-  assert.deepEqual(io.store.get(KEY).v, prev);   // untouched
+  assert.deepEqual(io.store.get(cacheKey('w1')).v, prev);   // untouched
   await clearCache(io.del);
-  assert.equal(io.store.has(KEY), false);
+  assert.deepEqual(io.store.get(cacheKey('w1')).v, prev);
 });
 
 test('#158: the cache is cleared on lock and removal, and refreshed when a swap settles', () => {
   const b = src('background.js');
-  assert.match(b, /async function doLock\(\) \{\n  await lnCache\.clearCache[^\n]*\n  await vaultLock\(\);\n  await lnCache\.clearCache/);
-  assert.match(b, /await vaultDestroy\(password\);\n    await lnCache\.clearCache/);
+  assert.match(b, /async function doLock\(\) \{\n  lnCache\.invalidate[^\n]*\n  await vaultLock\(\);\n  lnCache\.invalidate/);
+  assert.match(b, /await vaultDestroy\(password\);\n    await lnCache\.wipe/);
   assert.match(b, /oln-done'\) \{[^\n]*refreshLnAfterSwap\(msg\.job\)\.catch/);
   assert.match(b, /if \(!rec \|\| !rec\.done \|\| !rec\.ok\) return;/);
 });
@@ -218,18 +218,18 @@ test('#158: a node the service omitted did not answer; one it listed with no cha
 
 test('#158: a read in flight when the wallet locks does not repopulate the cache', async () => {
   const io = fakeIo();
-  io.store.set(KEY, { v: prev, at: 1, tag: 'w1' });
+  io.store.set(cacheKey('w1'), { v: prev, at: 1, tag: 'w1' });
   let open = true, release;
   const gate = new Promise((r) => { release = r; });
   const p = refresh({ io, tagNow: async () => 'w1', isOpen: () => open, summarize: async () => { await gate; return { deployed: true, perKind: {}, unanswered: [] }; } });
   open = false; await clearCache(io.del);      // lock: the persisted tag still reads 'w1'
   release(); await p;
-  assert.equal(io.store.has(KEY), false);
+  assert.deepEqual(io.store.get(cacheKey('w1')).v, prev);
   // the epoch alone stops it too, even where isOpen cannot tell
   let rel2; const g2 = new Promise((r) => { rel2 = r; });
   const p2 = refresh({ io, tagNow: async () => 'w1', summarize: async () => { await g2; return { deployed: true, perKind: {}, unanswered: [] }; } });
   await clearCache(io.del); rel2(); await p2;
-  assert.equal(io.store.has(KEY), false);
+  assert.deepEqual(io.store.get(cacheKey('w1')).v, prev);
   const b = src('background.js');
   assert.match(b, /isOpen: lnWalletOpen/);
 });

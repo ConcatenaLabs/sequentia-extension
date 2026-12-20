@@ -77,6 +77,14 @@ export async function readCache(get, tag) {
 // Bumped by every clear (lock, switch, removal): a read that began before one is not for the
 // wallet that follows, nor for the one that was locked.
 let epoch = 0;
+let wipeEpoch = 0;
+export function invalidate() { epoch++; }
+export async function wipe(del, tag) {
+  invalidate();
+  wipeEpoch++;
+  await del(KEY);
+  if (tag) await del(cacheKey(tag));
+}
 // Reads are numbered as they begin; a read never overwrites what a later-started one has written.
 let started = 0;
 let applied = 0;
@@ -92,7 +100,7 @@ export function clearCache(del) {
 //   summarize(): the live summary   tagNow(): the current wallet's tag
 //   isOpen(): whether a wallet is open and unlocked now (default: yes)
 export async function refresh({ io, summarize, tagNow, isOpen = () => true, now = Date.now }) {
-  const ep = epoch, seq = ++started;
+  const ep = epoch, wp = wipeEpoch, seq = ++started;
   const tag = await tagNow();
   const before = await readCache(io.get, tag);
   const fresh = await summarize();
@@ -108,6 +116,7 @@ export async function refresh({ io, summarize, tagNow, isOpen = () => true, now 
   const v = mergeSummary(cached && cached.v, fresh);
   applied = seq;
   await io.set(cacheKey(tag), { v, at: now(), tag });
-  if (ep !== epoch) await Promise.resolve(io.del(cacheKey(tag))).catch(() => {});   // a clear raced the write
+  await io.del(KEY);
+  if (wp !== wipeEpoch) await Promise.resolve(io.del(cacheKey(tag))).catch(() => {});   // a clear raced the write
   return v;
 }

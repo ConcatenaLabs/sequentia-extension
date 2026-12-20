@@ -24,6 +24,7 @@ import { BASE, ESPLORA, USER_PAIRS_URL, LEAF_MAKERS } from './config.js';
 import { stGet, stSet, fmtAtoms } from './util.js';
 import * as personalOrders from './leaf-orders.js';
 import * as personalResting from './leaf-resting.js';
+import * as lnCache from './ln-sum-cache.js';
 import { walletTag } from './mode.js';
 import * as engineMod from './engine.js';
 import { servedPairs, supervisedAssets } from './leaf-profiles.js';
@@ -235,7 +236,7 @@ export async function figures(bal, developer) {
   const sum = (await leaves.leafSum().catch(() => null)) || {};
   const leafPer = sum.perAsset || {};
   const ark = (await dm.arkSum().catch(() => null)) || null;
-  const lnKept = await stGet('local', 'ext.lnSum').catch(() => null);
+  const lnKept = await lnCache.readCache((key) => stGet('local', key), await walletTag());
   const lnPer = (lnKept && lnKept.v && lnKept.v.perKind) || {};
   const keys = new Set(['BTC', ...Object.keys(bal.seq || {}), ...Object.keys(leafPer), ...Object.keys(lnPer)]);
   const total = {}, arriving = {}, byPlace = {};

@@ -88,7 +88,7 @@ async function start({ mnemonic, tag }) {
     makeWorker: () => new Worker(new URL('./btc-ark/worker.js', import.meta.url), { type: 'module' }),
     mnemonic: () => A.phrase, config,
     decode: (s) => decodeBolt11(s),
-    onChange: (f) => { if (A.fp === fp && A.ark?.isOpen()) emit('arkBalance', { ...figuresWire(f), tag }); },
+    onChange: (f) => { if (A.fp === fp && A.ark?.isOpen()) emit('arkBalance', { ...figuresWire(f), tag: A.tag }); },
     log: (...a) => console.info(...a),
     fmt: fmtBtc8,
     store: { get: (k) => localStorage.getItem(k + '.' + fp), set: (k, v) => v == null ? localStorage.removeItem(k + '.' + fp) : localStorage.setItem(k + '.' + fp, v) },
