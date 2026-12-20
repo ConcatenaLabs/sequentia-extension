@@ -1,3 +1,4 @@
+import { instantBudgetRefusal } from './deferred-leaf.js';
 // DEFAULT MODE: what the wallet decides by itself, so that a person never takes a step, sees a
 // choice or reads a word about how value moves. The contract is the web wallet's
 // docs/DEFAULT_MODE.md; the words and the route rules are the web wallet's own modules
@@ -320,9 +321,10 @@ export async function receiveCode({ sats = null, asset = 'BTC', amount = null, f
     const text = nameQrText(nm.address);
     return { code: text, shown: nm.display || text, nameText: nm.display || nm.address, qr: qr(text), isCode: true, isName: true, named: true };
   }
+  let instantBudget = false;
   let sequentia = null, ark = null, lightning = null, lnurl = null, btcAmount = null, invoiceHash = null, invoiceKind = null;
   const open = await leafOpen();
-  if (open) { try { sequentia = (await leafCode(fresh)).text; } catch (e) { console.warn('[default] receive request:', e.message); } }
+  if (open) { try { sequentia = (await leafCode(fresh)).text; } catch (e) { instantBudget = instantBudgetRefusal(e); console.warn('[default] receive request:', e.message); } }
   if (kind === 'BTC' && n > 0n) btcAmount = fmtAtoms(n, 8);
   // An amount of the band's `direct` or more goes to the address: the code then carries neither the
   // ark's address nor an invoice. Nor does it carry an invoice for more than the operator takes in
@@ -353,7 +355,7 @@ export async function receiveCode({ sats = null, asset = 'BTC', amount = null, f
     } catch (e) { console.warn('[default] no invoice in the asset for the code:', e.message); }
   }
   const nameText = named ? nm.display || nm.address : null;
-  if (!sequentia) return { code: address, qr: qr(address), isCode: false, named, nameText };
+  if (!sequentia) return { code: address, qr: qr(address), isCode: false, named, nameText, ...(instantBudget ? { instantBudget: true } : {}) };
   const code = buildPayCode({ address, ark, sequentia, amount: btcAmount, lightning, lnurl });
   return { code, qr: qr(code), isCode: true, invoiceHash, invoiceKind, named, nameText };
 }

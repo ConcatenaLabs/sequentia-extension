@@ -1,3 +1,4 @@
+import { BUDGET_RECEIVE_LINE } from './deferred-leaf.js';
 // What default mode's Receive shows around the picture, from the service worker's answer
 // (src/default-mode.js receiveCode): the web wallet's words (docs/DEFAULT_MODE.md, Receive),
 // never rewritten here. The card is the picture, one line and Copy; with a payment name and no
@@ -24,6 +25,7 @@ export function receiveView(r, { full = false, conf = false, amount = false } = 
   const named = !!(r && r.named) && !conf;
   let line = DEFAULT_WORDS.receiveLine;
   if (conf) line = DEFAULT_WORDS.receiveTipConf;
+  else if (r?.instantBudget) line = BUDGET_RECEIVE_LINE;
   else if (full && named) line = NAME_WORDS.fullTip;
   else if (!r) line = DEFAULT_WORDS.receiveWait;
   return {

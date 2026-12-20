@@ -1,3 +1,4 @@
+import { deferredLeaf, instantBudgetRefusal } from './src/deferred-leaf.js';
 // The leaf wallet's host in the offscreen document.
 //
 // The leaf wallet is the operator's wallet library compiled to wasm (leaves/pkg),
@@ -155,7 +156,13 @@ function errorOf(e) {
 // opens again at the next request (the service worker's ensureRunning).
 const HUNG_MS = 10 * 60_000;
 const Q = createQueue({
-  send: (op, args) => post(op, args),
+  send: (op, args) => {
+    if (op === 'deferred') {
+      if (args.generation !== walletGeneration || !S.open) return null;
+      return post('run', { command: args.command, args: {} });
+    }
+    return post(op, args);
+  },
   hungAfter: () => HUNG_MS,
   onHung: ({ op, args, ms }) => {
     console.warn(`[leaves] the library did not answer ${op === 'run' ? args.command : op} in ${Math.round(ms / 1000)} s: the leaf wallet is started again`);
@@ -255,6 +262,13 @@ function ensureWorker() {
 // The host's own commands (its scheduled pass, the reads that show a payment, a sync's reads) go at
 // PASS, before what the rest of the wallet asks (UPKEEP): a pass waits at most for the one command
 // running, so it ends. Each command of a pass is counted against its bound (passOver).
+let walletGeneration = 0;
+const deferLeaf = deferredLeaf({
+  current: () => walletGeneration,
+  send: (command, generation) => call('deferred', { command, generation }, UPKEEP),
+  failed: e => console.warn('[leaves] background upkeep:', e?.message || e),
+});
+
 function call(op, args = {}, prio = PASS, opts) {
   // `aside`: the host's own command that is no step of the pass (the reads after a command that moves
   // coins), counted against no pass's bound.
@@ -464,6 +478,7 @@ async function syncStep(op, args) {
 }
 async function syncOnce(by, args) {
   const t0 = Date.now();
+  const generation = walletGeneration;
   let v;
   // Every sync is an attempt at the catch-up a wait holds, one that throws too.
   try { v = await syncStep('run', { command: 'sync', args }); } catch (e) { setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
@@ -507,6 +522,7 @@ async function syncOnce(by, args) {
   reportTakes();
   await readChannels(S.syncPrio, (op, a) => syncStep(op, a));
   await reportBalance(S.syncPrio, (op, a) => syncStep(op, a));
+  if (args.deposits === false) deferLeaf('deposits', generation);
   return v;
 }
 
@@ -1031,6 +1047,7 @@ async function tick() {
 // sharing it scans: a read refused for that alone is asked again, a little later. A
 // command that signs or moves anything is never repeated here; the caller sees the refusal.
 async function runCommand(command, cargs, prio = PASS, opts) {
+  const generation = walletGeneration;
   S.running++;
   try {
     for (let i = 0; ; i++) {
@@ -1040,6 +1057,7 @@ async function runCommand(command, cargs, prio = PASS, opts) {
         // the faucet's five assets): what it received is given up at the next turn, not after the
         // refresh's usual two minutes, so room comes back sooner (faucet#30).
         if (holdingRefusal(e)) S.refreshedAt = 0;
+        if (command === 'receive' && instantBudgetRefusal(e)) deferLeaf('refresh_received', generation);
         if (!(READS.has(command) || command === 'sync') || i >= 8 || !SCAN_BUSY.test(String((e && e.message) || e))) throw e;
         await new Promise((r) => setTimeout(r, 750 * (i + 1)));
       }
@@ -1113,6 +1131,7 @@ async function start(args) {
   // is kept to tell.
   const fp = await fingerprint(args.mnemonic);
   if (S.open && S.fp === fp && !args.config) return { created: false, info: null };
+  walletGeneration++;
   const has = await call('exists', { mnemonic: args.mnemonic });
   let info = null;
   if (has) {
@@ -1294,6 +1313,7 @@ async function handle(op, args) {
       return { holdUntil: S.upkeepHoldUntil };
     }
     case 'stop':
+      walletGeneration++;
       clearTimeout(S.mailTimer);
       clearTimeout(S.chanTimer);
       if (S.open) console.info('[leaves] the leaf wallet is closed');
