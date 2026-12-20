@@ -29,6 +29,7 @@ import * as ln from './ln.js';
 import { BASE, ESPLORA, DEFAULT_FEERATE, EXCHANGE_RATE_SCALE } from './config.js';
 import { fmtAtoms, stGet, stSet } from './util.js';
 import { ensureOffscreen } from './offscreen-doc.js';
+import { withReason } from './swap-reason.js';
 
 const MOUNTS = {
   ln: BASE + '/seqob-pln',
@@ -497,7 +498,7 @@ export async function prepareLnSwap({ base, quote, offerId, takeAtoms }) {
       params: {
         phrase, base, counterKind, side,
         baseTicker: bm.ticker, counterTicker: qm.ticker,
-        recvAtoms: recvAtoms.toString(),
+        recvAtoms: recvAtoms.toString(), recvPrecision: recvPrec || 0,
         amountUnits: Number(q.takeAtoms) / Math.pow(10, bm.precision || 0),
         offerId: o.offer_id, makerPubkey: o.maker_pubkey,
         takeAtomsNum: q.whole ? null : Number(q.takeAtoms),
@@ -698,7 +699,7 @@ export async function jobResult(jobId) {
   if (jobId) {
     const key = 'ext.olnjob.' + String(jobId);
     const o = await chrome.storage.local.get(key);
-    return o[key] || { done: false };
+    return withReason(o[key]) || { done: false };
   }
   // No id: the newest job (a page that lost its jobId to a worker restart
   // can still recover the outcome).
@@ -708,7 +709,7 @@ export async function jobResult(jobId) {
     if (!k.startsWith('ext.olnjob.')) continue;
     if (!best || (v.at || 0) > (best.at || 0)) { best = v; bestKey = k; }
   }
-  return best ? { ...best, jobId: bestKey.slice('ext.olnjob.'.length) } : { done: false, none: true };
+  return best ? { ...withReason(best), jobId: bestKey.slice('ext.olnjob.'.length) } : { done: false, none: true };
 }
 
 // ---- PSET bip32-derivation stripping (verbatim from the proven web-wallet

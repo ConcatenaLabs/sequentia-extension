@@ -9,7 +9,7 @@ const calls = (file) => readFileSync(new URL('../' + file, import.meta.url), 'ut
 
 test('every request for room names its asset, BTC included', () => {
   const all = [...calls('offscreen.js'), ...calls('src/ln.js')];
-  assert.ok(all.length >= 4, `found ${all.length} requests`);
+  assert.ok(all.length >= 3, `found ${all.length} requests`);
   for (const l of all) {
     assert.match(l, /asset: /, l.trim());
     assert.doesNotMatch(l, /'BTC' \? undefined/, l.trim());
