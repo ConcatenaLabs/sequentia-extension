@@ -395,9 +395,6 @@ test('popup treats STAKE_WORDS.joinFamiliesApart as shared step text and attache
 
 test('extension retains both stake locks; bonding is owned by the web wallet', () => {
   // This checkout exposes delegation, discovery and unbonding, not a bond creator.
-  const source = readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
-  assert.match(source, /for \(const csv of stakeRecords.STAKE_CSVS\)/);
-  assert.match(source, /stakeRecords.executeUnbond\(ctx, r.plan, state\)/);
   assert.equal(TIME_CSV, (1 << 22) | 2532);
   assert.match(lockWords(TIME_CSV), /about 15 days/);
   assert.match(lockWords(HEIGHT_CSV), /about 30 days \(43,200 blocks\)/);

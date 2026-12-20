@@ -1,4 +1,4 @@
-import { deferredLeaf, instantBudgetRefusal } from './src/deferred-leaf.js';
+import { reserveRefresh, deferredLeaf, instantBudgetRefusal } from './src/deferred-leaf.js';
 // The leaf wallet's host in the offscreen document.
 //
 // The leaf wallet is the operator's wallet library compiled to wasm (leaves/pkg),
@@ -159,7 +159,7 @@ const Q = createQueue({
   send: (op, args) => {
     if (op === 'deferred') {
       if (args.generation !== walletGeneration || !S.open) return null;
-      return post('run', { command: args.command, args: {} });
+      return post('run', { command: args.command, args: { budget_ms: DEPOSIT_SLICE_MS } });
     }
     return post(op, args);
   },
@@ -262,9 +262,12 @@ function ensureWorker() {
 // The host's own commands (its scheduled pass, the reads that show a payment, a sync's reads) go at
 // PASS, before what the rest of the wallet asks (UPKEEP): a pass waits at most for the one command
 // running, so it ends. Each command of a pass is counted against its bound (passOver).
+const DEPOSIT_SLICE_MS = 100;
 let walletGeneration = 0;
 const deferLeaf = deferredLeaf({
   current: () => walletGeneration,
+  open: () => S.open,
+  complete: () => reportBalance(UPKEEP),
   send: (command, generation) => call('deferred', { command, generation }, UPKEEP),
   failed: e => console.warn('[leaves] background upkeep:', e?.message || e),
 });
@@ -482,6 +485,7 @@ async function syncOnce(by, args) {
   let v;
   // Every sync is an attempt at the catch-up a wait holds, one that throws too.
   try { v = await syncStep('run', { command: 'sync', args }); } catch (e) { setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
+  if (args.deposits === false) deferLeaf('deposits', generation);
   S.lastSyncValue = v;
   S.mailReadAt = S.mailReadEnd = Date.now();   // a sync reads the mailbox
   const r = (v && v.result) || {};
@@ -522,7 +526,6 @@ async function syncOnce(by, args) {
   reportTakes();
   await readChannels(S.syncPrio, (op, a) => syncStep(op, a));
   await reportBalance(S.syncPrio, (op, a) => syncStep(op, a));
-  if (args.deposits === false) deferLeaf('deposits', generation);
   return v;
 }
 
@@ -807,9 +810,7 @@ const REFRESH_EVERY_MS = 120_000;
 const REFRESH_RECEIVED = true;
 async function refreshReceived() {
   if (!REFRESH_RECEIVED) return;
-  if (!S.open || !S.defaultMode || Date.now() < S.quietUntil) return;
-  if (S.refreshedAt && Date.now() - S.refreshedAt < REFRESH_EVERY_MS) return;
-  S.refreshedAt = Date.now();
+  if (!reserveRefresh(S, Date.now(), REFRESH_EVERY_MS)) return;
   try {
     const v = await runCommand('refresh_received', {});
     const r = (v && v.result) || {};
@@ -1057,7 +1058,7 @@ async function runCommand(command, cargs, prio = PASS, opts) {
         // the faucet's five assets): what it received is given up at the next turn, not after the
         // refresh's usual two minutes, so room comes back sooner (faucet#30).
         if (holdingRefusal(e)) S.refreshedAt = 0;
-        if (command === 'receive' && instantBudgetRefusal(e)) deferLeaf('refresh_received', generation);
+        if (command === 'receive' && instantBudgetRefusal(e)) void refreshReceived();
         if (!(READS.has(command) || command === 'sync') || i >= 8 || !SCAN_BUSY.test(String((e && e.message) || e))) throw e;
         await new Promise((r) => setTimeout(r, 750 * (i + 1)));
       }
