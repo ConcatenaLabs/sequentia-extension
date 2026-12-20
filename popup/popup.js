@@ -2383,7 +2383,7 @@ function metaOf(h) {
   if (h === 'BTC') return { ticker: 'BTC', precision: 8 };
   const row = OV && OV.rows.find((r) => r.key === h);
   if (row) return { ticker: row.ticker, precision: row.precision };
-  return assetInfo[h] || { ticker: h.slice(0, 8), precision: 8 };
+  return assetInfo[h] || (OV && OV.registryAssets && OV.registryAssets[h]) || { ticker: h.slice(0, 8), precision: 8 };
 }
 // What the wallet holds of an asset to spend: its figure less what vests later, which no Max counts.
 function held(h) { const row = OV && OV.rows.find((r) => r.key === h); return row ? BigInt(row.total) - BigInt(row.vestingAtoms || 0) : 0n; }
@@ -2393,6 +2393,7 @@ function knownAssets() {
   const s = new Set(['BTC']);
   for (const r of (OV && OV.rows) || []) if (!r.restricted) s.add(r.key);
   for (const c of Object.values((pairs && pairs.chains) || {})) for (const p of c.pairs || []) { s.add(p.pay); s.add(p.receive); }
+  for (const h of Object.keys((OV && OV.registryAssets) || {})) s.add(h);
   return [...s].filter((a) => a === 'BTC' || /^[0-9a-f]{64}$/.test(a));
 }
 async function relayPairBook(base, quote) {

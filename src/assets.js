@@ -55,6 +55,11 @@ export async function loadRegistry() {
   } catch {}
 }
 
+// A detached metadata snapshot for asset pickers, including assets with no holdings or pairs.
+export function registryAssets() {
+  return Object.fromEntries(Object.keys(REGISTRY_ASSETS).map((hex) => [hex, { ...assetMeta(hex) }]));
+}
+
 export async function saveLabel(hex, info) {
   LABELS[hex] = info;
   await stSet('local', 'ext.assetLabels', LABELS);
