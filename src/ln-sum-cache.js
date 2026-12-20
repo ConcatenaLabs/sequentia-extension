@@ -7,6 +7,7 @@
 // zero included. The cache is bound to the wallet it was read for.
 
 export const KEY = 'ext.lnSum';
+export const cacheKey = (tag) => KEY + '.' + tag;
 export const MAX_AGE_MS = 60_000;
 
 const isObj = (o) => o && typeof o === 'object';
@@ -67,15 +68,23 @@ export function mergeSummary(prev, next) {
 
 // The cache as stored: { v, at, tag }. Another wallet's is no cache at all.
 export async function readCache(get, tag) {
-  const c = await get(KEY).catch(() => null);
+  const c = await get(cacheKey(tag)).catch(() => null) || await get(KEY).catch(() => null);
   if (!isObj(c) || !isObj(c.v)) return null;
-  if (c.tag !== undefined && tag !== undefined && c.tag !== tag) return null;
+  if (!tag || c.tag !== tag) return null;
   return c;
 }
 
 // Bumped by every clear (lock, switch, removal): a read that began before one is not for the
 // wallet that follows, nor for the one that was locked.
 let epoch = 0;
+let wipeEpoch = 0;
+export function invalidate() { epoch++; }
+export async function wipe(del, tag) {
+  invalidate();
+  wipeEpoch++;
+  await del(KEY);
+  if (tag) await del(cacheKey(tag));
+}
 // Reads are numbered as they begin; a read never overwrites what a later-started one has written.
 let started = 0;
 let applied = 0;
@@ -91,7 +100,7 @@ export function clearCache(del) {
 //   summarize(): the live summary   tagNow(): the current wallet's tag
 //   isOpen(): whether a wallet is open and unlocked now (default: yes)
 export async function refresh({ io, summarize, tagNow, isOpen = () => true, now = Date.now }) {
-  const ep = epoch, seq = ++started;
+  const ep = epoch, wp = wipeEpoch, seq = ++started;
   const tag = await tagNow();
   const before = await readCache(io.get, tag);
   const fresh = await summarize();
@@ -106,7 +115,8 @@ export async function refresh({ io, summarize, tagNow, isOpen = () => true, now 
   }
   const v = mergeSummary(cached && cached.v, fresh);
   applied = seq;
-  await io.set(KEY, { v, at: now(), tag });
-  if (ep !== epoch) await Promise.resolve(io.del(KEY)).catch(() => {});   // a clear raced the write
+  await io.set(cacheKey(tag), { v, at: now(), tag });
+  await io.del(KEY);
+  if (wp !== wipeEpoch) await Promise.resolve(io.del(cacheKey(tag))).catch(() => {});   // a clear raced the write
   return v;
 }

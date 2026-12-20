@@ -95,5 +95,5 @@ test('wallet removal clears persisted room receipts only', async () => {
   await clearPaidRoomReceipts({ get: async () => ({ 'ext.paidRoom.n': {}, unrelated: 1 }), remove: async keys => { removed = keys; } });
   assert.deepEqual(removed, ['ext.paidRoom.n']);
   const src = await readFile(new URL('../background.js', import.meta.url), 'utf8');
-  assert.match(src, /await vaultDestroy\(password\);\s+await lnCache.clearCache\(lnIo.del\);\s+await clearPaidRoomReceipts\(chrome.storage.local\)/);
+  assert.match(src, /await vaultDestroy\(password\);\s+await lnCache.wipe\(lnIo.del, arkTag\);\s+await clearPaidRoomReceipts\(chrome.storage.local\)/);
 });

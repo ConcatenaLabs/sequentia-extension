@@ -189,9 +189,9 @@ async function afterUnlock() {
 }
 
 async function doLock() {
-  await lnCache.clearCache(lnIo.del);
+  lnCache.invalidate();
   await vaultLock();
-  await lnCache.clearCache(lnIo.del);
+  lnCache.invalidate();
   // No review outlives the lock: a confirm after it sends nothing.
   staking.dropAllReviews();
   engine.closeWallet();
@@ -430,6 +430,7 @@ async function overview({ withLn = false } = {}) {
   let totalRef = 0, anyPriced = false;
   for (const r of rows) if (r.refVal != null) { totalRef += r.refVal; anyPriced = true; }
 
+  if (!(await lnWalletOpen()) || await walletTagNow() !== lnTag) throw new Error('the wallet changed');
   return {
     rows,
     mode: walletMode,
@@ -493,7 +494,15 @@ const uiMethods = {
   'create': async ({ mnemonic, password }) => {
     await engine.validateMnemonic(mnemonic);
     await vaultCreate(mnemonic, password);
+    lnCache.invalidate();
+    staking.dropAllReviews();
+    await leaves.stop();
+    await dm.stopArk();
+    engine.closeWallet();
     await engine.openFromPhrase(mnemonic);
+    const newTag = await walletTagNow().catch(() => null);
+    await lnCache.wipe(lnIo.del, newTag).catch(() => {});
+    await dm.forgetWallet(newTag).catch(() => {});
     await afterUnlock();
     return { ok: true };
   },
@@ -761,14 +770,15 @@ const uiMethods = {
   'removeWallet': async ({ password }) => {
     await vaultUnlock(password);
     const tag = tagOf(engine.getWollet() ? engine.getWollet().descriptor().toString() : '');
+    const arkTag = tag || await walletTagNow().catch(() => null);
     // What the staking steps noted for this wallet's staking key goes with it.
     try { await engine.ensureOpen(); stakeRecordsLib.forgetStakeNotes(globalThis.localStorage, engine.getSigner().stakerPublicKey()); } catch {}
     await dm.closeWallets();
     engine.closeWallet();
     await vaultDestroy(password);
-    await lnCache.clearCache(lnIo.del);
+    await lnCache.wipe(lnIo.del, arkTag);
     await clearPaidRoomReceipts(chrome.storage.local);
-    await dm.forgetWallet(tag).catch(() => {});
+    await dm.forgetWallet(arkTag).catch(() => {});
     emitToAll('accountsChanged', { accounts: [] });
     return { ok: true };
   },
