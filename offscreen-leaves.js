@@ -233,7 +233,7 @@ function restartWorker(e) {
 
 function ensureWorker() {
   if (worker && !failed) return;
-  worker = new Worker(new URL('./leaves/worker.js', import.meta.url), { type: 'module' });
+  worker = new Worker(new URL('./src/leaf-worker.js', import.meta.url), { type: 'module' });
   failed = null;
   worker.onmessage = (ev) => {
     const m = ev.data || {};

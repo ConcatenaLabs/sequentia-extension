@@ -1,3 +1,4 @@
+import { NETWORK_REFUSAL } from './node-rpc-retry.js';
 // What an operator's profiles mean for what the wallet shows: pure rules over the leaf
 // wallet library's answers, shared by the offscreen host, the service worker, the popup
 // and the tests. The web wallet's leaves.js holds the same rules and the same words; the
@@ -95,6 +96,7 @@ export function holdingRefusal(e) {
 
 // A payment the operator's signer refuses for what it asks, which it would refuse again
 // however often it were asked (the server's `declined`): the library has put the coins back.
+export const NETWORK_UNKNOWN_REFUSAL = 'The network did not answer just now; check your balance and history before trying again.';
 export const DECLINED_REFUSAL = 'This payment was declined; nothing was sent.';
 // The operator declines what an out-of-date wallet asks (one that hands its forfeits over only
 // after a round is broadcast, to an operator building batches without a sweep), and says to
@@ -112,6 +114,9 @@ export function plainRefusal(e) {
   // A coin that has not vested (the operator's `vesting`): its date, plainly.
   const vested = vestingRefusal(e);
   if (vested) return withMessage(e, vested);
+  const message = String(e?.message || e || '');
+  if (message.includes(NETWORK_REFUSAL) || (/cannot reach the node/i.test(message) && /nothing moved/i.test(message))) return withMessage(e, NETWORK_REFUSAL);
+  if (/cannot reach the node|XMLHttpRequest|Failed to load/i.test(message)) return withMessage(e, NETWORK_UNKNOWN_REFUSAL);
   return e;
 }
 
