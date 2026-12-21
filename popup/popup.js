@@ -32,6 +32,7 @@ import { SPEED_WORDS } from '../vendor/speed-up.js';
 import { DROPPED_WORDS } from '../src/own-sends.js';
 import { FAUCET_WORDS, faucetLabel } from '../vendor/faucet-wallet.js';
 import { createEngine as createUserTrade } from '../vendor/user-trade.js';
+import { sendReviewFee } from '../src/send-review-fee.js';
 import { mountUserComposer } from '../vendor/user-composer.js';
 import { holdFollow, popupEngine, tradesKey } from '../src/trade-follow.js';
 import { walletStopped, isWalletStopped } from '../src/wallet-stopped.js';
@@ -711,7 +712,7 @@ function reviewModal(prep) {
     const meta = OV.rows.find((x) => x.key === rv.feeAssetHex);
     kv.push(['Fee paid in', rv.feeAssetHex === OV.policyHex ? 'tSEQ' : (meta ? meta.ticker : rv.feeAssetHex.slice(0, 8) + '…')]);
   }
-  if (rv.feeEst) kv.push(['Network fee (est.)', rv.feeEst + ' atoms']);
+  if (rv.feeEst != null && rv.feeEst !== '') kv.push(['Network fee (est.)', sendReviewFee(rv, OV, fmtAmount)]);
   for (const [k, v] of kv) {
     const d = el('div', 'kv'); d.appendChild(el('span', 'k', k)); d.appendChild(el('span', 'v', v)); c.appendChild(d);
   }

@@ -105,6 +105,7 @@ chrome.runtime.onConnect.addListener((port) => {
       })();
     });
     port.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
       const s = dappPorts.get(origin);
       if (s) { s.delete(port); if (!s.size) dappPorts.delete(origin); }
       // The site's last port gone (its tabs closed or navigated away): what it waits approval for
@@ -123,6 +124,7 @@ chrome.runtime.onConnect.addListener((port) => {
     leaves.tellInUse(true).catch(() => {});
     // The popup closed: its trades are followed from here on (src/bg-trades.js), at once.
     port.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
       uiPorts = Math.max(0, uiPorts - 1);
       if (!uiPorts) { leaves.tellInUse(false).catch(() => {}); bgTrades.kick('popup-closed'); }
     });
