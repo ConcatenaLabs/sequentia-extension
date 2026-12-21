@@ -335,12 +335,16 @@ async function doLock() {
   // First, before anything awaits: no trade of this wallet is followed, signed or handed over in the
   // background from this moment (src/bg-trades.js).
   bgTrades.stop('lock');
+  // The enclave identity, deposit and balance reads and verified contracts of this wallet go with
+  // the lock, before anything awaits: nothing of them is readable by whoever unlocks next.
+  openamp.resetOpenamp();
   lnCache.invalidate();
   await vaultLock();
   lnCache.invalidate();
   // No review outlives the lock: a confirm after it sends nothing.
   staking.dropAllReviews();
   engine.closeWallet();
+  openamp.resetOpenamp();
   await leaves.stop();
   await dm.stopArk();
   emitToAll('accountsChanged', { accounts: [] });
@@ -658,11 +662,14 @@ const uiMethods = {
     // Another wallet, made: nothing of the one before is followed from here on (a create refused
     // above leaves the open wallet as it was, its trades followed).
     bgTrades.stop('wallet');
+    openamp.resetOpenamp();
+    await openamp.clearTransferHistory().catch(() => {});
     lnCache.invalidate();
     staking.dropAllReviews();
     await leaves.stop();
     await dm.stopArk();
     engine.closeWallet();
+    openamp.resetOpenamp();
     await engine.openFromPhrase(mnemonic);
     const newTag = await walletTagNow().catch(() => null);
     await lnCache.wipe(lnIo.del, newTag).catch(() => {});
@@ -985,15 +992,18 @@ const uiMethods = {
   'removeWallet': async ({ password }) => {
     await vaultUnlock(password);
     bgTrades.stop('remove');
+    openamp.resetOpenamp();
     const tag = tagOf(engine.getWollet() ? engine.getWollet().descriptor().toString() : '');
     const arkTag = tag || await walletTagNow().catch(() => null);
     // What the staking steps noted for this wallet's staking key goes with it.
     try { await engine.ensureOpen(); stakeRecordsLib.forgetStakeNotes(globalThis.localStorage, engine.getSigner().stakerPublicKey()); } catch {}
     await dm.closeWallets();
     engine.closeWallet();
+    openamp.resetOpenamp();
     await vaultDestroy(password);
     await lnCache.wipe(lnIo.del, arkTag);
     await clearPaidRoomReceipts(chrome.storage.local);
+    await openamp.clearTransferHistory().catch(() => {});
     await dm.forgetWallet(arkTag).catch(() => {});
     emitToAll('accountsChanged', { accounts: [] });
     return { ok: true };

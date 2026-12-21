@@ -10,7 +10,9 @@
 // "oamp:<assetId>" to distinguish enclave transfers from on-chain sends.
 
 import { openampComputeAid, enclaveSighash, decodeEnclaveSpend, Address } from '../pkg/lwk_wasm.js';
-import { schnorr } from '../vendor/btc.js';
+import {
+  isDampAsset, oampDeriveEnclave, oampBuildEnclaveScript, verifyEnclave, verifyEnclaveAddress, makeVerifiedAssetCache,
+} from '../vendor/oamp-enclave.js';
 import { sha256 } from './btcsign.js';
 import { supervisionMessage, targetHash, PAUSE_TARGET } from './supervision.js';
 import { assertReadableSpendOutputs, summarizeSpendEffects } from './openamp-spend.js';
@@ -26,6 +28,10 @@ let oampBalances = {};      // assetId -> atoms (string)
 let oampLegacyBalances = {};
 let oampUser = null;
 let OAMP_LEGACY_AID = '';
+// Bumped whenever the identity above is dropped (lock, another wallet, removal). Every
+// async step captures it first and abandons its result when it moved, so a slow request
+// of the old wallet can never write its identity or balances back after the reset.
+let epoch = 0;
 
 A.registerOampAssets(() => oampAssets);
 
@@ -37,6 +43,41 @@ export function assets() { return oampAssets; }
 export function balancesMap() { return oampBalances; }
 export function legacyBalancesMap() { return oampLegacyBalances; }
 export function userRecord() { return oampUser; }
+
+// The explorer is the only trusted source of issuance facts (never the policy server).
+async function esploraJson(path) {
+  const r = await fetch(ESPLORA + path, { cache: 'no-store' });
+  if (!r.ok) throw new Error('explorer lookup failed: HTTP ' + r.status);
+  return r.json();
+}
+const newVerifiedCache = () => makeVerifiedAssetCache(
+  (id) => oampFetch('/v1/assets/' + encodeURIComponent(id)), esploraJson);
+let verifiedCache = newVerifiedCache();
+
+// The asset's policy key, issuer key and clawback flag as its on-chain issuance commits to them:
+// the contract is hashed, the hash is matched to the issuance input on the explorer, and the asset
+// id is re-derived from it. Anything the policy server says that disagrees is refused. The result
+// is the only source of those three fields; throws (fails closed) on a forged or unverifiable asset.
+export function verifiedAssetFor(assetId) {
+  const id = String(assetId || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(id)) return Promise.reject(new Error('asset must be a 32-byte asset id'));
+  return verifiedCache(id, OPENAMP);
+}
+
+// Drop everything cached for the wallet that was open: its enclave identity, deposit and balance
+// reads, verified-contract entries, and every review it had pending. Called the moment a wallet is
+// locked, replaced or removed, before anything awaits, so the next wallet starts from nothing.
+export function resetOpenamp() {
+  epoch++;
+  OAMP_AID = ''; OAMP_XONLY = ''; OAMP_LEGACY_AID = '';
+  oampAssets = {}; oampBalances = {}; oampLegacyBalances = {}; oampUser = null;
+  drafts.clear(); spends.clear(); supervisions.clear();
+  verifiedCache = newVerifiedCache();
+}
+// The wallet's local transfer log is per wallet too: it goes with the wallet that made it.
+export async function clearTransferHistory() { await stSet('local', 'ext.oampTransfers', []); }
+const stale = (ep) => ep !== epoch;
+const walletChanged = () => new Error('the wallet changed; try again');
 
 async function oampFetch(path, opts) {
   const r = await fetch(OPENAMP + path, opts);
@@ -50,9 +91,14 @@ async function oampFetch(path, opts) {
 // rest of the wallet.
 export async function oampInit() {
   const signer = getSigner();
-  if (!signer) { OAMP_AID = ''; return false; }
+  if (!signer) { resetOpenamp(); return false; }
+  let ep = epoch;
   try {
-    OAMP_XONLY = signer.openampXonlyPubkey();
+    const key = signer.openampXonlyPubkey();
+    // The identity kept is another wallet's: nothing of it survives into this one.
+    if (OAMP_XONLY && OAMP_XONLY !== key) resetOpenamp();
+    ep = epoch;
+    OAMP_XONLY = key;
     if (OAMP_XONLY.length !== 64) throw new Error('bad m/5/0 enclave key');
     const localAid = openampComputeAid([OAMP_XONLY]);
     const j = await oampFetch('/v1/users', {
@@ -60,6 +106,7 @@ export async function oampInit() {
       body: JSON.stringify({ pubkeys: [OAMP_XONLY] }),
     });
     if ((j.aid || '') !== localAid) throw new Error('AID mismatch (server vs local); refusing');
+    if (stale(ep)) return false;
     OAMP_AID = localAid;
     try {
       const kp = signer.htlcKeypair();
@@ -68,32 +115,52 @@ export async function oampInit() {
     } catch { OAMP_LEGACY_AID = ''; }
     await loadAssets();
     await refreshUser();
-    return true;
+    return !stale(ep) && !!OAMP_AID;
   } catch (e) {
     console.warn('[openamp] init skipped:', e?.message ?? e);
-    OAMP_AID = '';
+    // A failure of an init that belongs to a wallet since replaced must not touch the current one.
+    if (!stale(ep)) OAMP_AID = '';
     return false;
   }
 }
 
+// The policy server's list is display data (ticker, name, precision, rules). What it says of an
+// asset's keys and clawback is replaced with what the asset's issuance commits to; an asset whose
+// issuance cannot be verified is not listed at all, so no balance, address or trade is offered for
+// it. OpenDAMP assets are kept as display rows only: this enclave flow never signs for them.
 export async function loadAssets() {
+  const ep = epoch;
   try {
     const j = await oampFetch('/v1/assets');
-    oampAssets = {};
-    for (const a of (j.assets || [])) if (a && a.id) oampAssets[a.id] = a;
+    const next = {};
+    await Promise.all((j.assets || []).map(async (a) => {
+      if (!a || !/^[0-9a-f]{64}$/.test(String(a.id || ''))) return;
+      const { policy_pub, policy_pubkey, issuer_pub, issuer_pubkey, clawback, ...display } = a;
+      try {
+        const v = await verifiedAssetFor(a.id);
+        next[a.id] = { ...display, policy_pub: v.policy_pub, issuer_pub: v.issuer_pub, clawback: v.clawback };
+      } catch (e) {
+        if (isDampAsset(a)) next[a.id] = display;
+        else console.warn('[openamp] asset ' + a.id + ' not listed:', e?.message ?? e);
+      }
+    }));
+    if (!stale(ep)) oampAssets = next;
   } catch {}
 }
 
 export async function refreshUser() {
   if (!OAMP_AID) { oampUser = null; return; }
+  const ep = epoch;
   try {
     const j = await oampFetch('/v1/users/' + encodeURIComponent(OAMP_AID));
+    if (stale(ep)) return;
     oampUser = { categories: Array.isArray(j.categories) ? j.categories : [], frozen: !!j.frozen };
   } catch {}
 }
 
 export async function refreshBalances() {
   if (!OAMP_AID) { oampBalances = {}; oampLegacyBalances = {}; return; }
+  const ep = epoch;
   const next = {};
   await Promise.all(Object.keys(oampAssets).map(async (id) => {
     try {
@@ -101,6 +168,7 @@ export async function refreshBalances() {
       next[id] = String(BigInt(j.atoms || 0));
     } catch {}
   }));
+  if (stale(ep)) return;
   oampBalances = next;
   const legacy = {};
   if (OAMP_LEGACY_AID && OAMP_LEGACY_AID !== OAMP_AID) {
@@ -112,12 +180,24 @@ export async function refreshBalances() {
       } catch {}
     }));
   }
+  if (stale(ep)) return;
   oampLegacyBalances = legacy;
 }
 
+// The enclave address to pay in `assetId`, shown only once checked here: the script behind it is
+// derived from this wallet's own key and the policy key, issuer key and clawback the asset's issuance
+// commits to (never the server's say-so), and the address, plain or confidential, must decode to
+// exactly that script. A forged or mismatched answer, or an asset that cannot be verified, throws.
 export async function depositAddress(assetId) {
-  const j = await oampFetch('/v1/users/' + encodeURIComponent(OAMP_AID) + '/address?asset=' + encodeURIComponent(assetId));
-  return j.address || '';
+  if (!OAMP_AID || !OAMP_XONLY) throw new Error('OpenAMP identity is not registered');
+  const ep = epoch;
+  const id = String(assetId || '').toLowerCase();
+  const asset = await verifiedAssetFor(id);
+  const j = await oampFetch('/v1/users/' + encodeURIComponent(OAMP_AID) + '/address?asset=' + encodeURIComponent(id));
+  const e = verifyEnclave(j, OAMP_XONLY, asset);
+  verifyEnclaveAddress(j.address, e.script, scriptOf);
+  if (stale(ep)) throw walletChanged();
+  return j.address;
 }
 
 // Plain-language restriction legend for a restricted asset's row (disclosure,
@@ -180,93 +260,9 @@ function oampTaggedHash(tag, ...chunks) {
   return sha256(buf);
 }
 
-function oampBigBE(b) {
-  let n = 0n;
-  for (const x of b) n = (n << 8n) | BigInt(x);
-  return n;
-}
-
-// Derive and authenticate an OpenAMP enclave output script locally from its transfer leaf,
-// control block, and expected holder x-only pubkey (NUMS internal key, leaf version 0xc4,
-// CheckSigPair(userX, policyX), optional 32-byte clawback sibling hash).
-export function deriveEnclave(leafHex, controlHex, expectedXonly) {
-  const lh = String(leafHex || '');
-  const ch = String(controlHex || '');
-  if (!/^[0-9a-f]+$/i.test(lh) || !/^[0-9a-f]+$/i.test(ch)) {
-    throw new Error('enclave transfer leaf or control block is not valid hex');
-  }
-  const leaf = hexToBytes(lh);
-  const cb = hexToBytes(ch);
-  if (leaf.length !== 68 || leaf[0] !== 0x20 || leaf[33] !== 0xad || leaf[34] !== 0x20 || leaf[67] !== 0xac) {
-    throw new Error('enclave transfer leaf has an unexpected script layout');
-  }
-  const userX = bytesToHex(leaf.slice(1, 33));
-  if (userX !== String(expectedXonly || '').toLowerCase()) {
-    throw new Error('enclave transfer leaf does not commit to your enclave pubkey');
-  }
-  const policyX = bytesToHex(leaf.slice(35, 67));
-  if (cb.length !== 33 && cb.length !== 65) {
-    throw new Error('enclave control block has an unexpected length');
-  }
-  if ((cb[0] & 0xfe) !== 0xc4) {
-    throw new Error('enclave control block has an invalid leaf version');
-  }
-  const parity = cb[0] & 1;
-  const internal = cb.slice(1, 33);
-  if (bytesToHex(internal) !== OAMP_NUMS_XONLY) {
-    throw new Error('enclave control block does not use the NUMS internal key');
-  }
-  let root = oampTaggedHash('TapLeaf/elements', Uint8Array.of(0xc4, leaf.length), leaf);
-  let clawSibling = '';
-  if (cb.length === 65) {
-    const sib = cb.slice(33, 65);
-    clawSibling = bytesToHex(sib);
-    let cmp = 0;
-    for (let i = 0; i < 32; i++) { if (root[i] !== sib[i]) { cmp = root[i] - sib[i]; break; } }
-    root = cmp <= 0
-      ? oampTaggedHash('TapBranch/elements', root, sib)
-      : oampTaggedHash('TapBranch/elements', sib, root);
-  }
-  const P = schnorr.utils.lift_x(oampBigBE(internal));
-  const tw = oampBigBE(oampTaggedHash('TapTweak/elements', internal, root));
-  if (tw <= 0n || tw >= schnorr.Point.Fn.ORDER) {
-    throw new Error('enclave taproot tweak out of range');
-  }
-  const { x, y } = P.add(schnorr.Point.BASE.multiply(tw)).toAffine();
-  if (Number(y & 1n) !== parity) {
-    throw new Error('enclave control block parity disagrees with derived output key');
-  }
-  return { script: '5120' + x.toString(16).padStart(64, '0'), policyX, clawSibling };
-}
-
-// Derive a holder's enclave scriptPubKey locally from their x-only pubkey and the asset's
-// authenticated policy key and optional clawback sibling hash.
-export function buildEnclaveScript(userXonly, policyX, clawSibling) {
-  const u = String(userXonly || '').toLowerCase();
-  const p = String(policyX || '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(u) || !/^[0-9a-f]{64}$/.test(p)) {
-    throw new Error('invalid enclave pubkey');
-  }
-  const leaf = hexToBytes('20' + u + 'ad20' + p + 'ac');
-  const internal = hexToBytes(OAMP_NUMS_XONLY);
-  let root = oampTaggedHash('TapLeaf/elements', Uint8Array.of(0xc4, leaf.length), leaf);
-  if (clawSibling) {
-    if (!/^[0-9a-f]{64}$/i.test(String(clawSibling))) throw new Error('invalid clawback sibling hash');
-    const sib = hexToBytes(String(clawSibling));
-    let cmp = 0;
-    for (let i = 0; i < 32; i++) { if (root[i] !== sib[i]) { cmp = root[i] - sib[i]; break; } }
-    root = cmp <= 0
-      ? oampTaggedHash('TapBranch/elements', root, sib)
-      : oampTaggedHash('TapBranch/elements', sib, root);
-  }
-  const P = schnorr.utils.lift_x(oampBigBE(internal));
-  const tw = oampBigBE(oampTaggedHash('TapTweak/elements', internal, root));
-  if (tw <= 0n || tw >= schnorr.Point.Fn.ORDER) {
-    throw new Error('enclave taproot tweak out of range');
-  }
-  const { x } = P.add(schnorr.Point.BASE.multiply(tw)).toAffine();
-  return '5120' + x.toString(16).padStart(64, '0');
-}
+// The enclave derivations are the web wallet's, vendored verbatim (vendor/oamp-enclave.js).
+export const deriveEnclave = oampDeriveEnclave;
+export const buildEnclaveScript = oampBuildEnclaveScript;
 
 // Verify the decoded effects of a wallet-initiated OpenAMP transfer draft before offering
 // confirmation or signing. Returns a reason string if invalid, or null if valid.
@@ -336,6 +332,11 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
   const atoms = BigInt(atomsStr);
   if (atoms <= 0n) throw new Error('amount must be greater than zero');
   if (atoms > 0x7fffffffffffffffn) throw new Error('amount exceeds the protocol maximum');
+  const ep = epoch;
+  assetId = String(assetId || '').toLowerCase();
+  // The asset as its issuance commits to it: every key and the clawback leaf below are checked
+  // against this, never against what the policy server sends alongside the draft.
+  const asset = await verifiedAssetFor(assetId);
   const meta = A.assetMeta('oamp:' + assetId);
   // atoms MUST be a bare JSON number (openampd uint64-decodes and rejects strings).
   const body = '{"asset":' + JSON.stringify(assetId) + ',"sender_aid":' + JSON.stringify(OAMP_AID) +
@@ -347,10 +348,7 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
   const addr = await oampFetch('/v1/users/' + encodeURIComponent(OAMP_AID) + '/address?asset=' + encodeURIComponent(assetId));
   const leaf = addr.transfer_leaf, control = addr.transfer_control;
   if (!leaf || !control) throw new Error('enclave address is missing the transfer leaf/control');
-  const myEnclave = deriveEnclave(leaf, control, OAMP_XONLY);
-  if (addr.script_pubkey && String(addr.script_pubkey).toLowerCase() !== myEnclave.script) {
-    throw new Error('enclave script_pubkey does not match locally derived enclave script');
-  }
+  const myEnclave = verifyEnclave(addr, OAMP_XONLY, asset);
   const prevouts = await resolvePrevouts(probe.inputs || []);
   const signIdx = new Set();
   for (const s of draft.to_sign) {
@@ -451,6 +449,7 @@ export async function prepareTransfer(assetId, recipientAid, atomsStr) {
       ? summary.fees.map((f) => f.value).join('+')
       : null;
 
+  if (stale(ep)) throw walletChanged();
   const id = 'o' + (++draftSeq) + '.' + Date.now();
   drafts.set(id, { draft, localDigests, assetId, recipientAid, atoms: atoms.toString(), at: Date.now() });
   for (const [k, v] of drafts) if (Date.now() - v.at > 600000) drafts.delete(k);
@@ -479,6 +478,7 @@ export async function completeTransfer(id) {
   const e = drafts.get(id);
   if (!e) throw new Error('this review expired; rebuild the transfer');
   drafts.delete(id);
+  const ep = epoch;
   const signer = getSigner();
   const sigs = {};
   for (const s of e.draft.to_sign) sigs[String(s.input)] = signer.openampSignSighash(e.localDigests[s.input]);
@@ -486,10 +486,14 @@ export async function completeTransfer(id) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sigs }),
   });
   const txid = done.txid || '';
+  // The wallet was locked, replaced or removed while the server completed: its log is gone with it.
+  if (stale(ep)) return { txid };
   // Local transfer history (openampd has no history endpoint).
   try {
     const meta = A.assetMeta('oamp:' + e.assetId);
     const hist = (await stGet('local', 'ext.oampTransfers')) || [];
+    // Re-checked after the read, with nothing awaited between it and the write.
+    if (stale(ep)) return { txid };
     hist.unshift({ asset: e.assetId, ticker: meta.ticker, precision: meta.precision, recipient_aid: e.recipientAid, atoms: e.atoms, txid, time: Date.now() });
     await stSet('local', 'ext.oampTransfers', hist.slice(0, 100));
   } catch {}
@@ -534,13 +538,13 @@ export async function ensureIdentity() {
 // reached, or a policy server that derives the output script some other way,
 // must not block a legitimate transfer, so the answer is shown to the user
 // rather than enforced.
-async function checkRecipient(assetId, recipientAid, outputs) {
+async function checkRecipient(asset, assetId, recipientAid, outputs) {
   if (!recipientAid) return null;
   try {
     const a = await oampFetch('/v1/users/' + encodeURIComponent(recipientAid) +
       '/address?asset=' + encodeURIComponent(assetId));
-    const want = String(a.script_pubkey || '').toLowerCase();
-    if (!want) return null;
+    // The script the outputs are compared with is derived here from the recipient's own key.
+    const want = verifyEnclave(a, await holderKey(recipientAid, a), asset).script;
     for (const o of outputs || []) {
       if (o.is_fee) continue;
       if (String(o.script || '').toLowerCase() === want) return true;
@@ -551,12 +555,25 @@ async function checkRecipient(assetId, recipientAid, outputs) {
   }
 }
 
+// The key an account id's enclave address is built on: the address's user_pubkey, accepted only
+// when the account id commits to it (alone, or as one of the keys the user record lists).
+async function holderKey(aid, addr) {
+  const want = String(aid || '').trim().toLowerCase();
+  const pub = String((addr && addr.user_pubkey) || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(pub)) throw new Error('enclave address names no verifiable holder key');
+  if (openampComputeAid([pub]) === want) return pub;
+  const u = await oampFetch('/v1/users/' + encodeURIComponent(aid));
+  const pubs = Array.isArray(u && u.pubkeys) ? u.pubkeys.map((p) => String(p || '').toLowerCase()) : [];
+  if (pubs.includes(pub) && pubs.every((p) => /^[0-9a-f]{64}$/.test(p)) && openampComputeAid(pubs) === want) return pub;
+  throw new Error('holder key could not be verified against the account id');
+}
+
 const spends = new Map();
 let spendSeq = 0;
 
 export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, fromAid }) {
   if (!OAMP_AID) throw new Error('OpenAMP identity is not registered');
-  const assetId = String(asset || '');
+  const assetId = String(asset || '').toLowerCase();
   if (!/^[0-9a-f]{64}$/i.test(assetId)) throw new Error('asset must be a 32-byte asset id');
   const txHex = String(tx || '');
   if (!/^[0-9a-f]+$/i.test(txHex) || txHex.length < 40) throw new Error('a transaction is required');
@@ -582,20 +599,44 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
 
   const probe = decodeEnclaveSpend(txHex, [], []);
   assertReadableSpendOutputs(probe);
+  const ep = epoch;
+  // Every key, script and leaf below is derived from the asset's issuance-committed contract and
+  // the holder's own key; the policy server's answers are only compared with those.
+  const verified = await verifiedAssetFor(assetId);
   const addrFor = (a) => oampFetch('/v1/users/' + encodeURIComponent(a) +
     '/address?asset=' + encodeURIComponent(assetId));
-  const spendAddr = await addrFor(spendAid);
+  const ownAddr = await addrFor(OAMP_AID);
   // "Mine" in the decoded effects always means THIS wallet's outputs, whoever
   // the spend is from: on a clawback the sweep pays the issuer, and that is the
   // receipt worth showing.
-  const mineAddr = spendAid === OAMP_AID ? spendAddr : await addrFor(OAMP_AID);
-  const leafScript = path === 'claw' ? spendAddr.claw_leaf : spendAddr.transfer_leaf;
-  const control = path === 'claw' ? spendAddr.claw_control : spendAddr.transfer_control;
-  const myScript = mineAddr.script_pubkey;
+  const mine = verifyEnclave(ownAddr, OAMP_XONLY, verified);
+  const myScript = mine.script;
+  let spendAddr = ownAddr;
+  let spend = mine;
+  let leafScript = ownAddr.transfer_leaf;
+  let control = ownAddr.transfer_control;
+  if (path === 'claw') {
+    if (!verified.clawback) throw new Error('this asset discloses no clawback, so there is no clawback leaf to sign under');
+    if (verified.issuer_pub !== String(OAMP_XONLY).toLowerCase()) {
+      throw new Error('only the asset issuer can sweep under its clawback');
+    }
+    spendAddr = await addrFor(spendAid);
+    spend = verifyEnclave(spendAddr, await holderKey(spendAid, spendAddr), verified);
+    // The claw leaf is the issuer's CheckSigPair with the policy key; its control block is the
+    // holder's transfer leaf as the sibling, under the same output key.
+    const expectLeaf = '20' + verified.issuer_pub + 'ad20' + verified.policy_pub + 'ac';
+    const tl = hexToBytes(String(spendAddr.transfer_leaf));
+    const expectControl = String(spendAddr.transfer_control).slice(0, 2).toLowerCase() + OAMP_NUMS_XONLY +
+      bytesToHex(oampTaggedHash('TapLeaf/elements', Uint8Array.of(0xc4, tl.length), tl));
+    if (String(spendAddr.claw_leaf || '').toLowerCase() !== expectLeaf ||
+        String(spendAddr.claw_control || '').toLowerCase() !== expectControl) {
+      throw new Error('the clawback leaf does not match the asset\'s committed contract; refusing to sign');
+    }
+    leafScript = spendAddr.claw_leaf;
+    control = spendAddr.claw_control;
+  }
   if (!leafScript || !control) {
-    throw new Error(path === 'claw'
-      ? 'this asset discloses no clawback, so there is no clawback leaf to sign under'
-      : 'enclave address is missing the transfer leaf/control');
+    throw new Error('enclave address is missing the transfer leaf/control');
   }
   const prevouts = await resolvePrevouts(probe.inputs || []);
   const genesis = getNetwork().genesisBlockHash();
@@ -605,6 +646,9 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
     const idx = Number(s.input);
     if (!Number.isInteger(idx) || idx < 0 || idx >= (probe.inputs || []).length) {
       throw new Error('input ' + s.input + ' is not an input of this transaction');
+    }
+    if (String(prevouts[idx].script || '').toLowerCase() !== spend.script) {
+      throw new Error('input ' + idx + ' prevout script does not match the verified enclave script; refusing to sign');
     }
     const local = enclaveSighash(txHex, idx, prevouts, leafScript, control, genesis);
     if (s.sighash && String(local).toLowerCase() !== String(s.sighash).toLowerCase()) {
@@ -618,12 +662,13 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
   const summary = summarizeSpendEffects(effects, {
     leaf: path,
     signedInputs: signedIndices,
-    fromScript: spendAddr.script_pubkey,
+    fromScript: spend.script,
     prevouts,
   });
   const outs = (effects.outputs || []).filter((o) => !o.is_fee);
   const meta = A.assetMeta('oamp:' + assetId);
-  const paysRecipient = await checkRecipient(assetId, recipientAid, effects.outputs || []);
+  const paysRecipient = await checkRecipient(verified, assetId, recipientAid, effects.outputs || []);
+  if (stale(ep)) throw walletChanged();
 
   const id = 's' + (++spendSeq) + '.' + Date.now();
   spends.set(id, { localDigests, at: Date.now() });
