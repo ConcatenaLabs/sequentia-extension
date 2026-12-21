@@ -1,3 +1,4 @@
+import { walletGeneration, walletGuard, checkWallet, invalidateWallet } from './wallet-lifecycle.js';
 // The service worker's side of the leaf wallet.
 //
 // The leaf wallet itself runs in the offscreen document (offscreen-leaves.js), which
@@ -20,6 +21,7 @@ import { mode, setMode, walletTag, modeStamp } from './mode.js';
 import { claimScan } from './leaf-schedule.js';
 import { leafPerAsset } from './balance-view.js';
 import { arrivingAtoms, keptSafeAtoms, onchainLessBoards } from '../vendor/default-arca.js';
+import { walletStopped } from './wallet-stopped.js';
 
 export { mode, setMode, modeStamp };
 
@@ -147,8 +149,11 @@ function callerOf() {
 }
 
 // The host's answers come back as messages; the service worker never blocks on one.
-async function host(op, args = {}) {
+// `guard`, when given, is asked last, synchronously, just before the command goes: a trade's follow-up
+// in the background (src/bg-trades.js) is never sent once its wallet was locked or changed.
+async function host(op, args = {}, guard = null) {
   await ensureOffscreen();
+  if (guard && !guard()) throw new LeafError(walletStopped());
   const r = await chrome.runtime.sendMessage({ scope: 'leaf', op, args });
   if (!r) throw new LeafError({ kind: 'worker', message: 'the leaf wallet did not answer' });
   if (!r.ok) throw new LeafError(r.error);
@@ -158,15 +163,15 @@ async function host(op, args = {}) {
 // Joins an operator: creates the leaf wallet of this mnemonic against `cfg`, which pins
 // the operator's key and the node's chain (the library's `create`). Answers its `info`.
 export async function join(cfg) {
-  const mnemonic = await sessionMnemonic();
-  if (!mnemonic) throw new Error('the wallet is locked');
+  const captured = await captureWallet();
+  const { mnemonic } = captured;
   if (!cfg || !cfg.server || !cfg.node_url) throw new Error('name the operator’s server and the node');
   const clean = {};
   for (const k of ['server', 'node_url', 'node_user', 'node_password', 'exit_delay_units', 'min_exit_delay_units', 'max_exit_delay_units', 'tick_ms', 'care_ms']) {
     if (cfg[k] !== undefined && cfg[k] !== null && cfg[k] !== '') clean[k] = cfg[k];
   }
   const st = await modeStamp();
-  const v = await host('start', { tag: await walletTag(), mnemonic, config: clean, nodePassword: clean.node_password, tickMs: clean.tick_ms, careMs: clean.care_ms, scan: scanNow(), defaultMode: st.mode === 'user', defaultModeAt: st.at });
+  const v = await host('start', { ...captured, mnemonic, config: clean, nodePassword: clean.node_password, tickMs: clean.tick_ms, careMs: clean.care_ms, scan: scanNow(), defaultMode: st.mode === 'user', defaultModeAt: st.at }, walletGuard(captured.generation));
   // A wallet created now answers its `info` as every command answers, { result, start }.
   const info = (v.info && v.info.result) || (await host('run', { command: 'info' })).result;
   await setConfig({ ...clean, operator: info && info.operator, joinedAt: Date.now() });
@@ -186,26 +191,45 @@ const scanNow = () => { try { return claimScan(receiveIndex()); } catch { return
 // Opens the leaf wallet in the offscreen host when this wallet joined an operator and is
 // unlocked, in either mode; when it is already open, tells it the receive keys `care`
 // scans. Answers whether it is open.
-export async function ensureRunning() {
+// A host open under another wallet's tag than the one open now (started in the moment a wallet was
+// made, before its tag was kept) is started again: the same phrase keeps its store and takes the
+// tag, another phrase's store is closed and this one's opened. A trade's command names its wallet
+// (`runUser` `tag`), and the host runs it only under that tag.
+async function captureWallet(guard = () => true) {
+  const generation = walletGeneration();
+  checkWallet(generation, guard);
+  const [mnemonic, tag] = await Promise.all([sessionMnemonic(), walletTag()]);
+  checkWallet(generation, guard);
+  if (!mnemonic) throw walletStopped();
+  return Object.freeze({ mnemonic, tag, generation });
+}
+export async function ensureRunning(captured = null, guard = () => true) {
+  const w = captured || await captureWallet(guard);
+  const live = walletGuard(w.generation, guard);
+  checkWallet(w.generation, guard);
   const cfg = await config();
+  checkWallet(w.generation, guard);
   if (!cfg) return false;
-  const mnemonic = await sessionMnemonic();
-  if (!mnemonic) return false;
-  const st = await host('status');
-  if (st.open) {
+  const st = await host('status', {}, live);
+  checkWallet(w.generation, guard);
+  if (st.open && st.tag === w.tag && (st.generation === undefined || st.generation === w.generation)) {
     const scan = scanNow();
-    if (st.scan !== scan) await host('scan', { scan });
+    if (st.scan !== scan) await host('scan', { scan }, live);
+    checkWallet(w.generation, guard);
     return true;
   }
   const ms = await modeStamp();
-  await host('start', { tag: await walletTag(), mnemonic, nodePassword: cfg.node_password, tickMs: cfg.tick_ms, careMs: cfg.care_ms, scan: scanNow(), defaultMode: ms.mode === 'user', defaultModeAt: ms.at,
-    inUse: (() => { try { return !!popupOpen(); } catch { return false; } })() });
+  checkWallet(w.generation, guard);
+  await host('start', { ...w, nodePassword: cfg.node_password, tickMs: cfg.tick_ms, careMs: cfg.care_ms, scan: scanNow(), defaultMode: ms.mode === 'user', defaultModeAt: ms.at,
+    inUse: (() => { try { return !!popupOpen(); } catch { return false; } })() }, live);
+  checkWallet(w.generation, guard);
   return true;
 }
 
 // Closes the leaf wallet (on lock). Never brings the offscreen document up just to
 // close it.
 export async function stop() {
+  invalidateWallet();
   if (!(await offscreenUp())) return;
   try { await chrome.runtime.sendMessage({ scope: 'leaf', op: 'stop', args: {} }); } catch {}
 }
@@ -243,11 +267,16 @@ export async function run(command, args = {}, { origin = null } = {}) {
 // trade's background follow) and goes in line with the upkeep. Every other command is a person's.
 // `origin`: a site asked it with nothing approved yet (a site's quote through the trade engine), as
 // `run`'s: after the person's own commands, counted against that site.
-export async function runUser(command, args = {}, { person = false, origin = null } = {}) {
-  if (!(await config())) throw new Error(NOT_JOINED);
-  if (!(await sessionMnemonic())) throw new Error('the wallet is locked');
-  await ensureRunning();
-  return (await host('run', { command, args, paying: true, person: !!person || undefined, site: origin || undefined, from: callerOf() })).result;
+// `tag`: the wallet a trade's command is for (the popup's composer, a background pass): refused,
+// unsent, when another wallet is open, and the host refuses it too should it hold another wallet open.
+// `guard`: asked just before the command goes (src/bg-trades.js): false refuses it, unsent.
+export async function runUser(command, args = {}, { person = false, origin = null, tag, guard = null } = {}) {
+  const w = await captureWallet(guard || (() => true));
+  const live = walletGuard(w.generation, guard || (() => true));
+  if (tag != null && tag !== w.tag) throw walletStopped();
+  if (!(await ensureRunning(w, live))) throw new Error(NOT_JOINED);
+  checkWallet(w.generation, live);
+  return (await host('run', { command, args, paying: true, person: !!person || undefined, site: origin || undefined, from: callerOf(), tag: w.tag, generation: w.generation }, live)).result;
 }
 // A read a person waits on in either mode (the receive code's `schedule`, the assets Receive offers):
 // the host runs it before the wallet's upkeep, as it does the faucet's coin taken in, so it waits
@@ -285,9 +314,11 @@ export async function tellDefaults(on, at) {
 }
 
 // An operation of the offscreen host itself (`watch`: the takes to sync for).
-export async function hostOp(op, args = {}) {
-  if (!(await ensureRunning())) return null;
-  return await host(op, args);
+export async function hostOp(op, args = {}, guard = () => true) {
+  const w = await captureWallet(guard);
+  const live = walletGuard(w.generation, guard);
+  if (!(await ensureRunning(w, live))) return null;
+  return await host(op, { ...args, generation: w.generation, tag: w.tag }, live);
 }
 
 // Whether the popup is open (its 'seq-ui' port): while it is, the host reads the wallet's channels

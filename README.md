@@ -132,7 +132,10 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   it). The review says what can still be seen. Trade is the web wallet's composer: the pair's market (last
   price, a 1D/1W/1M chart, the best bid and ask, recent trades) above You pay and
   You receive, each a searchable asset chooser with your assets first, and an amount
-  on either side that shows the other. Every asset menu (Send's asset, the fee asset,
+  on either side that shows the other. A trade goes on whether the popup is open or not:
+  closed, the offscreen document follows it (a maker's invoice renewed, a handover,
+  Settled or Returned) for as long as the wallet that started it is open and unlocked.
+  Every asset menu (Send's asset, the fee asset,
   Lightning's, restricted assets', the reward conversion's) is the same chooser. While the wallet has not joined yet,
   Receive shows the address, and the code takes its place on the open screen once
   it can. Settings → Remove wallet closes the wallet's leaf and ark wallets
@@ -454,7 +457,7 @@ without the tests and tooling:
 
 ```sh
 git archive --format=zip -o ambra-extension.zip HEAD -- manifest.json background.js \
-  offscreen.html offscreen-boot.js offscreen.js offscreen-leaves.js offscreen-ark.js \
+  offscreen.html offscreen-boot.js offscreen.js offscreen-leaves.js offscreen-ark.js offscreen-trades.js \
   approval content icons leaves btc-ark pkg popup src vendor LICENSE NOTICE
 ```
 
@@ -766,6 +769,8 @@ offscreen-boot.js      jobs (taker swaps, wallet-as-maker), survives SW death
 offscreen-leaves.js    the leaf wallet's host in that document: its worker,
                        its schedule, its events, default mode's boards
 offscreen-ark.js       the Bitcoin ark wallet's host in that document
+offscreen-trades.js    the popup's trades, followed in that document while the
+                       popup is closed (src/trade-follow.js, src/bg-trades.js)
 leaves/                the leaf wallet's worker and its wasm (committed)
 btc-ark/               the Bitcoin ark wallet's worker and its wasm (committed)
 content/               inpage provider (MAIN world) + relay (isolated world)

@@ -1,3 +1,4 @@
+import { walletGeneration, walletGuard, checkWallet } from './wallet-lifecycle.js';
 import { instantBudgetRefusal } from './deferred-leaf.js';
 // DEFAULT MODE: what the wallet decides by itself, so that a person never takes a step, sees a
 // choice or reads a word about how value moves. The contract is the web wallet's
@@ -43,6 +44,7 @@ import { receivableAssets, receiveState } from '../vendor/asset-lightning.js';
 import { BTC_WORDS, destination } from '../vendor/btc-ark.js';
 import { decodeBolt11 } from '../vendor/bolt11.js';
 import { forbiddenIn } from '../vendor/user-trade.js';
+import { walletStopped, WALLET_STOPPED_CODE } from './wallet-stopped.js';
 import { faucetWalletId, faucetClaimed, faucetAlreadyPaid } from '../vendor/faucet-wallet.js';
 import { cleanLog, addSent, addArrival, instantRows, mergeHistory } from './instant-history.js';
 import { movesComing, moveWaits, MOVE_WAIT_MS, KEEP_ON_CHAIN_MS } from './confidential-send.js';
@@ -74,11 +76,16 @@ export function userRefusal(e) {
 const DEFAULT_WORDS_DECLINED = 'This payment was declined; nothing was sent.';
 
 // ---- the Bitcoin ark, in the offscreen document ----
-async function arkHost(op, args = {}) {
+// `guard`, when given, is asked last, synchronously, just before the request goes (src/bg-trades.js).
+async function arkHost(op, args = {}, guard = null) {
   await ensureOffscreen();
+  if (guard && !guard()) throw walletStopped();
   const r = await chrome.runtime.sendMessage({ scope: 'ark', op, args });
   if (!r) throw new Error('the wallet did not answer');
-  if (!r.ok) throw new Error((r.error && r.error.message) || 'the wallet refused');
+  if (!r.ok) {
+    if (r.error && r.error.code === WALLET_STOPPED_CODE) throw walletStopped();
+    throw new Error((r.error && r.error.message) || 'the wallet refused');
+  }
   return r.value;
 }
 export async function ensureArk() {
@@ -135,7 +142,14 @@ export async function arkInfo() { try { return await arkHost('info'); } catch { 
 // An invoice of the wallet's own ark, and whether it was paid (claimed as the server holds it).
 export async function arkInvoice(sats, description) { return await arkHost('invoice', { sats: String(sats), description }); }
 // The trade composer's BTC, on the ark (vendor/btc-ark.js `lightning()`), one method at a time.
-export async function arkLightning(method, args) { return await arkHost('ln', { method, args }); }
+// `tag`: the wallet the trade is for (the popup's composer, a background pass): refused, unsent, while
+// the wallet is locked or another is open, and the ark host refuses it too should it hold another
+// wallet's ark open. `guard`: asked just before the request goes (src/bg-trades.js).
+export async function arkLightning(method, args, { tag, guard = null } = {}) {
+  if (tag === undefined || tag === null) return await arkHost('ln', { method, args }, guard);
+  if (!(await sessionMnemonic()) || String(tag) !== (await walletTag())) throw walletStopped();
+  return await arkHost('ln', { method, args, tag: String(tag) }, guard);
+}
 
 // The wallet's own BTC payment is fresh: nothing is boarded that could race it.
 let btcSentAt = 0, seqSentAt = 0;
@@ -165,13 +179,24 @@ export async function boardBtcSoon() {
 
 // A trade paying more BTC than the ark holds asks for BTC at the address to be moved onto the ark
 // now, whatever the quiet after a payment: the trade waits on it, and says so.
-export async function boardBtcFor(sats) {
-  if (!(await isDefault())) return null;
+export async function boardBtcFor(sats, { tag, guard = null } = {}) {
+  const generation = walletGeneration();
+  const live = walletGuard(generation, guard || (() => true));
+  const check = () => checkWallet(generation, live);
+  check();
+  const activeTag = await walletTag(); check();
+  if (tag != null && tag !== activeTag) throw walletStopped();
+  const enabled = await isDefault(); check();
+  if (!enabled) return null;
   if (engine.availableFor('BTC') <= 0n) return null;
+  const held = await arkHeld(); check();
+  const override = await bandOverride(); check();
+  const cap = boardCap({ held, override, price: A.priceFor('BTC'), wanted: big(sats) });
+  check();
   boardAskedAt = Date.now();
-  const cap = boardCap({ held: await arkHeld(), override: await bandOverride(), price: A.priceFor('BTC'), wanted: big(sats) });
-  const r = await arkHost('board', { ...engine.btcWindow(), cap: cap == null ? null : String(cap) });
-  if (r) { console.info('[btc ark] boarded', r.amount, 'sat in', r.txid, 'for a trade asking', String(sats)); engine.sync().catch(() => {}); }
+  const r = await arkHost('board', { ...engine.btcWindow(), tag: activeTag, generation, cap: cap == null ? null : String(cap) }, live);
+  check();
+  if (r) engine.sync().catch(() => {});
   return r;
 }
 // Once the ark holds the band's ceiling, everything above its resting level (less the move's own

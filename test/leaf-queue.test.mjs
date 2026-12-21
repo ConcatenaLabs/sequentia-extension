@@ -203,8 +203,8 @@ test('a slow command is named with what it waited', async () => {
 const host = readFileSync(new URL('../offscreen-leaves.js', import.meta.url), 'utf8');
 
 test('the host sends every command through the queue, a person’s at PERSON', () => {
-  assert.match(host, /function call\(op, args = \{\}, prio = PASS, opts\) \{[\s\S]{0,400}return Q\.call\(op, args, prio, opts\);/);
-  assert.match(host, /run: \(c, a\) => runCommand\(c, a, level, site \? \(READS\.has\(c\) \? siteRead\(site, from\) : siteWrite\(site, from\)\)\n\s+: READS\.has\(c\) \? \(asks \? \{ from \} : personRead\(from\)\) : personWrite\(from\)\)/);
+  assert.match(host, /function call\(op, args = \{\}, prio = PASS, opts\) \{[\s\S]{0,400}return Q\.call\(op, \{ \.\.\.args, hostGeneration: walletGeneration \}, prio, opts\);/);
+  assert.match(host, /run: \(c, a\) => \{ check\(\); return runCommand\(c, a, level, site \? \(READS\.has\(c\) \? siteRead\(site, from\) : siteWrite\(site, from\)\)\n\s+: READS\.has\(c\) \? \(asks \? \{ from \} : personRead\(from\)\) : personWrite\(from\)\)/);
   assert.match(host, /const level = site \? SITE : PERSON;/, 'a site\'s unapproved commands after the person\'s own');
   assert.match(host, /command: 'mailbox' \}, PROMPT\)/, "the faucet's coin taken in goes before upkeep");
   // Only post() talks to the worker.

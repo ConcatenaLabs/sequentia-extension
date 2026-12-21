@@ -2,6 +2,7 @@
 // shared by the offscreen document's host and the tests. The same rules as the web
 // wallet's developer mode (sequentia-web-wallet/leaves.js).
 
+import { isWalletStopped } from './wallet-stopped.js';
 import { DEFAULT_WORDS, nextFinalBy, settleWords } from '../vendor/default-arca.js';
 
 // Whether something is moving that sync must follow now, whatever the schedule says:
@@ -357,6 +358,9 @@ export async function payThrough(command, args, io) {
   const sleep = io.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const now = io.now || (() => Date.now());
   const result = (v) => (v && typeof v === 'object' && 'result' in v ? v.result : v);
+  const clear = (callback) => {
+    try { callback?.(null); } catch (e) { if (!isWalletStopped(e)) throw e; }
+  };
   for (let i = 0; ; i++) {
     try { return await io.run(command, args); } catch (e) {
       // An offboard's quote answers at once, as the library gave it: the payment is reviewed then,
@@ -373,7 +377,7 @@ export async function payThrough(command, args, io) {
         try {
           const until = now() + RELEASE_WAIT_MS;
           for (let first = true; ; first = false) {
-            if (!first) { try { await io.sync(); } catch { /* asked again at the next poll */ } }
+            if (!first) { try { await io.sync(); } catch (e) { if (isWalletStopped(e)) throw e; } }
             let v = null;
             // A refusal of `settle_first` itself stands, as the web wallet's waitSettled lets it: the
             // payment ends at once in its words, never asked again for hours. A library without the
@@ -387,8 +391,9 @@ export async function payThrough(command, args, io) {
             if (v && v.ready) break;
             if (now() >= until) throw { kind: 'refused', code: 'settle_gave_up', message: SETTLE_GAVE_UP };
             await sleep(ROUND_POLL_MS);
+            io.check?.();
           }
-        } finally { if (io.waiting) io.waiting(null); }
+        } finally { clear(io.waiting); }
         continue;
       }
       if (e && e.kind === 'in_channel' && Array.isArray(e.close) && e.close.length && i < RELEASE_TRIES) {
@@ -401,14 +406,15 @@ export async function payThrough(command, args, io) {
           if (io.waiting) io.waiting(state);
           const until = now() + RELEASE_WAIT_MS;
           for (;;) {
-            try { await io.sync(); } catch { /* the next poll syncs again */ }
+            try { await io.sync(); } catch (e) { if (isWalletStopped(e)) throw e; }
             let cs = null;
-            try { cs = await io.coins(); } catch { /* read again at the next poll */ }
+            try { cs = await io.coins(); } catch (e) { if (isWalletStopped(e)) throw e; }
             if (cs && releaseDone(cs, e.close)) break;
             if (now() >= until) throw { kind: 'refused', message: RELEASE_TIMEOUT };
             await sleep(ROUND_POLL_MS);
+            io.check?.();
           }
-        } finally { if (io.waiting) io.waiting(null); if (io.channelsHeld) io.channelsHeld(null); }
+        } finally { try { clear(io.waiting); } finally { clear(io.channelsHeld); } }
         continue;
       }
       if (!e || e.kind !== 'planned' || !Array.isArray(e.release) || !e.release.length || i >= RELEASE_TRIES) throw e;
@@ -419,14 +425,15 @@ export async function payThrough(command, args, io) {
         if (io.waiting) io.waiting(state);
         const until = now() + RELEASE_WAIT_MS;
         for (;;) {
-          try { await io.sync(); } catch { /* the next poll syncs again */ }
+          try { await io.sync(); } catch (e) { if (isWalletStopped(e)) throw e; }
           let cs = null;
-          try { cs = await io.coins(); } catch { /* read again at the next poll */ }
+          try { cs = await io.coins(); } catch (e) { if (isWalletStopped(e)) throw e; }
           if (cs && releaseDone(cs, e.release)) break;
           if (now() >= until) throw { kind: 'refused', message: RELEASE_TIMEOUT };
           await sleep(RELEASE_POLL_MS);
+          io.check?.();
         }
-      } finally { if (io.waiting) io.waiting(null); }
+      } finally { clear(io.waiting); }
     }
   }
 }

@@ -44,3 +44,31 @@ test('destroy requires the password and wipes everything', async () => {
   assert.equal(await vaultExists(), false);
   assert.equal(await sessionMnemonic(), null);
 });
+
+test('revealing the unlocked phrase preserves generation and running workers', async () => {
+  const { walletGeneration, walletReady } = await import('../src/wallet-lifecycle.js');
+  await walletReady;
+  await vaultCreate(PHRASE, 'password123');
+  const generation = walletGeneration();
+  const previous = chrome.runtime.sendMessage;
+  let stops = 0;
+  chrome.runtime.sendMessage = async msg => { if (msg.scope === 'wallet-lifecycle') stops++; };
+  try {
+    assert.equal(await vaultUnlock('password123'), PHRASE);
+    assert.equal(walletGeneration(), generation);
+    assert.equal(stops, 0);
+  } finally { chrome.runtime.sendMessage = previous; }
+});
+
+test('worker wake restores the unlocked generation and lock persists its replacement', async () => {
+  await vaultCreate(PHRASE, 'password123');
+  const { walletGeneration } = await import('../src/wallet-lifecycle.js');
+  const generation = walletGeneration();
+  const fresh = await import('../src/wallet-lifecycle.js?wake=' + crypto.randomUUID());
+  await fresh.walletReady;
+  assert.equal(fresh.walletGeneration(), generation);
+  await vaultLock();
+  const kept = await chrome.storage.session.get('ext.walletGeneration');
+  assert.equal(kept['ext.walletGeneration'], walletGeneration());
+  assert.notEqual(walletGeneration(), generation);
+});
