@@ -21,6 +21,7 @@ import { swapFailure } from './src/swap-reason.js';
 import { fmtAtoms } from './src/util.js';
 import './offscreen-leaves.js';
 import './offscreen-ark.js';
+import './offscreen-trades.js';
 
 initSeqln({
   lspUrl: LSP.url,

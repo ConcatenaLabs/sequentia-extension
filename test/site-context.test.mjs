@@ -131,7 +131,7 @@ test('every route a site reaches before approval names its origin; each site has
   assert.match(mk, /await leafResting\.fillQuote\(served, plan\.filled\.toString\(\), origin\);/);
   assert.match(mk, /const r = await leafResting\.fill\(served, plan\.filled\.toString\(\), quote2\);/, 'the fill, approved, is the person\'s');
   const lv = readFileSync(new URL('../src/leaves.js', import.meta.url), 'utf8');
-  assert.match(lv, /host\('run', \{ command, args, paying: true, person: !!person \|\| undefined, site: origin \|\| undefined, from: callerOf\(\) \}\)/, 'runUser carries the origin');
+  assert.match(lv, /host\('run', \{ command, args, paying: true, person: !!person \|\| undefined, site: origin \|\| undefined, from: callerOf\(\)(?:, \.\.\.forWallet|, tag: w.tag, generation: w.generation)? \}(?:, guard|, live)?\)/, 'runUser carries the origin');
   const pr = readFileSync(new URL('../src/provider-router.js', import.meta.url), 'utf8');
   assert.match(pr, /await siteTrade\.spendable\(origin\)/);
 });

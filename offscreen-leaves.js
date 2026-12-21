@@ -1,6 +1,7 @@
 import { commandDeadline, workerRefusal } from './src/leaf-deadline.js';
 import { slicedSync } from './src/sliced-sync.js';
 import { reserveRefresh, deferredLeaf, instantBudgetRefusal } from './src/deferred-leaf.js';
+import { walletStopped, WALLET_STOPPED, WALLET_STOPPED_CODE } from './src/wallet-stopped.js';
 // The leaf wallet's host in the offscreen document.
 //
 // The leaf wallet is the operator's wallet library compiled to wasm (leaves/pkg),
@@ -159,6 +160,7 @@ function errorOf(e) {
 
 const Q = createQueue({
   send: (op, args) => {
+    if (args.hostGeneration !== walletGeneration) throw walletStopped();
     if (op === 'deferred') {
       if (args.generation !== walletGeneration || !S.open) return null;
       return post('run', { command: args.command, args: { budget_ms: DEPOSIT_SLICE_MS } });
@@ -235,6 +237,7 @@ function restartWorker(e) {
   S.syncTicket = null; S.syncOnOpen = false;
   startEpoch++; starting = Promise.resolve();
   try { worker && worker.terminate(); } catch {}
+  S.channelsHeldUntil = null;
   worker = null;
   for (const p of pending.values()) p.no(workerRefusal(p.op, p.args));
   pending.clear();
@@ -286,7 +289,7 @@ function call(op, args = {}, prio = PASS, opts) {
   // `aside`: the host's own command that is no step of the pass (the reads after a command that moves
   // coins), counted against no pass's bound.
   if (ticking && prio === PASS && !(opts && opts.aside)) { P.commands++; P.last = op === 'run' ? String(args.command) : op; }
-  return Q.call(op, args, prio, opts);
+  return Q.call(op, { ...args, hostGeneration: walletGeneration }, prio, opts);
 }
 function post(op, args) {
   ensureWorker();
@@ -496,9 +499,12 @@ async function syncStep(op, args) {
 async function syncOnce(by, args) {
   const t0 = Date.now();
   const generation = walletGeneration;
+  const check = () => { if (generation !== walletGeneration) throw walletStopped(); };
+  const step = async (op, args) => { check(); const value = await syncStep(op, args); check(); return value; };
   let v;
   // Every sync is an attempt at the catch-up a wait holds, one that throws too.
-  try { v = await slicedSync(syncStep, args, () => generation === walletGeneration); } catch (e) { setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
+  try { v = await slicedSync(step, args, () => generation === walletGeneration); } catch (e) { check(); setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
+  check();
   if (args.deposits === false) deferLeaf('deposits', generation);
   S.lastSyncValue = v;
   S.mailReadAt = S.mailReadEnd = Date.now();   // a sync reads the mailbox
@@ -530,16 +536,19 @@ async function syncOnce(by, args) {
   noteUnreachable(unreachableOf(r, 'sync'));
   try {
     // The sync's own reads, at its priority: a person's sync (a payment's release) is read for them.
-    S.coins = (await syncStep('run', { command: 'coins' })).result || [];
-    S.participations = (await syncStep('run', { command: 'participations' })).result || [];
+    S.coins = (await step('run', { command: 'coins' })).result || [];
+    S.participations = (await step('run', { command: 'participations' })).result || [];
     const h = catchUpHeld(S.catchUp, S.coins, Date.now());
     setCatchUp(h.wait);
     caughtIn(h.arrived);
   } catch { /* the next tick reads them again */ }
+  check();
   reportTakes();
-  await readChannels(S.syncPrio, (op, a) => syncStep(op, a));
+  await readChannels(S.syncPrio, (op, a) => step(op, a));
+  check();
   emit('leafSynced', { by, mailbox: r.mailbox || null });
-  await reportBalance(S.syncPrio, (op, a) => syncStep(op, a));
+  await reportBalance(S.syncPrio, (op, a) => step(op, a));
+  check();
   return v;
 }
 
@@ -552,10 +561,12 @@ async function syncOnce(by, args) {
 const SYNC_SHARED_MS = 10_000;
 const SYNC_WAITS_MOST_MS = 60_000;
 async function syncForCaller(paying, person = false, site = false) {
+  const generation = walletGeneration;
   if (!person) {
     const until = Date.now() + SYNC_WAITS_MOST_MS;
     while (stepAside() && Date.now() < until) await new Promise((r) => setTimeout(r, 500));
   }
+  if (generation !== walletGeneration) throw walletStopped();
   const prio = !person ? UPKEEP : site ? SITE : PERSON;
   if (S.syncing) { raiseSync(Math.max(prio, PASS)); return await S.syncing; }
   if (S.lastSyncValue && S.lastSync && Date.now() - S.lastSync.at < SYNC_SHARED_MS) return S.lastSyncValue;
@@ -1066,8 +1077,10 @@ async function runCommand(command, cargs, prio = PASS, opts) {
   S.running++;
   try {
     for (let i = 0; ; i++) {
-      try { return await call('run', { command, args: cargs }, prio, opts); }
+      if (generation !== walletGeneration) throw walletStopped();
+      try { const value = await call('run', { command, args: cargs }, prio, opts); if (generation !== walletGeneration) throw walletStopped(); return value; }
       catch (e) {
+        if (generation !== walletGeneration) throw walletStopped();
         // Refused for what the wallet holds out of round (a large payment just received, such as
         // the faucet's five assets): what it received is given up at the next turn, not after the
         // refresh's usual two minutes, so room comes back sooner (faucet#30).
@@ -1150,15 +1163,17 @@ async function start(args) {
   const fp = await fingerprint(args.mnemonic);
   if (epoch !== startEpoch) throw workerRefusal();
   if (args.tag !== undefined && S.open && S.fp === fp) S.tag = args.tag || null;
-  if (S.open && S.fp === fp && !args.config) return { created: false, info: null };
+  if (S.open && S.fp === fp && !args.config) { S.generation = args.generation; return { created: false, info: null }; }
   walletGeneration++;
   const has = await call('exists', { mnemonic: args.mnemonic });
+  if (epoch !== startEpoch) throw walletStopped();
   let info = null;
   if (has) {
     await call('open', { mnemonic: args.mnemonic, nodePassword: args.nodePassword || undefined });
   } else {
     if (!args.config) throw { kind: 'refused', message: 'this wallet has not joined a leaf operator: join one in the wallet’s Settings' };
     info = await call('create', { mnemonic: args.mnemonic, config: args.config });
+    if (epoch !== startEpoch) throw walletStopped();
     // A phrase that already holds leaves with this operator (another browser, Ambra, the web
     // wallet) finds them under its mailbox key: restore once, as Ambra's join does.
     try { await call('run', { command: 'restore', args: {} }); } catch (e) { console.warn('[leaves] restore after joining:', e && e.message); }
@@ -1167,6 +1182,7 @@ async function start(args) {
   S.open = true;
   S.fp = fp;
   S.tag = args.tag || null;
+  S.generation = args.generation;
   // The wait for another wallet's coins and the library's catch-up time, as this wallet left them.
   ({ wait: S.catchUp, openAt: S.catchUpOpenAt } = keptCatchUp());
   S.careAt = null;      // care once after the wallet opens,
@@ -1178,7 +1194,9 @@ async function start(args) {
   S.channels = [];
   S.inUseAt = Date.now();
   await readChannels();
+  if (epoch !== startEpoch) throw walletStopped();
   await reportBalance();
+  if (epoch !== startEpoch) throw walletStopped();
   plan(0);
   watchMailbox();
   watchChannels();
@@ -1209,17 +1227,22 @@ globalThis.leafHostDiag = diag;
 
 async function handle(op, args) {
   if (op === 'start') {
-    const epoch = startEpoch;
+    walletGeneration++;
+    const epoch = ++startEpoch;
     const run = starting.then(() => {
       if (epoch !== startEpoch) throw workerRefusal();
-      return start(args);
+      return (async () => {
+        const r = await chrome.runtime.sendMessage({ scope: 'ui', method: 'wallet.check', params: { tag: args.tag, generation: args.generation } });
+        if (!r?.ok || epoch !== startEpoch) throw walletStopped();
+        return start(args);
+      })();
     });
     starting = run.catch(() => {});
     return run;
   }
   switch (op) {
     case 'status':
-      return { open: S.open, lastSync: S.lastSync, lastError: S.lastError, schedule: S.schedule, lastCare: S.lastCare, scan: S.scan, releasing: S.releasing,
+      return { open: S.open, tag: S.tag, generation: S.generation, lastSync: S.lastSync, lastError: S.lastError, schedule: S.schedule, lastCare: S.lastCare, scan: S.scan, releasing: S.releasing,
         bond: S.bond, lastWatch: S.lastWatch, defaultMode: S.defaultMode, lastBoard: S.lastBoard, home: S.open ? homeState() : null,
         channels: S.channels, payable: payableChannels(S.channels), diag: diag() };
     case 'homeQuote':
@@ -1241,6 +1264,12 @@ async function handle(op, args) {
       return await watchBond();
     case 'run': {
       if (!S.open) throw { kind: 'refused', message: 'the leaf wallet is not open' };
+      // A trade's command names the wallet it is for (src/leaves.js runUser `tag`): never run in
+      // another wallet's store than the one it was asked for.
+      if (args.tag !== undefined && args.tag !== S.tag) throw { kind: 'stopped', code: WALLET_STOPPED_CODE, message: WALLET_STOPPED };
+      if (args.generation && args.generation !== S.generation) throw walletStopped();
+      const generation = walletGeneration;
+      const check = () => { if (generation !== walletGeneration || !S.open) throw walletStopped(); };
       const command = String(args.command);
       // Who in the service worker asked (a file, a line and a function), for the state a capture
       // reads and the slow and dropped lines.
@@ -1277,14 +1306,16 @@ async function handle(op, args) {
       if (!args.paying) return await runCommand(command, args.args || {}, UPKEEP, upkeep);
       try {
         return await payThrough(command, args.args || {}, {
+        check,
         // A read under the popup's hold (a quote's several reads at once) is neither capped nor shared.
-        run: (c, a) => runCommand(c, a, level, site ? (READS.has(c) ? siteRead(site, from) : siteWrite(site, from))
-          : READS.has(c) ? (asks ? { from } : personRead(from)) : personWrite(from)),
-        sync: () => sync('release', level),
+        run: (c, a) => { check(); return runCommand(c, a, level, site ? (READS.has(c) ? siteRead(site, from) : siteWrite(site, from))
+          : READS.has(c) ? (asks ? { from } : personRead(from)) : personWrite(from)); },
+        sync: () => { check(); return sync('release', level); },
         // The release's polls are the person's payment waiting.
-        coins: async () => (await call('run', { command: 'coins' }, level)).result || [],
-        channelsHeld: (asset) => { S.channelsHeldUntil = asset ? Date.now() + RELEASE_WAIT_MS : null; },
+        coins: async () => { check(); const r = await call('run', { command: 'coins' }, level); check(); return r.result || []; },
+        channelsHeld: (asset) => { if (asset) check(); else if (generation !== walletGeneration) return; S.channelsHeldUntil = asset ? Date.now() + RELEASE_WAIT_MS : null; },
         waiting: (st) => {
+          if (st) check(); else if (generation !== walletGeneration) return;
           const first = !!st && !S.releasing;
           // `finalBy`: when the library said the coins would be through (settle_first's own reading);
           // `minutes`: the operator's usual wait for a round of the wallet's own, before it has said.
@@ -1296,7 +1327,7 @@ async function handle(op, args) {
           emit('leafReleasing', S.releasing);
         },
         });
-      } finally { if (asks) noteAsked(); }
+      } finally { if (generation === walletGeneration && asks) noteAsked(); }
     }
     case 'sync':
       if (!S.open) throw { kind: 'refused', message: 'the leaf wallet is not open' };
@@ -1339,6 +1370,7 @@ async function handle(op, args) {
       return { holdUntil: S.upkeepHoldUntil };
     }
     case 'stop':
+      startEpoch++;
       walletGeneration++;
       clearTimeout(S.mailTimer);
       clearTimeout(S.chanTimer);
@@ -1355,6 +1387,7 @@ async function handle(op, args) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender.id === chrome.runtime.id && msg?.scope === 'wallet-lifecycle') { restartWorker(walletStopped()); return false; }
   if (!msg || msg.scope !== 'leaf' || sender.id !== chrome.runtime.id) return;
   handle(msg.op, msg.args || {})
     .then((value) => sendResponse({ ok: true, value }))

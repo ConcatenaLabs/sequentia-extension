@@ -1,3 +1,4 @@
+import { beginWalletChange, endWalletChange } from './wallet-lifecycle.js';
 // The wallet's mode: one setting, kept for each wallet, 'user' until the user changes it.
 //
 // User mode is one figure per asset, and the wallet chooses how value moves. Developer
@@ -42,7 +43,10 @@ export async function walletTag() { return (await stGet('local', TAG_KEY)) || nu
 // this wallet's, once.
 export async function rememberWallet(tag) {
   if (!tag) return;
-  await stSet('local', TAG_KEY, tag);
+  if (tag !== await walletTag()) {
+    beginWalletChange();
+    try { await stSet('local', TAG_KEY, tag); } finally { endWalletChange(); }
+  }
   const s = (await stGet('local', SETTINGS_KEY)) || {};
   if (s.mode) {
     const modes = (await stGet('local', MODES_KEY)) || {};

@@ -193,3 +193,20 @@ test('default mode keeps its money in coins: care opens no channel, and each liv
   assert.deepEqual(channelsToClose(chans, [{ leaf_id: 'c', state: 'given' }]), ['a'], 'one already in a round is left alone');
   assert.deepEqual(channelsToClose(null), []);
 });
+
+import { walletStopped, isWalletStopped } from '../src/wallet-stopped.js';
+test('release polls propagate cancellation from sync and coins without another sleep', async () => {
+  for (const kind of ['planned', 'in_channel']) for (const callback of ['sync', 'coins']) {
+    const stopped = walletStopped();
+    let held = null;
+    await assert.rejects(payThrough('send', {}, {
+      run: async c => { if (c === 'send') throw { kind, release: ['a'], close: ['a'] }; return {}; },
+      sync: async () => { if (callback === 'sync') throw stopped; },
+      coins: async () => { throw stopped; },
+      sleep: async () => assert.fail('must not poll again'),
+      waiting: value => { if (!value) throw walletStopped(); },
+      channelsHeld: value => { held = value; },
+    }), e => e === stopped && isWalletStopped(e));
+    assert.equal(held, null);
+  }
+});

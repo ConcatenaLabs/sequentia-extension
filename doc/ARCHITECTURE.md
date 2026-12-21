@@ -145,6 +145,31 @@ codebase.
   the other wallet completes it so its mailbox is read. Mode and leaf events
   reach pages via `chrome.tabs.sendMessage` to the content script rather than
   service-worker ports, which die when the worker sleeps.
+- **Popup trades in the background (#94)**: a trade started in the Trade tab
+  is followed while the popup is closed by the popup's own engine
+  (`vendor/user-trade.js`) over the popup's own records (`swk.usertrade.<tag>`
+  in the extension's `localStorage`), run in the offscreen document
+  (`offscreen-trades.js`, `src/trade-follow.js`), since a service worker has no
+  `localStorage`. The service worker (`src/bg-trades.js`) schedules the passes:
+  at once after an unlock, after it starts while the wallet is unlocked, when
+  the popup closes and when a trade is confirmed, on the `userTrades` alarm
+  every half minute, and at the composer's pace while a trade is open. Exactly
+  one follower per wallet moves trades on, by the Web Lock `ambra.userTrades.<tag>`:
+  the popup holds it while its composer is open for that wallet, and a pass
+  takes it only when free and lets go between two trades once the popup asks
+  for it. Each pass is bound to `{ tag, token }`; the token is new for every
+  unlocked session of a wallet and operator, and a lock, the auto-lock, a
+  wallet made or removed, or an operator joined ends it at once
+  (`bgTrades.stop`, before anything awaits). Every command and every POST to a
+  maker of a pass is answered only while its wallet is open, unlocked and
+  joined to the same operator, checked again synchronously just before the
+  command goes (`guard`); the leaf and ark hosts refuse a command whose `tag` is
+  not the wallet they hold open. The refusal (`src/wallet-stopped.js`) is never
+  one the engine reads as the library's, so a trade is never ended for it. The
+  popup's composer is bound to the wallet it was opened for (its records, its
+  `default.leaf` and `default.ark` calls carry the tag) and is let go of on a
+  lock or another wallet; it redraws on the `storage` event and the
+  `trades-changed` event when the background moves a trade of its wallet on.
 
 ### Default mode, payment names, and Bitcoin ark
 

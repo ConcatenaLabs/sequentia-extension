@@ -1,3 +1,4 @@
+import { beginWalletChange, endWalletChange } from './wallet-lifecycle.js';
 // Encrypted mnemonic vault + lock state.
 //
 // The web wallet stores the phrase in plaintext localStorage; the extension
@@ -49,7 +50,10 @@ export async function vaultCreate(mnemonic, password) {
     v: 1, kdf: 'PBKDF2-SHA256', iter: PBKDF2_ITER,
     salt: b64(salt), iv: b64(iv), ct: b64(ct),
   });
-  await stSet('session', SESSION_KEY, phrase);
+  if (phrase !== await sessionMnemonic()) {
+    beginWalletChange();
+    try { await stSet('session', SESSION_KEY, phrase); } finally { await endWalletChange(); }
+  }
   return phrase;
 }
 
@@ -65,7 +69,10 @@ export async function vaultUnlock(password) {
     throw new Error('wrong password');
   }
   const phrase = td.decode(pt);
-  await stSet('session', SESSION_KEY, phrase);
+  if (phrase !== await sessionMnemonic()) {
+    beginWalletChange();
+    try { await stSet('session', SESSION_KEY, phrase); } finally { await endWalletChange(); }
+  }
   return phrase;
 }
 
@@ -75,14 +82,15 @@ export async function sessionMnemonic() {
 }
 
 export async function vaultLock() {
-  await stDel('session', SESSION_KEY);
+  beginWalletChange();
+  try { await stDel('session', SESSION_KEY); } finally { await endWalletChange(); }
 }
 
 // Destroy the vault entirely (requires the password as a deliberate barrier).
 export async function vaultDestroy(password) {
   await vaultUnlock(password);   // throws on wrong password
   await stDel('local', VAULT_KEY);
-  await stDel('session', SESSION_KEY);
+  await vaultLock();
 }
 
 // ---- auto-lock ----

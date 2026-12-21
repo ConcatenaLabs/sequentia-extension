@@ -32,7 +32,7 @@ async function hostWith(L) {
   let listener = null;
   const storage = new Map();
   globalThis.localStorage = { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) };
-  globalThis.chrome = { runtime: { id: 'test', onMessage: { addListener: (f) => { listener = f; } }, sendMessage: async () => {} } };
+  globalThis.chrome = { runtime: { id: 'test', onMessage: { addListener: (f) => { listener = f; } }, sendMessage: async (m) => m?.method === 'wallet.check' ? { ok: true } : undefined } };
   globalThis.Worker = class {
     constructor() { this.chain = Promise.resolve(); L.worker = this; }
     postMessage({ id, op, args }) {

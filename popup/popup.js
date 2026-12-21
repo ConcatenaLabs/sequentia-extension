@@ -1,3 +1,4 @@
+import { tradeLife, boundedFetch, overviewMatches } from '../src/trade-lifecycle.js';
 import { renderChannels, resetChannels } from './channels.js';
 import { uiRequest, keepPopupConnected } from '../src/ui-message.js';
 import { reviewWait } from '../src/send-review-wait.js';
@@ -32,6 +33,8 @@ import { DROPPED_WORDS } from '../src/own-sends.js';
 import { FAUCET_WORDS, faucetLabel } from '../vendor/faucet-wallet.js';
 import { createEngine as createUserTrade } from '../vendor/user-trade.js';
 import { mountUserComposer } from '../vendor/user-composer.js';
+import { holdFollow, popupEngine, tradesKey } from '../src/trade-follow.js';
+import { walletStopped, isWalletStopped } from '../src/wallet-stopped.js';
 import { attachChooser, PICKER_WORDS } from '../vendor/asset-picker.js';
 import { admittedReceives } from '../vendor/tooling/lsp/single-step-book.mjs';
 import * as seqob from '../vendor/seqob.js';
@@ -55,7 +58,10 @@ const $ = (id) => document.getElementById(id);
 let recvConf0 = false, recvFull = false, recvMore = false, recvOampOpen = false;
 const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
 
-const rpc = (method, params = {}) => uiRequest(chrome.runtime, method, params);
+const rpc = (method, params = {}) => uiRequest(chrome.runtime, method, params).catch((e) => {
+  if (isWalletStopped(e)) recoverWallet().catch(() => {});
+  throw e;
+});
 
 // Keep the service worker (and its wasm engine) warm while the popup is open.
 keepPopupConnected(chrome.runtime);
@@ -96,6 +102,7 @@ function tab(name) {
 }
 for (const b of document.querySelectorAll('.tabs [data-tab]')) b.onclick = () => tab(b.dataset.tab);
 
+let overviewEpoch = 0;
 let OV = null;   // last overview snapshot
 
 // ---- boot / routing ----
@@ -127,7 +134,8 @@ $('btnCreateGo').onclick = async () => {
     $('btnCreateGo').disabled = true;
     await rpc('create', { mnemonic: $('newPhrase').dataset.phrase, password: pw });
     resetChannels($('leafChannels'));
-    view('vApp'); await refreshOverview();
+    dropComposer();
+    view('vApp'); await refreshOverview(); reopenTrade();
   } catch (e) { $('createErr').textContent = e.message; }
   finally { $('btnCreateGo').disabled = false; }
 };
@@ -141,7 +149,8 @@ $('btnImportGo').onclick = async () => {
     $('btnImportGo').disabled = true;
     await rpc('create', { mnemonic: $('importPhrase').value, password: pw });
     resetChannels($('leafChannels'));
-    view('vApp'); await refreshOverview(); askIfIdle();
+    dropComposer();
+    view('vApp'); await refreshOverview(); reopenTrade(); askIfIdle();
   } catch (e) { $('importErr').textContent = e.message; }
   finally { $('btnImportGo').disabled = false; }
 };
@@ -153,20 +162,43 @@ $('btnUnlock').onclick = async () => {
     $('btnUnlock').disabled = true;
     await rpc('unlock', { password: $('unlockPw').value });
     resetChannels($('leafChannels'));
-    view('vApp'); await refreshOverview(); askIfIdle();
+    view('vApp'); await refreshOverview(); reopenTrade(); askIfIdle();
   } catch (e) { $('unlockErr').textContent = e.message; }
   finally { $('btnUnlock').disabled = false; }
 };
 $('unlockPw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnUnlock').click(); });
-$('btnLock').onclick = async () => { resetChannels($('leafChannels')); await rpc('lock'); view('vUnlock'); };
+$('btnLock').onclick = async () => { resetChannels($('leafChannels')); dropComposer(); await rpc('lock'); view('vUnlock'); };
 
+async function refreshDisplayedOverview() {
+  const captured = OV, epoch = overviewEpoch;
+  const value = await rpc('overview', { withLn: false });
+  if (!overviewMatches(OV, captured, value, overviewEpoch, epoch)) return;
+  OV = value; renderOverview();
+}
+async function recoverWallet() {
+  const tag = OV?.tag;
+  dropComposer();
+  const epoch = overviewEpoch;
+  if (!tag) return;
+  const request = (method, params) => uiRequest(chrome.runtime, method, params);
+  const state = await request('state');
+  if (!state.unlocked || epoch !== overviewEpoch || OV?.tag !== tag) return;
+  const value = await request('overview', { withLn: true });
+  if (epoch !== overviewEpoch || OV?.tag !== tag || value?.tag !== tag) return;
+  OV = value;
+  renderOverview();
+  reopenTrade();
+}
 // ---- balance ----
 async function refreshOverview() {
   // Fast paint without Lightning, then a second pass folding LN in.
-  try { OV = await rpc('overview', { withLn: false }); renderOverview(); } catch (e) { $('syncNote').textContent = e.message; }
+  const epoch = overviewEpoch;
+  try { const value = await rpc('overview', { withLn: false }); if (epoch !== overviewEpoch) return; OV = value; renderOverview(); } catch (e) { $('syncNote').textContent = e.message; }
   rpc('sync').then(async () => {
-    OV = await rpc('overview', { withLn: true });
-    renderOverview();
+    const captured = OV;
+    const value = await rpc('overview', { withLn: true });
+    if (!overviewMatches(OV, captured, value, overviewEpoch, epoch)) return;
+    OV = value; renderOverview();
   }).catch((e) => { $('syncNote').className = 'status err'; $('syncNote').textContent = 'Sync failed: ' + e.message; });
 }
 
@@ -476,13 +508,20 @@ function parseAmount(str, d) {
 // ---- LN progress events ----
 let lnProgressTarget = null;
 chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.scope === 'wallet-lifecycle') recoverWallet().catch(() => {});
   if (msg && msg.scope === 'ui-event') {
     if (msg.event === 'ln-progress' && lnProgressTarget && lnProgressTarget.isConnected) {
       lnProgressTarget.className = 'status'; lnProgressTarget.textContent = msg.text;
     }
-    if (msg.event === 'locked') { resetChannels($('leafChannels')); for (const x of document.querySelectorAll('.modal')) x.remove(); view('vUnlock'); }
+    if (msg.event === 'locked') { resetChannels($('leafChannels')); dropComposer(); for (const x of document.querySelectorAll('.modal')) x.remove(); view('vUnlock'); }
+    // A trade of this wallet the background moved on (src/bg-trades.js): its figure and its row.
+    if (msg.event === 'trades-changed' && OV && msg.tag && msg.tag === OV.tag) {
+      const captured = OV, epoch = overviewEpoch;
+      rpc('overview', { withLn: false }).then((v) => { if (overviewMatches(OV, captured, v, overviewEpoch, epoch)) { OV = v; renderOverview(); } }).catch(() => {});
+      if (composer && composerTag === msg.tag) followSoon();
+    }
     // The leaf wallet's balance changed: the figures and the headline count it.
-    if (msg.event === 'leaves-changed' && OV) rpc('overview', { withLn: false }).then((v) => { OV = v; renderOverview(); if (isDefault() && !$('tSend').classList.contains('hide')) updateDefaultAvail(); }).catch(() => {});
+    if (msg.event === 'leaves-changed' && OV) refreshDisplayedOverview().then(() => { if (isDefault() && !$('tSend').classList.contains('hide')) updateDefaultAvail(); }).catch(() => {});
   }
   if (msg && msg.scope === 'leaf-event' && msg.event === 'leafArrived' && faucetWaiting && msg.data
     && String(msg.data.asset || '').toLowerCase() === faucetWaiting.asset) {
@@ -1120,7 +1159,8 @@ function exitQuoteBox(leaf, q) {
 $('btnLeafCare').onclick = () => leafAct('Running…', () => rpc('leaves.care'));
 
 $('setMode').onchange = async () => {
-  try { await rpc('setMode', { mode: $('setMode').value }); await renderLeaves(); if (OV) { OV = await rpc('overview', { withLn: false }); renderOverview(); } }
+  const captured = OV, epoch = overviewEpoch;
+  try { await rpc('setMode', { mode: $('setMode').value }); await renderLeaves(); if (OV) { const value = await rpc('overview', { withLn: false }); if (overviewMatches(OV, captured, value, overviewEpoch, epoch)) { OV = value; renderOverview(); } } }
   catch (e) { $('settingsStatus').className = 'status err'; $('settingsStatus').textContent = e.message; }
 };
 $('btnLeafJoin').onclick = async () => {
@@ -2121,7 +2161,7 @@ async function recvTick() {
   // The wallet's figures are read again every few seconds while Receive is open. The wallet looks for
   // what it was paid on its own schedule: no sync is asked for here, which would queue ahead of a
   // payment or a trade a person starts meanwhile.
-  try { OV = await rpc('overview', { withLn: false }); } catch {}
+  try { await refreshDisplayedOverview(); } catch {}
   if (!receiveOpen()) return;
   if (!recvW.watching()) recvW.start(recvSnapshot()); else recvW.update(recvSnapshot());
   paintRecvArrive();
@@ -2375,6 +2415,30 @@ const FOLLOW_MS = 15 * 60_000;
 // ---- trade: the user composer (vendor/user-composer.js), the web wallet's own ----
 let leafAnchorDepth = null;
 let composer = null, userTrade = null, pairs = { chains: {} }, genesis = null, assetInfo = {}, supervised = [];
+// The wallet the composer was opened for; its claim on following that wallet's trades, which the
+// background follows whenever the popup does not (src/trade-follow.js, src/bg-trades.js); its life;
+// and the box it draws in. On a lock or another wallet all of it is let go of (dropComposer): the
+// composer then draws, says, asks and moves nothing more of the wallet it was opened for.
+let composerTag = null, followHold = null, composerLife = null, composerBox = null;
+function dropComposer() {
+  overviewEpoch++;
+  const oldHold = followHold;
+  if (composerLife) composerLife.stop().finally(() => oldHold?.release());
+  else oldHold?.release();
+  if (composer) {
+    const S = composer.state;
+    clearTimeout(S.timer); clearInterval(S.refresh); clearTimeout(S.estTimer); clearTimeout(S.offeredTimer);
+    if (S.card && S.card.m) S.card.m.remove();
+  }
+  if (composerBox) composerBox.remove();
+  composer = null; userTrade = null; composerTag = null; followHold = null; composerLife = null; composerBox = null;
+}
+// The Trade tab drawn again for the wallet open now, when it is the tab shown.
+function reopenTrade() { if (!$('tTrade').classList.contains('hide')) renderTrade(); }
+// The trade records changed under the composer (a background pass): its rows drawn again, soon.
+let followSoonTimer = null;
+function followSoon() { clearTimeout(followSoonTimer); followSoonTimer = setTimeout(() => { if (composer) composer.follow(); }, 250); }
+window.addEventListener('storage', (e) => { if (composer && composerTag && e.key === tradesKey(composerTag)) followSoon(); });
 // The pairs as the operator serves them (a supervised asset's only by the in-tree swap).
 const served = () => servedPairs(pairs, supervised);
 const READ_TIMEOUT_MS = 20_000;
@@ -2396,22 +2460,22 @@ function knownAssets() {
   for (const h of Object.keys((OV && OV.registryAssets) || {})) s.add(h);
   return [...s].filter((a) => a === 'BTC' || /^[0-9a-f]{64}$/.test(a));
 }
-async function relayPairBook(base, quote) {
+async function relayPairBook(base, quote, fetcher = fetch, check = () => {}) {
+  check();
   const get = async (b, q) => {
-    const r = await fetch(`${seqob.seqobBase()}/v1/market/${b}/${q}/orderbook`, { cache: 'no-store', signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+    const r = await fetcher(`${seqob.seqobBase()}/v1/market/${b}/${q}/orderbook`, { cache: 'no-store', signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+    check();
     if (!r.ok) return [];
-    const j = await r.json();
+    const j = await r.json(); check();
     return (j.offers || []).map((o, i) => { const raw = JSON.parse(JSON.stringify(o)); seqob.normRelayOffer(o); return { ...o, _verified: seqob.verifyOffer(o), _relayJson: raw, _status: (j.statuses || [])[i] || null }; });
   };
   const t0 = Date.now();
   const [a, b] = await Promise.all([get(base, quote), get(quote, base).catch(() => [])]);
+  check();
   console.log(`[trade] book: ${a.length + b.length} offers in ${Date.now() - t0} ms`);
   const seen = new Set();
   return [...a, ...b].filter((o) => { const k = (o.maker_pubkey || '') + ':' + (o.offer_id || ''); if (seen.has(k)) return false; seen.add(k); return true; });
 }
-// The trade's BTC is paid and received on the Bitcoin ark, which lives in the offscreen
-// document: each method asked there (BigInt crosses as { $big }).
-const arkBtc = new Proxy({}, { get: (_, method) => async (arg) => fromWire(await rpc('default.ark', { method: String(method), args: toWire(arg) })) });
 let arkUp = false;
 // The confirmations the Bitcoin ark's server waits for before a board's BTC can be traded.
 let arkBoardConfs = null;
@@ -2427,47 +2491,67 @@ function refValue(h, atoms) {
 // Trades the popup waits on now, and the longest the wallet's upkeep is held for one of them.
 let tradeHolds = 0;
 const TRADE_HOLD_MS = 120_000;
-async function fetchJsonOnce(url, init) {
-  const r = await fetch(url, init ? { ...init, headers: { 'content-type': 'application/json' } } : { cache: 'no-store', signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-  return j;
-}
 async function renderTrade() {
   const root = $('userComposerRoot');
+  const tagNow = (OV && OV.tag) || 'default';
+  // Another wallet than the one the composer was opened for: its composer is let go of first.
+  if (composer && (composerTag !== tagNow || composerLife.generation !== OV?.generation)) dropComposer();
   if (!composer) {
-    rpc('default.leafInfo').then((i) => { leafAnchorDepth = anchorDepth(i); }).catch(() => {});
+    const tag = tagNow;
+    const life = tradeLife();
+    const generation = OV?.generation;
+    life.generation = generation;
+    const checkLife = life.check;
+    life.check = () => { checkLife(); if (!generation || OV?.tag !== tag || OV?.generation !== generation) throw walletStopped(); };
+    const tradeFetch = boundedFetch(fetch, () => life.controller.signal);
+    // What the composer asks the service worker, for this wallet alone (refused while another is
+    // open), and nothing at all once it is let go of.
+    const trpc = (method, params = {}) => life.run(() => rpc(method, { ...params, tag, generation }));
+    // The trade's BTC is paid and received on the Bitcoin ark, which lives in the offscreen
+    // document: each method asked there (BigInt crosses as { $big }).
+    const arkBtc = new Proxy({}, { get: (_, method) => async (arg) => fromWire(await trpc('default.ark', { method: String(method), args: toWire(arg) })) });
+    const box = el('div');
+    root.innerHTML = '';
+    root.appendChild(box);
+    trpc('default.leafInfo').then((i) => { life.check(); leafAnchorDepth = anchorDepth(i); }).catch(() => {});
     userTrade = createUserTrade({
       leaves: { command: async (cmd, args) => {
         const t = Date.now();
         console.log(`[trade] ${cmd} asked`);
         // While a quote or a confirmation holds (tradeHolds), the person waits on its reads.
-        try { return await rpc('default.leaf', { command: cmd, args: args || {}, person: tradeHolds > 0 }); }
+        try { return await trpc('default.leaf', { command: cmd, args: args || {}, person: tradeHolds > 0 }); }
         finally { console.log(`[trade] ${cmd}: ${Date.now() - t} ms`); }
       },
       // The wallet's upkeep starts nothing new while a person waits on a quote or a confirmation
       // (the offscreen host's `holdUpkeep`), as the web wallet's does.
       hold: async (f) => {
-        if (tradeHolds++ === 0) rpc('default.holdUpkeep', { ms: TRADE_HOLD_MS }).catch(() => {});
-        try { return await f(); }
-        finally { if (--tradeHolds === 0) rpc('default.holdUpkeep', { ms: 0 }).catch(() => {}); }
+        life.check();
+        if (tradeHolds++ === 0) trpc('default.holdUpkeep', { ms: TRADE_HOLD_MS }).catch(() => {});
+        try { return await life.run(f); }
+        finally { if (--tradeHolds === 0 && life.alive) trpc('default.holdUpkeep', { ms: 0 }).catch(() => {}); }
       } },
       fetchJson: async (url, init) => {
         const t = Date.now();
-        try { return await fetchJsonOnce(url, init); } finally { console.log(`[trade] ${init ? 'POST' : 'GET'} ${url.replace(BASE, '')}: ${Date.now() - t} ms`); }
+        try { return await life.run(async () => {
+          await trpc('wallet.check'); life.check();
+          const r = await tradeFetch(url, { ...init, cache: 'no-store', headers: { ...(init?.body != null ? { 'content-type': 'application/json' } : {}), ...init?.headers } }); life.check();
+          const j = await r.json().catch(() => null); life.check();
+          if (!r.ok) throw new Error(j?.error || ('HTTP ' + r.status));
+          return j;
+        }); } finally { console.log(`[trade] ${init ? 'POST' : 'GET'} ${url.replace(BASE, '')}: ${Date.now() - t} ms`); }
       },
       makers: () => LEAF_MAKERS,
-      relayBook: (pay, receive) => relayPairBook(receive, pay),
-      relayFills: async (pay, receive) => {
-        const get = async (b, q) => { const r = await fetch(`${seqob.seqobBase()}/v1/market/${b}/${q}/fills?limit=500`, { cache: 'no-store' }); return r.ok ? ((await r.json()).fills || []) : []; };
+      relayBook: (pay, receive) => life.run(() => relayPairBook(receive, pay, tradeFetch, life.check)),
+      relayFills: (pay, receive) => life.run(async () => {
+        const get = async (b, q) => { const r = await tradeFetch(`${seqob.seqobBase()}/v1/market/${b}/${q}/fills?limit=500`, { cache: 'no-store' }); return r.ok ? ((await r.json()).fills || []) : []; };
         const [a, b] = await Promise.all([get(receive, pay).catch(() => []), get(pay, receive).catch(() => [])]);
-        return [...a, ...b];
-      },
-      outputValue: async (txid, vout) => {
-        const r = await fetch(`${ESPLORA}/tx/${txid}`, { cache: 'no-store' }); if (!r.ok) return null;
-        const o = ((await r.json()).vout || [])[vout]; return o && o.value != null ? String(o.value) : null;
-      },
-      admitted: async () => ({ pairs: served(), genesis }),
+        life.check(); return [...a, ...b];
+      }),
+      outputValue: (txid, vout) => life.run(async () => {
+        const r = await tradeFetch(`${ESPLORA}/tx/${txid}`, { cache: 'no-store' }); life.check(); if (!r.ok) return null;
+        const o = ((await r.json()).vout || [])[vout]; life.check(); return o && o.value != null ? String(o.value) : null;
+      }),
+      admitted: () => life.run(() => ({ pairs: served(), genesis })),
       // Atoms of `receive` an atom of `pay` is worth on the price feed, or null when either is
       // unpriced: the engine leaves out any entry far off it (the web wallet's rule).
       fairRate: (pay, receive) => {
@@ -2476,28 +2560,36 @@ async function renderTrade() {
         return (a.price / b.price) * Math.pow(10, b.precision - a.precision);
       },
       // A trade that changed what the wallet holds: the balance is read again.
-      changed: () => { refreshOverview(); },
+      changed: () => { if (life.alive) refreshDisplayedOverview().catch(() => {}); },
       // BTC at the wallet's address, moved to the Bitcoin ark for a trade that pays more than the
       // ark holds (default mode only; the service worker answers 0 otherwise).
-      btcAtAddress: async () => BigInt((await rpc('default.btcAtAddress', {})).sats || 0),
-      btcMove: (sats) => { rpc('default.boardBtcFor', { sats: String(sats) }).catch(() => {}); },
+      btcAtAddress: async () => BigInt((await trpc('default.btcAtAddress', {})).sats || 0),
+      btcMove: (sats) => { trpc('default.boardBtcFor', { sats: String(sats) }).catch(() => {}); },
       // What the balance shows of an asset, so one held but not payable yet reads as not ready,
       // never as none; and the board of what is on the chain, asked for at once.
       held: (a) => held(a),
       // What vests later: a trade that needs it is refused with its date.
       vesting: (a) => vestingOf(a),
-      prepare: () => { rpc('default.prepare').catch(() => {}); },
+      prepare: () => { trpc('default.prepare').catch(() => {}); },
       get btc() { return arkUp ? arkBtc : null; },
       onchain: null,
       // The operator's anchor depth, as the leaf library follows it: at 0 what is not ready yet
       // is on its way, ready a minute or two after its block.
       anchorDepth: () => leafAnchorDepth,
-      store: localStorage, tag: () => OV && OV.tag ? OV.tag : 'default',
+      // The records of the wallet it was opened for, and no other, whatever OV says later.
+      store: localStorage, tag: () => tag,
       log: (...a) => console.log(...a),
     });
+    // Its claim on following this wallet's trades: while a background pass runs, it is held once
+    // that pass lets go, and the composer follows at once.
+    const hold = holdFollow(typeof navigator !== 'undefined' ? navigator.locks : null, tag, {
+      onHeld: () => { if (composerLife === life && composer) composer.follow(); },
+    });
+    composerTag = tag; composerLife = life; followHold = hold; composerBox = box;
     composer = mountUserComposer({
-      root, engine: userTrade, assetMeta: metaOf, fmtAtoms, fmtShow: fmtAmount, parseAtoms: (t, p) => parseAmount(t, p),
-      session: (() => { try { return sessionStorage; } catch { return null; } })(), tag: () => OV && OV.tag ? OV.tag : 'default',
+      root: box, engine: popupEngine(userTrade, { hold, life, started: () => { if (life.alive) rpc('trades.started').catch(() => {}); } }),
+      assetMeta: metaOf, fmtAtoms, fmtShow: fmtAmount, parseAtoms: (t, p) => parseAmount(t, p),
+      session: (() => { try { return sessionStorage; } catch { return null; } })(), tag: () => tag,
       knownAssets, held, vestingAtoms: vestingAtomsOf,
       isHidden: (h) => !!(OV && (OV.hidden || []).includes(h)),
       refValue,
@@ -2505,11 +2597,11 @@ async function renderTrade() {
       admittedReceives: (pay) => admittedReceives(served(), genesis, pay),
       // The chosen pair's market above the inputs, from the relay's one trade log.
       market: { relay: () => seqob.seqobBase(), pairOf: (a, b) => displayPair(a, b, (h) => metaOf(h).ticker),
-        visible: () => !$('tTrade').classList.contains('hide') },
+        visible: () => life.alive && !$('tTrade').classList.contains('hide') },
       // A trade's transaction on Sequentia (an order taken with the wallet's own coins), in the explorer.
       links: (r) => r && /^[0-9a-f]{64}$/i.test(String(r.txid || '')) && OV ? [{ chain: 'Sequentia', href: OV.explorerTx + r.txid, text: r.txid.slice(0, 12) + '…' + r.txid.slice(-8) }] : [],
-      // A trade's end, said wherever the person is in the popup.
-      notify: (text) => toast(text),
+      // A trade's end, said wherever the person is in the popup (never one of a wallet let go of).
+      notify: (text) => { if (life.alive) toast(text); },
       openHistory: () => tab('history'),
     });
   }
@@ -2554,7 +2646,8 @@ $('btnRemoveWallet').onclick = async () => {
     await rpc('removeWallet', { password: $('removePw').value });
     resetChannels($('leafChannels'));
     $('removePw').value = '';
-    OV = null; composer = null; userTrade = null; recvCode = null;
+    dropComposer();
+    OV = null; recvCode = null;
     view('vWelcome');
   } catch (e) { $('removeStatus').className = 'status err'; $('removeStatus').textContent = e.message; }
   finally { $('btnRemoveWallet').disabled = false; }

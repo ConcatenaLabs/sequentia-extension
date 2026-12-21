@@ -47,10 +47,12 @@ import { decodeBolt11 } from './vendor/bolt11.js';
 import { HDKey, mnemonicToSeedSync, btc } from './vendor/btc.js';
 import { BTC_ARK, T4_API, BTC_FEERATE } from './src/config.js';
 import { toWire, fromWire } from './src/wire.js';
+import { WALLET_STOPPED, WALLET_STOPPED_CODE } from './src/wallet-stopped.js';
 import { mountLnAddress, nameKey, metadataHash } from './vendor/lnaddr.js';
 import { LSP, LNADDR_DOMAIN } from './src/config.js';
 
 const BTC_DUST = 294n;
+let arkGeneration = 0;
 const A = { ark: null, fp: null, phrase: null, lastBoard: null, lastError: null, name: null, nameKey: null, idx: null, idxTimer: null, nameWant: false };
 const sw = async (method, params = {}) => {
   const r = await chrome.runtime.sendMessage({ scope: 'ui', method, params });
@@ -76,10 +78,12 @@ const figuresWire = (f) => ({ tag: A.tag, total: String(f.total), spendable: Str
 const fmtBtc8 = (sats) => { const n = BigInt(sats), w = n / 100000000n, f = (n % 100000000n).toString().padStart(8, '0').replace(/0+$/, ''); return w.toString() + (f ? '.' + f : ''); };
 
 async function start({ mnemonic, tag }) {
+  const epoch = ++arkGeneration;
   if (!mnemonic) throw { message: 'the wallet is locked' };
   const config = arkConfig(BTC_ARK);
   if (!config) throw { message: 'no Bitcoin ark is configured' };
   const fp = await fingerprint(mnemonic);
+  if (epoch !== arkGeneration) throw { code: WALLET_STOPPED_CODE, message: WALLET_STOPPED };
   if (A.ark && A.fp === fp) { A.tag = tag; await A.ark.open(); return { open: A.ark.isOpen() }; }
   stop();
   A.tag = tag;
@@ -180,6 +184,7 @@ async function name({ op, name: wanted, want }) {
 }
 
 function stop() {
+  arkGeneration++;
   if (A.ark) { try { A.ark.close(); } catch {} }
   if (A.name) { try { A.name.stop(); } catch {} }
   clearInterval(A.idxTimer); A.idxTimer = null; A.idx = null;
@@ -191,7 +196,8 @@ function keys() {
   const root = HDKey.fromMasterSeed(mnemonicToSeedSync(A.phrase));
   return (internal, i) => root.derive(`m/84'/1'/0'/${internal ? 1 : 0}/${i}`);
 }
-async function utxos(lim) {
+async function utxos(lim, check = () => {}) {
+  check();
   const node = keys();
   const jobs = [];
   for (const internal of [false, true]) for (let i = 0; i < lim; i++) jobs.push([internal, i]);
@@ -199,13 +205,17 @@ async function utxos(lim) {
     const n = node(internal, i);
     const p = btc.p2wpkh(n.publicKey, btc.TEST_NETWORK);
     const us = await fetch(`${T4_API}/address/${p.address}/utxo`).then((r) => r.json()).catch(() => []);
+    check();
     return us.map((u) => ({ txid: u.txid, vout: u.vout, value: BigInt(u.value), script: p.script, priv: n.privateKey, confirmed: !!(u.status && u.status.confirmed) }));
   }));
+  check();
   return lists.flat();
 }
-function drain(sel, changeNext) {
+function drain(sel, changeNext, check = () => {}) {
+  check();
   const node = keys();
   return async (address, sats) => {
+    check();
     const conf = sel.filter((u) => u.confirmed);
     if (!conf.length) throw new Error('no confirmed BTC to move');
     const inSum = conf.reduce((n, u) => n + u.value, 0n);
@@ -221,7 +231,7 @@ function drain(sel, changeNext) {
     for (const u of conf) { const k = [...u.priv].join(','); if (!seen.has(k)) { seen.add(k); privs.push(u.priv); } }
     return {
       psbtHex: Array.from(psbt, (b) => b.toString(16).padStart(2, '0')).join(''), txid: tx.id,
-      finish: () => { for (const k of privs) tx.sign(k); tx.finalize(); return { hex: tx.hex }; },
+      finish: () => { check(); for (const k of privs) tx.sign(k); tx.finalize(); return { hex: tx.hex }; },
     };
   };
 }
@@ -232,12 +242,26 @@ async function broadcast(hex) {
   return t;
 }
 // `cap`: the most the board carries, in sats (the band's room, src/ark-band.js), or none.
-async function board({ lim = 20, changeNext = 0, cap = null } = {}) {
-  if (!A.ark || !A.ark.isOpen()) return null;
-  // While BTC leaves the ark alone, or needs the address's BTC to pay its way out, nothing goes in.
-  if (A.ark.exitHolds && A.ark.exitHolds()) return null;
-  const sel = await utxos(Math.max(1, Math.min(200, Number(lim) || 20)));
-  const r = await A.ark.board({ utxos: async () => sel, buildUnsigned: drain(sel, Number(changeNext) || 0), broadcast, cap: cap == null ? null : BigInt(cap) });
+async function board({ lim = 20, changeNext = 0, cap = null, tag, generation } = {}) {
+  const ark = A.ark, epoch = arkGeneration;
+  const check = () => { if (epoch !== arkGeneration || ark !== A.ark || (tag != null && tag !== A.tag)) throw { code: WALLET_STOPPED_CODE, message: WALLET_STOPPED }; };
+  const authorized = async () => {
+    check();
+    if (generation) {
+      const r = await chrome.runtime.sendMessage({ scope: 'ui', method: 'wallet.check', params: { tag, generation } });
+      check();
+      if (!r?.ok) throw { code: WALLET_STOPPED_CODE, message: WALLET_STOPPED };
+    }
+  };
+  await authorized(); check();
+  if (!ark || !ark.isOpen() || ark.exitHolds?.()) return null;
+  const sel = await utxos(Math.max(1, Math.min(200, Number(lim) || 20)), check); check();
+  await authorized(); check();
+  const r = await ark.board({ utxos: async () => { await authorized(); check(); return sel; },
+    buildUnsigned: drain(sel, Number(changeNext) || 0, check),
+    broadcast: async (hex) => { await authorized(); check(); const txid = await broadcast(hex); check(); return txid; },
+    cap: cap == null ? null : BigInt(cap) });
+  check();
   A.lastBoard = { at: Date.now(), value: r ? { txid: r.txid, amount: r.amount } : null };
   return A.lastBoard.value;
 }
@@ -260,6 +284,9 @@ async function handle(op, args) {
     case 'invoice': await need(); return await A.ark.invoice(String(args.sats), args.description || 'Receive');
     case 'received': return await need().received(String(args.hash));
     case 'ln': {
+      // A trade's method names the wallet it is for (src/default-mode.js arkLightning `tag`): never
+      // asked of another wallet's ark than the one it was asked for.
+      if (args.tag !== undefined && args.tag !== A.tag) throw { code: WALLET_STOPPED_CODE, message: WALLET_STOPPED };
       const l = need().lightning();
       const m = String(args.method);
       if (!l || typeof l[m] !== 'function') throw { message: 'no such method ' + m };
@@ -276,13 +303,14 @@ async function handle(op, args) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender.id === chrome.runtime.id && msg?.scope === 'wallet-lifecycle') { stop(); return false; }
   if (!msg || msg.scope !== 'ark' || sender.id !== chrome.runtime.id) return;
   handle(msg.op, msg.args || {})
     .then((value) => sendResponse({ ok: true, value }))
     .catch((e) => {
       const message = (e && e.message) ? e.message : String(e);
       A.lastError = { at: Date.now(), message };
-      sendResponse({ ok: false, error: { message } });
+      sendResponse({ ok: false, error: { message, ...(e && e.code === WALLET_STOPPED_CODE ? { code: e.code } : {}) } });
     });
   return true;
 });

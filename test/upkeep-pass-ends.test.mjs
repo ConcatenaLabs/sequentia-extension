@@ -64,7 +64,7 @@ async function host(L, storage) {
     runtime: {
       id: 'test',
       onMessage: { addListener: (f) => { listener = f; } },
-      sendMessage: async (m) => { if (m && m.scope === 'leaf-event') events.push({ at: Date.now(), ...m }); },
+      sendMessage: async (m) => { if (m?.method === 'wallet.check') return { ok: true }; if (m && m.scope === 'leaf-event') events.push({ at: Date.now(), ...m }); },
     },
   };
   // One command in the worker at a time, each answered after its modeled cost.

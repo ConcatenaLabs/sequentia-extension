@@ -1,3 +1,4 @@
+import { walletReady, walletGeneration, invalidateWallet, walletGuard, checkWallet } from './src/wallet-lifecycle.js';
 import { clearPaidRoomReceipts } from './src/paid-room.js';
 // Background service worker: owns the wallet engine and routes every message.
 //
@@ -51,6 +52,9 @@ import * as lnCache from './src/ln-sum-cache.js';
 import { vestingFor, vestingAtoms, vestingAssets } from './vendor/default-arca.js';
 import { tagOf } from './src/mode.js';
 import { EXPLORER_TX, EXPLORER_T4_TX } from './src/config.js';
+import { makeConductor, answerWire, TRADES_ALARM, TRADES_ALARM_MINUTES } from './src/bg-trades.js';
+import { ensureOffscreen, offscreenUp } from './src/offscreen-doc.js';
+import { walletStopped } from './src/wallet-stopped.js';
 
 // ---- crash breadcrumbs: record the worker's last breath so a death mid-
 // operation is diagnosable from the next boot (read via the debug method).
@@ -117,11 +121,68 @@ chrome.runtime.onConnect.addListener((port) => {
     }
     uiPorts++;
     leaves.tellInUse(true).catch(() => {});
-    port.onDisconnect.addListener(() => { uiPorts = Math.max(0, uiPorts - 1); if (!uiPorts) leaves.tellInUse(false).catch(() => {}); });
+    // The popup closed: its trades are followed from here on (src/bg-trades.js), at once.
+    port.onDisconnect.addListener(() => {
+      uiPorts = Math.max(0, uiPorts - 1);
+      if (!uiPorts) { leaves.tellInUse(false).catch(() => {}); bgTrades.kick('popup-closed'); }
+    });
   }
 });
 let uiPorts = 0;
 leaves.setInUseSource(() => uiPorts > 0);
+
+// ---- the popup's trades, followed while the popup is closed (src/bg-trades.js, offscreen-trades.js) ----
+// The wallet open in the engine now, by its tag, and only while it is the one kept as last opened:
+// none while the engine is closed (a lock, a wallet being made or removed).
+let openTagOf = { w: null, tag: null };
+async function openWalletTag() {
+  const w = engine.getWollet();
+  if (!w) return null;
+  if (openTagOf.w !== w) { let t = null; try { t = tagOf(w.descriptor().toString()); } catch {} openTagOf = { w, tag: t }; }
+  const kept = await walletTagNow();
+  return openTagOf.tag && openTagOf.tag === kept ? kept : null;
+}
+const bgTrades = makeConductor({
+  unlocked: async () => { await walletReady; return !!(await sessionMnemonic()); },
+  walletTag: () => openWalletTag(),
+  operator: () => leaves.config(),
+  pass: async (wallet) => {
+    await ensureOffscreen();
+    const r = await chrome.runtime.sendMessage({ scope: 'utrade', op: 'pass', wallet });
+    if (!r || !r.ok) throw new Error((r && r.error) || 'the offscreen document did not answer');
+    return r.value;
+  },
+  tellStop: async () => { if (await offscreenUp()) await chrome.runtime.sendMessage({ scope: 'utrade', op: 'stop' }); },
+  // A pass's reads are the wallet's own work, in line with the upkeep (never a person's).
+  leaf: (command, args, o) => leaves.runUser(command, args, { person: false, tag: o.tag, guard: o.guard }),
+  ark: (method, args, o) => dm.arkLightning(method, args, o),
+  // What the composer reads from the popup's figures: what the wallet holds of each asset, what
+  // vests later, the prices, and whether the Bitcoin ark is open.
+  context: async (assets) => {
+    const prices = {};
+    for (const h of assets) {
+      if (h === 'BTC') prices.BTC = { precision: 8, price: A.unitPrice('BTC') };
+      else if (/^[0-9a-f]{64}$/.test(h)) { const m = A.assetMeta(h); prices[h] = { precision: m.precision, price: A.unitPrice(h) }; }
+    }
+    let held = {};
+    try { if (await engine.ensureOpen()) { const b = await engine.balances(); held = (await siteTrade.figures({ seq: b.seq, btc: b.btc }, false)).total || {}; } } catch {}
+    const sum = await leaves.leafSum().catch(() => null);
+    return { ark: await dm.arkIsOpen(), held, vesting: sum && Array.isArray(sum.vesting) ? sum.vesting : [], prices };
+  },
+  btcAtAddress: () => dm.btcAtAddress(),
+  btcMove: (sats, scope) => dm.boardBtcFor(sats, scope),
+  invalidate: invalidateWallet,
+  alarm: (on) => { if (on) chrome.alarms.create(TRADES_ALARM, { periodInMinutes: TRADES_ALARM_MINUTES }); else chrome.alarms.clear(TRADES_ALARM).catch(() => {}); },
+  prepare: () => { leaves.hostOp('syncSoon').catch(() => {}); },
+  // A trade the background moved on: an open popup of that wallet reads it again.
+  changed: (tag) => { chrome.runtime.sendMessage({ scope: 'ui-event', event: 'trades-changed', tag }).catch(() => {}); },
+  popupOpen: () => uiPorts > 0,
+  token: () => crypto.randomUUID(),
+  log: (...a) => console.info(...a),
+});
+try {
+  chrome.alarms.onAlarm.addListener((a) => { if (a && a.name === TRADES_ALARM) bgTrades.kick('alarm'); });
+} catch { /* alarms unavailable in this context */ }
 
 function emitToOrigin(origin, event, data) {
   const s = dappPorts.get(origin);
@@ -170,6 +231,9 @@ dex.setProgressSink((text) => {
 async function afterUnlock() {
   await engine.ensureOpen();
   await armAutoLock();
+  // The wallet open: its trades are followed from here (src/bg-trades.js), and once more when its
+  // leaf wallet runs.
+  bgTrades.kick('unlock');
   // Non-blocking warm-up: registry, prices, fee rates, OpenAMP identity,
   // pending Lightning move resume, first sync.
   (async () => {
@@ -184,11 +248,15 @@ async function afterUnlock() {
     // Bitcoin ark wallet of this phrase (src/default-mode.js).
     dm.ensureArk().then(() => dm.boardBtcSoon()).catch((e) => console.warn('[btc ark]', (e && e.message) ?? e));
     await dm.autoJoin().catch(() => {});
-    leaves.ensureRunning().then(() => dm.syncDefaults()).then(() => resumeLeafTrades()).catch((e) => console.warn('[leaves] could not start:', (e && e.message) ?? e));
+    leaves.ensureRunning().then(() => dm.syncDefaults()).then(() => resumeLeafTrades()).catch((e) => console.warn('[leaves] could not start:', (e && e.message) ?? e))
+      .finally(() => bgTrades.kick('unlock'));
   })().catch(() => {});
 }
 
 async function doLock() {
+  // First, before anything awaits: no trade of this wallet is followed, signed or handed over in the
+  // background from this moment (src/bg-trades.js).
+  bgTrades.stop('lock');
   lnCache.invalidate();
   await vaultLock();
   lnCache.invalidate();
@@ -214,12 +282,18 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // syncIfStale; only a pending Lightning move (fund safety) resumes eagerly.
 (async () => {
   if (await sessionMnemonic()) {
-    await engine.ensureOpen().catch(() => {});
+    const open = await engine.ensureOpen().catch(() => false);
+    // The wallet open again in this service worker: its trades are followed from where their
+    // records left them (src/bg-trades.js), and once more when its leaf wallet runs.
+    if (open) bgTrades.kick('boot');
     if (await ln.pendingMove()) ln.resumePendingMove().catch(() => {});
     dm.ensureArk().catch(() => {});
-    dm.autoJoin().then(() => leaves.ensureRunning()).then(() => dm.syncDefaults()).then(() => resumeLeafTrades()).catch(() => {});
+    dm.autoJoin().then(() => leaves.ensureRunning()).then(() => dm.syncDefaults()).then(() => resumeLeafTrades()).catch(() => {})
+      .finally(() => { if (open) bgTrades.kick('boot'); });
   } else {
     markTakesWaiting().catch(() => {});
+    // Locked: a follower the offscreen document kept from before lets its engine go.
+    bgTrades.stop('locked');
   }
 })();
 
@@ -299,6 +373,8 @@ async function refreshLnAfterSwap(job) {
   await lnCache.refresh({ io: lnIo, summarize: () => ln.summary(Object.keys(bal.seq)), tagNow: walletTagNow, isOpen: lnWalletOpen });
 }
 async function overview({ withLn = false } = {}) {
+  await walletReady;
+  const generation = walletGeneration();
   await engine.ensureOpen();
   // Keep display data fresh without the unlock-time warm-up: refresh prices,
   // fee rates, and the registry in the background when they have gone stale.
@@ -431,9 +507,11 @@ async function overview({ withLn = false } = {}) {
   for (const r of rows) if (r.refVal != null) { totalRef += r.refVal; anyPriced = true; }
 
   if (!(await lnWalletOpen()) || await walletTagNow() !== lnTag) throw new Error('the wallet changed');
-  return {
+  checkWallet(generation);
+  const snapshot = {
     rows,
     mode: walletMode,
+    generation,
     tag: await walletTagNow(),
     hidden: await hiddenAssets().catch(() => []),
     ref, refOptions: A.refOptions(),
@@ -450,6 +528,8 @@ async function overview({ withLn = false } = {}) {
     policyHex: engine.getPolicyHex(),
     explorerTx: EXPLORER_TX, explorerT4Tx: EXPLORER_T4_TX,
   };
+  checkWallet(generation);
+  return snapshot;
 }
 
 // ---- send routing (popup review flow) ----
@@ -495,6 +575,9 @@ const uiMethods = {
   'create': async ({ mnemonic, password }) => {
     await engine.validateMnemonic(mnemonic);
     await vaultCreate(mnemonic, password);
+    // Another wallet, made: nothing of the one before is followed from here on (a create refused
+    // above leaves the open wallet as it was, its trades followed).
+    bgTrades.stop('wallet');
     lnCache.invalidate();
     staking.dropAllReviews();
     await leaves.stop();
@@ -742,16 +825,21 @@ const uiMethods = {
     boardConfirmations: Number(((await dm.arkInfo()) || {}).required_board_confirmations) || null }),
   // The trade composer (popup) asks the leaf library and the ark through these.
   // `person`: the popup's composer asks while a person waits on a quote or a confirmation.
-  'default.leaf': async ({ command, args, person }) => {
-    try { return await leaves.runUser(String(command), args || {}, { person: !!person }); }
+  // `tag`: the wallet the composer was opened for: a command for another wallet than the one open is
+  // refused, unsent (src/leaves.js runUser).
+  'default.leaf': async ({ command, args, person, tag, generation }) => {
+    try { return await leaves.runUser(String(command), args || {}, { person: !!person, tag: tag || undefined, guard: generation ? walletGuard(generation) : null }); }
     catch (e) { throw ((await leaves.mode()) === 'developer' ? e : dm.userRefusal(e)); }
   },
+  // The popup confirmed a trade: followed from here whenever the popup is closed.
+  'wallet.check': async ({ generation, tag }) => { checkWallet(generation); if (!(await sessionMnemonic()) || tag !== await walletTagNow()) throw walletStopped(); checkWallet(generation); return true; },
+  'trades.started': async () => { bgTrades.kick('trade-start'); return { ok: true }; },
   // The Trade tab's reads of the operator's `info` (its anchor depth, the assets it supervises): a
   // person opened the tab.
   'default.leafInfo': async () => await leaves.ask('info'),
   // The composer asks for this when an asset is held but not payable yet: the leaf host syncs,
   // which boards what is on the chain.
-  'default.prepare': async () => { leaves.hostOp('syncSoon').catch(() => {}); return { ok: true }; },
+  'default.prepare': async ({ generation } = {}) => { await leaves.hostOp('syncSoon', {}, generation ? walletGuard(generation) : () => true); return { ok: true }; },
   // Hide an asset from the balance list and the pickers' first rows, or show it again.
   'setHidden': async ({ hex, on }) => ({ hidden: await setHidden(String(hex || ''), !!on) }),
   'default.assetMeta': async ({ hexes }) => {
@@ -761,8 +849,9 @@ const uiMethods = {
     if ((hexes || []).includes('BTC')) out.BTC = { ticker: 'BTC', precision: 8, price: A.unitPrice('BTC') };
     return out;
   },
-  'default.ark': async ({ method, args }) => await dm.arkLightning(String(method), args),
-  'default.boardBtcFor': async ({ sats }) => { dm.boardBtcFor(sats).catch((e) => console.warn('[btc ark] board:', (e && e.message) ?? e)); return { ok: true }; },
+  // `tag`: the wallet the popup's composer was opened for; refused while another is open.
+  'default.ark': async ({ method, args, tag, generation }) => await dm.arkLightning(String(method), args, { tag: tag || undefined, generation, guard: generation ? walletGuard(generation) : null }),
+  'default.boardBtcFor': async ({ sats, tag, generation }) => await dm.boardBtcFor(sats, { tag, guard: generation ? walletGuard(generation) : null }),
   'default.btcAtAddress': async () => ({ sats: await dm.btcAtAddress() }),
   'default.exitEstimate': async () => await dm.exitEstimate(),
   'default.exitStart': async ({ vtxos }) => await dm.exitStart(vtxos),
@@ -770,6 +859,7 @@ const uiMethods = {
   // wallet made next shows none of their coins. The phrase is the way back.
   'removeWallet': async ({ password }) => {
     await vaultUnlock(password);
+    bgTrades.stop('remove');
     const tag = tagOf(engine.getWollet() ? engine.getWollet().descriptor().toString() : '');
     const arkTag = tag || await walletTagNow().catch(() => null);
     // What the staking steps noted for this wallet's staking key goes with it.
@@ -845,7 +935,8 @@ const uiMethods = {
   'leaves.exitQuote': async ({ leaf }) => ({ quote: await leaves.run('exit_quote', { leaf_id: String(leaf) }) }),
   'leaves.exit': async ({ leaf, shown, feeAsset }) => ({ result: await leaves.run('exit', { leaf_id: String(leaf), shown: shown || {}, ...(feeAsset ? { fee_asset: String(feeAsset) } : {}) }) }),
   'leaves.takeHome': async ({ quote }) => ({ result: await leaves.hostOp('takeHome', { quote: quote || {} }) }),
-  'leaves.join': async (cfg) => ({ info: await leaves.join(cfg || {}) }),
+  // Another operator: the trades followed for the one before are not followed through this one.
+  'leaves.join': async (cfg) => { bgTrades.stop('operator'); try { return { info: await leaves.join(cfg || {}) }; } finally { bgTrades.kick('operator'); } },
   'leaves.sync': async () => ({ result: await leaves.syncNow() }),
   // What the wallet does by itself, shown and steered in developer mode: `care` now, a
   // plan cancelled, and Release: the plan's current coin given up in the next round for a
@@ -942,6 +1033,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     return false;
   }
+  // A background pass's command, from the offscreen document (offscreen-trades.js): answered only for
+  // the wallet it was started for, while that wallet is open and unlocked (src/bg-trades.js).
+  if (msg && msg.scope === 'utrade-ask') {
+    if (sender.id !== chrome.runtime.id || !String(sender.url || '').startsWith(chrome.runtime.getURL('offscreen.html'))) {
+      sendResponse({ ok: false, error: { message: 'forbidden' } });
+      return false;
+    }
+    answerWire(bgTrades, msg).then(sendResponse);
+    return true;
+  }
   // Offscreen-document job telemetry: relay progress to the dapp pages.
   if (msg && (msg.scope === 'oln-progress' || msg.scope === 'oln-done' || msg.scope === 'oln-ping' || msg.scope === 'oln-store')) {
     if (msg.scope === 'oln-progress') emitToAll('dexProgress', { text: msg.text, job: msg.job });
@@ -963,6 +1064,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   (async () => {
     try {
+      await walletReady;
       if (msg && msg.scope === 'ui') {
         // Only extension pages may use the ui scope.
         if (sender.id !== chrome.runtime.id || (sender.url && !sender.url.startsWith('chrome-extension://'))) {
@@ -973,7 +1075,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // Something a person asked for: the wallet's own moves wait twenty seconds after it.
         if (!PASSIVE_UI.has(msg.method)) lnToArk.notePerson();
         await touchAutoLock();
+        const generation = msg.params?.generation;
+        if (generation) checkWallet(generation);
         const result = await fn(msg.params || {});
+        if (generation) checkWallet(generation);
         sendResponse({ ok: true, result });
         return;
       }
