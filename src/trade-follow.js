@@ -33,6 +33,7 @@ import { BASE, ESPLORA, USER_PAIRS_URL, LEAF_MAKERS } from './config.js';
 import { chainGenesis } from './chain-genesis.js';
 import { servedPairs, supervisedAssets } from './leaf-profiles.js';
 import { toWire, fromWire } from './wire.js';
+import { makeRestrictedDeps } from './restricted-hook.js';
 import { walletStopped, isWalletStopped, WALLET_STOPPED_CODE } from './wallet-stopped.js';
 
 // The engine's own key for a wallet's trade records (vendor/user-trade.js TRADES_KEY and its tag).
@@ -141,10 +142,10 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     return info;
   }
   // What the popup reads from its own figures, read again before each pass.
-  let ctx = { ark: false, held: {}, vesting: [], prices: {} };
+  let ctx = { ark: false, held: {}, vesting: [], prices: {}, restricted: {} };
   async function refresh(assets = []) {
     const c = await ask('context', { assets: [...new Set(assets)] });
-    ctx = { ark: !!(c && c.ark), held: (c && c.held) || {}, vesting: (c && Array.isArray(c.vesting)) ? c.vesting : [], prices: (c && c.prices) || {} };
+    ctx = { ark: !!(c && c.ark), held: (c && c.held) || {}, vesting: (c && Array.isArray(c.vesting)) ? c.vesting : [], prices: (c && c.prices) || {}, restricted: (c && c.restricted) || {} };
     try { sup = supervisedAssets(await leafInfo()); } catch (e) { if (isWalletStopped(e)) throw e; }
   }
   // The trade's BTC is paid and received on the Bitcoin ark (BigInt crosses as { $big }).
@@ -192,6 +193,16 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     store, tag: () => wallet.tag,
     now, log,
   };
+  // A restricted asset's trade followed here goes on as in the popup, its wallet side asked of the
+  // service worker through the same gate as every other command of a pass.
+  deps.restricted = makeRestrictedDeps({
+    ask: (method, params) => ask('restricted', { method, params }),
+    assets: () => ctx.restricted,
+    name: (h) => (ctx.restricted[h] && ctx.restricted[h].ticker) || String(h).slice(0, 8),
+    relayBook: relayPairBook, relayBase: () => RELAY, fetchFn,
+    pairs: () => pairs && servedPairs(pairs, sup), genesis: () => genesis,
+    held: (a) => deps.held(a), depth: () => anchorDepth(info), now,
+  });
   if (locks) deps.locks = locks;
   return { deps, refresh, setSignal: signal => { passSignal = signal; } };
 }

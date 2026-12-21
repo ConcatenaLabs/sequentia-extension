@@ -135,6 +135,10 @@ confidential `tsqb1…` addresses are an explicit opt-in).
   on either side that shows the other. A trade goes on whether the popup is open or not:
   closed, the offscreen document follows it (a maker's invoice renewed, a handover,
   Settled or Returned) for as long as the wallet that started it is open and unlocked.
+  A restricted asset the policy server co-signs trades there too, against the account's holding at
+  its enclave (`vendor/restricted-engine.js`, `vendor/restricted-trade.js`, the web wallet's): the
+  service worker checks the trade, holds the enclave to the contract the asset's issuance commits
+  to, and signs; the popup sends it the maker's signed offer and never holds a key.
   Every asset menu (Send's asset, the fee asset,
   Lightning's, restricted assets', the reward conversion's) is the same chooser. While the wallet has not joined yet,
   Receive shows the address, and the code takes its place on the open screen once
@@ -782,6 +786,8 @@ vendor/                modules copied from sequentia-web-wallet (btc.js,
                        lnupgrade.js, own-txs.js, lightning/ signer SDK,
                        default-arca.js, pay-code.js, receive-watch.js, btc-ark.js, lightning-to-ark.js,
                        user-trade.js, user-trade-btc.js, user-composer.js,
+                       restricted-engine.js, restricted-composed.js, restricted-trade.js,
+                       restricted-host.js, oamp-enclave.js, xcourier.js,
                        asset-picker.js, market-view.js, chart.js, indicators.js,
                        vendor/lightweight-charts/ (the chart library),
                        problem-report.js, stake-records.js, idle-stake.js, stake-words.js,

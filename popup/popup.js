@@ -36,6 +36,7 @@ import { sendReviewFee } from '../src/send-review-fee.js';
 import { mountUserComposer } from '../vendor/user-composer.js';
 import { holdFollow, popupEngine, tradesKey } from '../src/trade-follow.js';
 import { makeComposerHooks } from '../src/composer-hooks.js';
+import { makeRestrictedDeps } from '../src/restricted-hook.js';
 import { walletStopped, isWalletStopped } from '../src/wallet-stopped.js';
 import { attachChooser, PICKER_WORDS } from '../vendor/asset-picker.js';
 import { admittedReceives } from '../vendor/tooling/lsp/single-step-book.mjs';
@@ -2450,14 +2451,19 @@ window.addEventListener('storage', (e) => { if (composer && composerTag && e.key
 const served = () => servedPairs(pairs, supervised);
 const READ_TIMEOUT_MS = 20_000;
 seqob.setSeqobBase(BASE + '/seqob');
+// The restricted assets the policy server lists, by their on-chain id (the registry's). What one
+// it co-signs holds is at the wallet's enclave, so in a balance row of its own ('oamp:<id>').
+const oampAssetsNow = () => Object.fromEntries(((OV && OV.oampAssets) || []).map((a) => [a.id, a]));
 function metaOf(h) {
   if (h === 'BTC') return { ticker: 'BTC', precision: 8 };
-  const row = OV && OV.rows.find((r) => r.key === h);
+  const row = OV && (OV.rows.find((r) => r.key === 'oamp:' + h) || OV.rows.find((r) => r.key === h));
   if (row) return { ticker: row.ticker, precision: row.precision };
+  const restricted = OV && (OV.oampAssets || []).find((a) => a.id === h);
+  if (restricted && restricted.ticker) return { ticker: restricted.ticker, precision: restricted.precision || 0 };
   return assetInfo[h] || (OV && OV.registryAssets && OV.registryAssets[h]) || { ticker: h.slice(0, 8), precision: 8 };
 }
 // What the wallet holds of an asset to spend: its figure less what vests later, which no Max counts.
-function held(h) { const row = OV && OV.rows.find((r) => r.key === h); return row ? BigInt(row.total) - BigInt(row.vestingAtoms || 0) : 0n; }
+function held(h) { const row = OV && (OV.rows.find((r) => r.key === 'oamp:' + h) || OV.rows.find((r) => r.key === h)); return row ? BigInt(row.total) - BigInt(row.vestingAtoms || 0) : 0n; }
 function vestingOf(h) { const row = OV && OV.rows.find((r) => r.key === h); return row && Array.isArray(row.vesting) ? row.vesting : []; }
 function vestingAtomsOf(h) { const row = OV && OV.rows.find((r) => r.key === h); return row ? BigInt(row.vestingAtoms || 0) : 0n; }
 function knownAssets() {
@@ -2465,6 +2471,7 @@ function knownAssets() {
   for (const r of (OV && OV.rows) || []) if (!r.restricted) s.add(r.key);
   for (const c of Object.values((pairs && pairs.chains) || {})) for (const p of c.pairs || []) { s.add(p.pay); s.add(p.receive); }
   for (const h of Object.keys((OV && OV.registryAssets) || {})) s.add(h);
+  for (const x of (OV && OV.oampAssets) || []) if (!x.enforcement || x.enforcement === 'cosign') s.add(x.id);
   return [...s].filter((a) => a === 'BTC' || /^[0-9a-f]{64}$/.test(a));
 }
 async function relayPairBook(base, quote, fetcher = fetch, check = () => {}) {
@@ -2489,7 +2496,7 @@ let arkBoardConfs = null;
 // An amount's value in the reference currency, in words ("≈ $12.30"), from the overview's own
 // valuation of what is held; '' for an asset it does not value.
 function refValue(h, atoms) {
-  const row = OV && OV.rows.find((r) => r.key === h);
+  const row = OV && (OV.rows.find((r) => r.key === 'oamp:' + h) || OV.rows.find((r) => r.key === h));
   if (!row || row.refVal == null || BigInt(row.total || 0) <= 0n) return '';
   const v = row.refVal * Number(BigInt(atoms || 0)) / Number(BigInt(row.total));
   try { return '≈ ' + new Intl.NumberFormat('en-US', { style: 'currency', currency: OV.ref, maximumFractionDigits: 2 }).format(v); }
@@ -2533,6 +2540,17 @@ async function renderTrade() {
     composerHooks = chainHooks;
     userTrade = createUserTrade({
       ...chainHooks.engine,
+      // Restricted assets trade on the chain under their policy server (the web wallet's
+      // restricted-engine.js); what is of the wallet's is asked of the service worker.
+      restricted: makeRestrictedDeps({
+        ask: (method, params) => trpc('default.restricted', { method, params }),
+        check: () => life.check(), assets: oampAssetsNow, name: (h) => metaOf(h).ticker,
+        relayBook: (base, quote) => life.run(() => relayPairBook(base, quote, tradeFetch, life.check)),
+        relayBase: () => seqob.seqobBase(), fetchFn: tradeFetch,
+        pairs: served, genesis: () => genesis,
+        held: (a) => held(a), onItsWay: (a) => chainHooks.composer.onItsWay(a),
+        depth: () => chainHooks.anchorDepth() ?? leafAnchorDepth,
+      }),
       leaves: { command: async (cmd, args) => {
         const t = Date.now();
         console.log(`[trade] ${cmd} asked`);
