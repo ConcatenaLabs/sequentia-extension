@@ -54,7 +54,8 @@ import { tagOf } from './src/mode.js';
 import { EXPLORER_TX, EXPLORER_T4_TX } from './src/config.js';
 import { makeConductor, answerWire, TRADES_ALARM, TRADES_ALARM_MINUTES } from './src/bg-trades.js';
 import { ensureOffscreen, offscreenUp } from './src/offscreen-doc.js';
-import { walletStopped } from './src/wallet-stopped.js';
+import { walletStopped, isWalletStopped } from './src/wallet-stopped.js';
+import { feeMarginAtoms } from './vendor/confidential-pay.js';
 
 // ---- crash breadcrumbs: record the worker's last breath so a death mid-
 // operation is diagnosable from the next boot (read via the debug method).
@@ -833,6 +834,43 @@ const uiMethods = {
     try { return await leaves.runUser(String(command), args || {}, { person: !!person, tag: tag || undefined, guard: generation ? walletGuard(generation) : null }); }
     catch (e) { throw ((await leaves.mode()) === 'developer' ? e : dm.userRefusal(e)); }
   },
+  // The composer's chain money (src/composer-hooks.js), for the wallet it was opened for only: what
+  // the chain holds of each asset (`onchain`, and `less` what a board just took), the fee margin of
+  // a move in, and the leaf wallet's balance and state.
+  'default.chainFacts': async ({ assets, tag, generation }) => {
+    // The wallet asked for, checked after every wait, and handed to what reads or writes.
+    const guard = walletGuard(generation);
+    const check = () => checkWallet(generation);
+    check();
+    const leaf = await leaves.chainFacts({ tag, generation });
+    check();
+    await engine.ensureOpen(guard);
+    check();
+    const bal = await engine.balances(guard);
+    check();
+    const out = { ...leaf, restoring: !!leaf.restoring || (!!leaf.open && !bal.scanned), onchain: {}, less: {}, margin: {} };
+    for (const h of (Array.isArray(assets) ? assets : []).filter((a) => /^[0-9a-f]{64}$/.test(a))) {
+      const raw = engine.availableFor(h);
+      out.onchain[h] = String(raw);
+      out.less[h] = String(await leaves.onchainLess(h, raw, engine.seqTxHeld, { tag, guard }));
+      check();
+      try { out.margin[h] = String(feeMarginAtoms(A.feeRateFor(h), { vbytes: 4000 })); } catch { out.margin[h] = '0'; }
+    }
+    return out;
+  },
+  // A move in for a waiting trade, and the release of planned coins it needs: default mode only,
+  // refused as default mode says it.
+  'default.bringIn': async ({ id, asset, want, until, since, tag, generation }) => {
+    if (!(await dm.isDefault())) return { done: true, value: null };
+    try { return await leaves.composerOp('bringIn', { id: String(id), asset: String(asset), want: String(want || 0), until: Number(until), since: Number(since) }, { tag, generation }); }
+    catch (e) { throw isWalletStopped(e) ? e : dm.userRefusal(e); }
+  },
+  'default.bringStop': async ({ id, tag, generation }) => await leaves.composerOp('bringStop', { id: String(id) }, { tag, generation }),
+  'default.leafRelease': async ({ asset, leaves: ids, tag, generation }) => {
+    if (!(await dm.isDefault())) return null;
+    try { return await leaves.composerOp('release', { asset: String(asset), leaves: Array.isArray(ids) ? ids.map(String) : [] }, { tag, generation }); }
+    catch (e) { throw isWalletStopped(e) ? e : dm.userRefusal(e); }
+  },
   // The popup confirmed a trade: followed from here whenever the popup is closed.
   'wallet.check': async ({ generation, tag }) => { checkWallet(generation); if (!(await sessionMnemonic()) || tag !== await walletTagNow()) throw walletStopped(); checkWallet(generation); return true; },
   'trades.started': async () => { bgTrades.kick('trade-start'); return { ok: true }; },
@@ -985,7 +1023,9 @@ const uiMethods = {
 // The popup's reads, which a person opening it does not count as asking for anything.
 const PASSIVE_UI = new Set(['default.nameCode', 'default.nameIndices', 'default.name', 'default.nameEnsure', 'default.receiveChoices', 'default.assetInvoiceState', 'state', 'overview', 'stakingOverview', 'rewardsOverview', 'stakes', 'history', 'feeAssets', 'getMode',
   'default.joined', 'default.leafInfo', 'default.assetMeta', 'default.btcAtAddress', 'leaves.state', 'leaves.channels', 'leaves.home', 'getSettings', 'sites', 'sync',
-  'ownCloseScripts', 'default.reviewBusy']);
+  'ownCloseScripts', 'default.reviewBusy', 'default.chainFacts']);
+// Read by itself on a timer while a tab is merely open: it never puts off the auto-lock.
+const UNTOUCHING_UI = new Set(['default.chainFacts']);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The leaf wallet's events, from its host in the offscreen document: relayed to
   // connected sites (an open wallet page hears the same message itself).
@@ -1076,7 +1116,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!fn) throw new Error('unknown ui method: ' + msg.method);
         // Something a person asked for: the wallet's own moves wait twenty seconds after it.
         if (!PASSIVE_UI.has(msg.method)) lnToArk.notePerson();
-        await touchAutoLock();
+        if (!UNTOUCHING_UI.has(msg.method)) await touchAutoLock();
         const generation = msg.params?.generation;
         if (generation) checkWallet(generation);
         const result = await fn(msg.params || {});

@@ -14,6 +14,7 @@ import './shim.js';
 import { signMessage as signClassicMessage, validateMessage } from './message-signing.js';
 import { nextReceiveIndex, shownReceiveIndex } from '../vendor/receive-index.js';
 import { rememberWallet, tagOf } from './mode.js';
+import { walletStopped } from './wallet-stopped.js';
 import init, {
   Mnemonic, Network, Signer, Wollet, Update, EsploraClient, Address, AssetId,
   Pset, Transaction, BtcWallet, stringToQr, Txid, findDelegationRecords,
@@ -364,17 +365,27 @@ export function getNetworkName() { return 'sequentia-testnet'; }
 
 // Bring the wallet up from the session mnemonic (no-op if already up, rebuilds
 // silently after a service-worker restart). Returns false while locked.
-export async function ensureOpen() {
+// `guard`: whether the wallet a caller captured is still the one open; once it is not, nothing
+// is opened for that caller.
+export async function ensureOpen(guard = null) {
+  const check = () => { if (guard && !guard()) throw walletStopped(); };
+  check();
   await ensureWasm();
+  check();
   if (wollet) return true;
   const phrase = await sessionMnemonic();
+  check();
   if (!phrase) return false;
-  await openFromPhrase(phrase);
+  await openFromPhrase(phrase, guard);
+  check();
   return true;
 }
 
-export async function openFromPhrase(phrase) {
+export async function openFromPhrase(phrase, guard = null) {
+  const check = () => { if (guard && !guard()) throw walletStopped(); };
+  check();
   await ensureWasm();
+  check();
   const gen = ++_walletGen;
   const prevPub = signer ? (() => { try { return signer.stakerPublicKey(); } catch { return null; } })() : null;
   mnemonic = phrase.trim().replace(/\s+/g, ' ');
@@ -398,12 +409,16 @@ export async function openFromPhrase(phrase) {
   _ownTxRing.length = 0;
   _syncGuard.reset();
   // The wallet's tag keys what is kept for each wallet (its mode, its leaf operator).
+  check();
   try { await rememberWallet(tagOf(wollet.descriptor().toString())); } catch {}
   if (_walletGen !== gen || !wollet) return;
+  check();
   await restoreWolletState();
   if (_walletGen !== gen || !wollet) return;
+  check();
   await restoreDropped();
   if (_walletGen !== gen || !wollet) return;
+  check();
   // Restore the receive index across service-worker restarts: a fresh worker
   // otherwise serves addresses from the (possibly stale) restored scan view
   // and can hand out an already-used address before the first sync.
@@ -569,10 +584,13 @@ function serializeBalances() {
 }
 // {seq:{hex:atomsStr}, btc:atomsStr, scanned:bool}. Falls back to the persisted
 // snapshot before the first real scan, so the popup paints instantly.
-export async function balances() {
+export async function balances(guard = null) {
+  const check = () => { if (guard && !guard()) throw walletStopped(); };
+  check();
   if (!wollet) throw new Error('wallet is locked');
   if (scannedOnce) return { ...serializeBalances(), scanned: true };
   const c = await stGet('local', 'ext.balCache');
+  check();
   if (c) return { ...c, scanned: false };
   return { ...serializeBalances(), scanned: false };
 }

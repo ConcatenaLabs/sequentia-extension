@@ -35,6 +35,7 @@ import { createEngine as createUserTrade } from '../vendor/user-trade.js';
 import { sendReviewFee } from '../src/send-review-fee.js';
 import { mountUserComposer } from '../vendor/user-composer.js';
 import { holdFollow, popupEngine, tradesKey } from '../src/trade-follow.js';
+import { makeComposerHooks } from '../src/composer-hooks.js';
 import { walletStopped, isWalletStopped } from '../src/wallet-stopped.js';
 import { attachChooser, PICKER_WORDS } from '../vendor/asset-picker.js';
 import { admittedReceives } from '../vendor/tooling/lsp/single-step-book.mjs';
@@ -2421,8 +2422,10 @@ let composer = null, userTrade = null, pairs = { chains: {} }, genesis = null, a
 // and the box it draws in. On a lock or another wallet all of it is let go of (dropComposer): the
 // composer then draws, says, asks and moves nothing more of the wallet it was opened for.
 let composerTag = null, followHold = null, composerLife = null, composerBox = null;
+let composerHooks = null, factsTimer = null;
 function dropComposer() {
   overviewEpoch++;
+  clearInterval(factsTimer); factsTimer = null; composerHooks = null;
   const oldHold = followHold;
   if (composerLife) composerLife.stop().finally(() => oldHold?.release());
   else oldHold?.release();
@@ -2515,7 +2518,18 @@ async function renderTrade() {
     root.innerHTML = '';
     root.appendChild(box);
     trpc('default.leafInfo').then((i) => { life.check(); leafAnchorDepth = anchorDepth(i); }).catch(() => {});
+    // The wallet's money on the chain, the move in and the wait for the leaf wallet to open.
+    const chainHooks = makeComposerHooks({
+      trpc, life, tag, store: localStorage, held,
+      assets: () => ((OV && OV.rows) || []).filter((r) => !r.restricted).map((r) => r.key),
+      devMode: () => !isDefault(),
+      isOampAsset: (a) => String(a).startsWith('oamp:') || !!(OV && (OV.oampAssets || []).some((x) => x.id === a)),
+      changed: () => { if (life.alive && composer && composerLife === life) composer.render(); },
+      log: (...a) => console.log(...a),
+    });
+    composerHooks = chainHooks;
     userTrade = createUserTrade({
+      ...chainHooks.engine,
       leaves: { command: async (cmd, args) => {
         const t = Date.now();
         console.log(`[trade] ${cmd} asked`);
@@ -2576,7 +2590,7 @@ async function renderTrade() {
       onchain: null,
       // The operator's anchor depth, as the leaf library follows it: at 0 what is not ready yet
       // is on its way, ready a minute or two after its block.
-      anchorDepth: () => leafAnchorDepth,
+      anchorDepth: () => chainHooks.anchorDepth() ?? leafAnchorDepth,
       // The records of the wallet it was opened for, and no other, whatever OV says later.
       store: localStorage, tag: () => tag,
       log: (...a) => console.log(...a),
@@ -2591,7 +2605,7 @@ async function renderTrade() {
       root: box, engine: popupEngine(userTrade, { hold, life, started: () => { if (life.alive) rpc('trades.started').catch(() => {}); } }),
       assetMeta: metaOf, fmtAtoms, fmtShow: fmtAmount, parseAtoms: (t, p) => parseAmount(t, p),
       session: (() => { try { return sessionStorage; } catch { return null; } })(), tag: () => tag,
-      knownAssets, held, vestingAtoms: vestingAtomsOf,
+      knownAssets, vestingAtoms: vestingAtomsOf, ...chainHooks.composer,
       isHidden: (h) => !!(OV && (OV.hidden || []).includes(h)),
       refValue,
       btcMoveBlocks: () => arkBoardConfs,
@@ -2605,11 +2619,13 @@ async function renderTrade() {
       notify: (text) => { if (life.alive) toast(text); },
       openHistory: () => tab('history'),
     });
+    factsTimer = setInterval(() => { if (life.alive && !$('tTrade').classList.contains('hide')) chainHooks.refresh().catch(() => {}); }, 10_000);
   }
   // The tab draws at once; what it lists comes in behind it, and it draws again with it.
   if (!tradeLoad) tradeLoad = loadTradeContext().catch(() => {}).finally(() => { tradeLoad = null; });
   composer.render();
   composer.follow();
+  composerHooks.refresh().catch(() => {});
 }
 let tradeLoad = null;
 // What the tab lists, in two steps, each drawn as soon as it is in. First what lists anything:

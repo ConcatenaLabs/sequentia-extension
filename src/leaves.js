@@ -47,14 +47,17 @@ export class LeafError extends Error {
 }
 
 // ---- the operator joined, for each wallet: its server, the node, the exit delays ----
-export async function config() {
-  const tag = await walletTag();
+// `tag` and `guard`: the wallet a caller captured, and whether it is still the one open, asked
+// before anything is moved.
+export async function config({ tag: captured = null, guard = null } = {}) {
+  const tag = captured || await walletTag();
   if (!tag) return null;
   const all = (await stGet('local', CONFIGS_KEY)) || {};
   if (all[tag]) return all[tag];
   // The one operator kept before it was kept for each wallet is this wallet's, once.
   const legacy = await stGet('local', LEGACY_CONFIG_KEY);
   if (legacy) {
+    if (guard && !guard()) throw walletStopped();
     all[tag] = legacy;
     await stSet('local', CONFIGS_KEY, all);
     await stDel('local', LEGACY_CONFIG_KEY);
@@ -111,13 +114,19 @@ export async function rememberLeafSum(balance, frozen, redoing, boards, vesting)
 // that reading holds a transaction (undefined when it cannot tell): the board is seen once the
 // reading holds it, and a coin that reached the address meanwhile is never taken off for it
 // (vendor/default-arca.js onchainLessBoards). A board seen, or half an hour old, is forgotten.
-export async function onchainLess(asset, atoms, holds) {
-  const tag = await walletTag();
+// `tag` and `guard`: the wallet the reading is of, and whether it is still the one open. Another
+// wallet's records are never read with this reading, and nothing is forgotten once it changed.
+export async function onchainLess(asset, atoms, holds, { tag: captured = null, guard = null } = {}) {
+  const check = () => { if (guard && !guard()) throw walletStopped(); };
+  check();
+  const tag = captured || await walletTag();
   const all = (await stGet('local', SUM_KEY)) || {};
+  check();
   const rec = tag && all[tag] && all[tag].boards && all[tag].boards[asset];
   if (!rec) return BigInt(atoms || 0);
   const r = onchainLessBoards(rec, atoms, Date.now(), holds);
-  if (r.seen) { delete all[tag].boards[asset]; await stSet('local', SUM_KEY, all); }
+  check();
+  if (r.seen) { delete all[tag].boards[asset]; await stSet('local', SUM_KEY, all); check(); }
   return r.atoms;
 }
 
@@ -319,6 +328,36 @@ export async function hostOp(op, args = {}, guard = () => true) {
   const live = walletGuard(w.generation, guard);
   if (!(await ensureRunning(w, live))) return null;
   return await host(op, { ...args, generation: w.generation, tag: w.tag }, live);
+}
+
+// The trade composer's own operations of the host (its facts, a move in, a release), for the wallet
+// it was opened for: `tag` and `generation` must name the wallet open now, or nothing is sent.
+async function composerWallet(tag, generation) {
+  const w = await captureWallet();
+  if (!tag || tag !== w.tag || generation !== w.generation) throw walletStopped();
+  return { w, live: walletGuard(w.generation) };
+}
+export async function composerOp(op, args, { tag, generation } = {}) {
+  const { w, live } = await composerWallet(tag, generation);
+  if (!(await ensureRunning(w, live))) throw new Error(NOT_JOINED);
+  return await host(op, { ...args, tag: w.tag, generation: w.generation }, live);
+}
+// The leaf wallet's facts for the composer. It never waits for the wallet to open (the composer says
+// that it is opening, and asks again): one not open yet is started meanwhile.
+export async function chainFacts({ tag, generation } = {}) {
+  const { w, live } = await composerWallet(tag, generation);
+  const joined = await config({ tag: w.tag, guard: live });
+  checkWallet(w.generation);
+  if (!joined) return { joined: false, open: false, restoring: false };
+  const st = await host('status', {}, live);
+  checkWallet(w.generation);
+  if (st.open && st.tag === w.tag && st.generation === w.generation) {
+    const facts = await host('chainFacts', { tag: w.tag, generation: w.generation }, live);
+    checkWallet(w.generation);
+    return { joined: true, ...facts };
+  }
+  ensureRunning(w, live).catch((e) => console.warn('[leaves] could not start:', e && e.message));
+  return { joined: true, open: false, restoring: false };
 }
 
 // Whether the popup is open (its 'seq-ui' port): while it is, the host reads the wallet's channels
