@@ -742,7 +742,7 @@ export async function prepareSeqSend(rows, feeAssetHex, feeRateS) {
   // own fee output (the one with an empty script), as the web wallet's review does.
   if (feeEst == null) feeEst = psetFeeAtoms(pset);
   const id = stash({ kind: 'seq', pset, feeHex });
-  return { id, review: { network: 'Sequentia testnet', rows: review, feeAssetHex: feeHex, feeEst } };
+  return { id, review: { network: 'Sequentia testnet', rows: review, feeAssetHex: feeHex, feeMeta: A.assetMeta(feeHex), feeEst } };
 }
 
 // The kit's builder for a Sequentia send, its fee set, unfinished. `pin` hands the kit only those
@@ -968,7 +968,7 @@ export async function prepareConfidentialSend({ addr, asset, amount, own = '0', 
   b = asset === POLICY_HEX ? b.feeRate(A.policyFeeRate()) : b.feeRate(DEFAULT_FEERATE).feeAsset(id, A.feeRateFor(asset));
   const pset = await withWollet(async () => b.finish(wollet));
   const prepId = stash({ kind: 'seq', pset, feeHex: asset });
-  return { id: prepId, review: { rows: [{ addr, atoms: a.toString(), hex: asset }], feeAssetHex: asset, feeEst: psetFeeAtoms(pset) } };
+  return { id: prepId, review: { rows: [{ addr, atoms: a.toString(), hex: asset }], feeAssetHex: asset, feeMeta: A.assetMeta(asset), feeEst: psetFeeAtoms(pset) } };
 }
 
 // Bitcoin testnet4 send (sats; feeRate sat/vB). BtcWallet builds + signs.
