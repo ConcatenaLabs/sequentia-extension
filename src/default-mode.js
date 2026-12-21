@@ -31,13 +31,14 @@ import * as A from './assets.js';
 import * as ln from './ln.js';
 import { leafPerAsset } from './balance-view.js';
 import { plainRefusal } from './leaf-profiles.js';
+import { treeQuote, treeLines, treeSendArgs, sendOrReopen } from './tree-send.js';
 import { fromWire } from './wire.js';
 import { codeNamesChannels, codeChannelsNow, receiveArgs } from './leaf-schedule.js';
 import { createMoveDown } from './move-down.js';
 import { boardCap, moveDown, direct, lnFits } from './ark-band.js';
 import {
   pinnedOperator, defaultWatchtowers, checkPinned, treeRoute, parseReceiveCode, arrivingAtoms, addressRoute, arrivalMinutes, moveOutMinutes, offboardOutcome,
-  offboardEnds, offboardNewsText, DEFAULT_WORDS, JOIN_RETRY_MS, BOARD_QUIET_MS, vestingShort,
+  offboardEnds, offboardNewsText, DEFAULT_WORDS, JOIN_RETRY_MS, BOARD_QUIET_MS, vestingShort, settleMinutesOf,
 } from '../vendor/default-arca.js';
 import { buildPayCode, readPayCode, expandRequest, nameLnurlUrl } from '../vendor/pay-code.js';
 import { receivableAssets, receiveState } from '../vendor/asset-lightning.js';
@@ -651,7 +652,7 @@ export async function prepareSend({ to, amtS, asset, drain = false }) {
         if (atoms <= held) throw new Error(DEFAULT_WORDS.stillArriving(m.ticker));
         if (!address) throw new Error(`You can send up to ${fmtAtoms(held - arriving > 0n ? held - arriving : 0n, m.precision || 0)} ${m.ticker} this way now.`);
       } else {
-        return { id: stash({ kind: 'tree', request, atoms, asset, amt, ticker: m.ticker }), title: DEFAULT_WORDS.sendTitle(amt, m.ticker), lines: [DEFAULT_WORDS.sendLine], button: DEFAULT_WORDS.send };
+        return await treeReview({ request, atoms, asset, amt, ticker: m.ticker }, { held, arriving });
       }
     }
   }
@@ -693,6 +694,21 @@ export async function prepareSend({ to, amtS, asset, drain = false }) {
     return { id: stash({ kind: 'offboard', asset, atoms, fee: String(fee), address, q, minutes, block: f && f.block_seconds, unlock: unlockSecondsOf(info), amt, ticker: m.ticker }), title: DEFAULT_WORDS.sendTitle(amt, m.ticker), lines, button: DEFAULT_WORDS.send };
   }
   throw new Error(DEFAULT_WORDS.addressShort);
+}
+
+// A receive code's payment in the tree, reviewed: the fee is the library's (`send_quote`, which
+// pays and gives up nothing), shown, and the send is held to it (src/tree-send.js).
+async function treeReview(p, tree = null) {
+  const m = meta(p.asset);
+  const { held, arriving } = tree || await treeHeld(p.asset);
+  const q = await treeQuote({
+    ...p, precision: m.precision || 0, held, arriving,
+    quote: (args) => leaves.ask('send_quote', args),
+  });
+  const info = q.waits ? await leafInfo().catch(() => null) : null;
+  let minutes = 1; try { if (q.waits) minutes = settleMinutesOf(info) || 1; } catch { /* the words' default */ }
+  const lines = treeLines({ ...q, atoms: p.atoms, precision: m.precision || 0, ticker: p.ticker, minutes });
+  return { id: stash({ kind: 'tree', request: p.request, atoms: p.atoms, asset: p.asset, amt: p.amt, ticker: p.ticker, maxFee: q.fee }), title: DEFAULT_WORDS.sendTitle(p.amt, p.ticker), lines, button: DEFAULT_WORDS.send };
 }
 
 // A payment on the chain from the wallet's own coins there, its fee paid in the asset moved; an
@@ -919,7 +935,7 @@ async function prepareBtcPlan(text, amtS) {
   throw new Error(BTC_WORDS.upTo(fmtAtoms(spendable, 8)));
 }
 
-// -> { text }
+// -> { text }, or { again } (a review to confirm anew: nothing was sent)
 export async function confirmSend({ id }) {
   const p = plans.get(id);
   if (p && p.btc) return await mover.duringPayment(() => confirmSendPlan(id, p));
@@ -935,7 +951,15 @@ async function confirmSendPlan(id, p) {
       // The wallet this payment leaves is fixed before it is sent, so a switch of wallet meanwhile
       // never writes it under another.
       const tag = await walletTag();
-      await leaves.runUser('send', { request: p.request, amount: String(p.atoms), asset: p.asset });
+      const sent = await sendOrReopen({
+        plan: p,
+        send: (args) => leaves.runUser('send', args),
+        reviewAgain: () => treeReview(p),
+        isFeeOver: (e) => plainRefusal(e).code === 'fee_over',
+        note: DEFAULT_WORDS.feeRose,
+        onFeeOver: (e) => console.warn('[default] send:', e.message),
+      });
+      if (!sent.sent) return { again: sent.again };
       await noteInstantSent({ asset: p.asset, atoms: p.atoms }, tag).catch(() => {});
       await forgetCode().catch(() => {});
       console.info(`[default] paid a receive code in the tree in ${Date.now() - t0} ms`);

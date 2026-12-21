@@ -103,6 +103,10 @@ export const DECLINED_REFUSAL = 'This payment was declined; nothing was sent.';
 // update it: in its words, plainly, as the web wallet says it.
 export const UPDATE_REFUSAL = 'This wallet is out of date for this: update it, then try again. Nothing was taken.';
 
+// The library's `send` held to the fee the review showed (`max_fee`): it signs nothing above it,
+// and names the asset by its id. As the web wallet says it.
+export const FEE_OVER_REFUSAL = 'The fee is now more than was shown, so nothing was sent.';
+
 // A refusal for user mode: one the operator declines (asking for the wallet to be updated, or
 // not), the bond's and a frozen coin's said plainly; every other refusal as it is.
 export function plainRefusal(e) {
@@ -110,6 +114,11 @@ export function plainRefusal(e) {
   if (e?.code === 'wallet_write_timeout') return withMessage(e, 'The wallet did not answer in time; check your balance and history before trying again.');
   if (e && e.code === 'declined' && /\bupdate the wallet\b/i.test(String(e.message || ''))) return withMessage(e, UPDATE_REFUSAL);
   if (e && e.code === 'declined') return withMessage(e, DECLINED_REFUSAL);
+  if (/the payment's fee is \d+ of asset \S+, above the \d+ allowed/.test(String(e?.message || ''))) {
+    const out = withMessage(e, FEE_OVER_REFUSAL);
+    out.code = 'fee_over';
+    return out;
+  }
   if (holdingRefusal(e)) return withMessage(e, BOND_WORDS.holding);
   if (bondRefusal(e)) return withMessage(e, BOND_WORDS.refused);
   if (frozenRefusal(e)) return withMessage(e, FROZEN_REFUSAL);

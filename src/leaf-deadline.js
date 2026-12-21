@@ -5,7 +5,7 @@ const READS = new Set([
   'history', 'status', 'address', 'participations', 'swap_read',
   'info', 'orders', 'swaps', 'offboards',
   'record', 'boards', 'schedule', 'refusals', 'quote', 'board_quote',
-  'exit_quote', 'take_quote', 'order_quote', 'plans', 'claims', 'distributions',
+  'exit_quote', 'send_quote', 'take_quote', 'order_quote', 'plans', 'claims', 'distributions',
   'settle_quote', 'order_fill_resting_quote', 'offboard_quote',
   'lightning_pay_quote', 'lightning_receive_quote', 'lightning_payments',
   'lightning_receives',
