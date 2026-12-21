@@ -28,6 +28,7 @@ import { tradeNeedsFollow } from '../vendor/user-trade.js';
 import { followFast, FOLLOW_SLOW_MS } from '../vendor/user-composer.js';
 import * as seqob from '../vendor/seqob.js';
 import { anchorDepth, vestingFor } from '../vendor/default-arca.js';
+import { createMoveLedger } from '../vendor/trade-chain.js';
 import { BASE, ESPLORA, USER_PAIRS_URL, LEAF_MAKERS } from './config.js';
 import { chainGenesis } from './chain-genesis.js';
 import { servedPairs, supervisedAssets } from './leaf-profiles.js';
@@ -186,6 +187,8 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     get btc() { return ctx.ark ? arkBtc : null; },
     onchain: null,
     anchorDepth: () => anchorDepth(info),
+    // A trade paid with money moved in counts the move's fee, followed here as in the popup.
+    movedFees: createMoveLedger({ store, tag: () => wallet.tag, now }).movedFees,
     store, tag: () => wallet.tag,
     now, log,
   };

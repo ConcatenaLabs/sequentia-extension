@@ -26,7 +26,9 @@ test('registry snapshot reaches You receive searches by ticker, name and asset i
   assert.equal(registryAssets()[registered].ticker, 'ONLY');
   const background = readFileSync(new URL('../background.js', import.meta.url), 'utf8');
   assert.match(background, /registryAssets: A\.registryAssets\(\)/);
-  assert.match(popup, /knownAssets, held,/);
+  assert.match(popup, /knownAssets, vestingAtoms: vestingAtomsOf, \.\.\.chainHooks\.composer,/);
+  // `held` reaches the composer through its chain hooks.
+  assert.match(popup, /makeComposerHooks\(\{[^}]*\bheld,/);
 });
 
 test('BTC, holdings and admitted assets retain order and metadata without duplicates', () => {

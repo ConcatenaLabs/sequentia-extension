@@ -709,11 +709,12 @@ test('stopped follow cannot start the leaf wallet after its status await', async
 
 test('host rejects an obsolete start authorization', async () => {
   let opened = 0;
-  const deps = { walletGeneration: 0, startEpoch: 0, starting: Promise.resolve(), walletStopped,
-    chrome: { runtime: { sendMessage: async () => ({ ok: false }) } }, start: () => { opened++; } };
+  const deps = { S: { starting: 0 }, walletGeneration: 0, startEpoch: 0, starting: Promise.resolve(), walletStopped,
+    chrome: { runtime: { sendMessage: async () => ({ ok: false }) } }, start: () => { opened++; }, replaceGeneration() {} };
   const handle = isolatedFunction('offscreen-leaves.js', 'handle', '\nchrome.runtime.onMessage', deps);
   await assert.rejects(handle('start', { generation: 'obsolete' }), isWalletStopped);
   assert.equal(opened, 0);
+  assert.equal(deps.S.starting, 0);
 });
 
 test('boardBtcFor retains its scope across every preparation await', async () => {
@@ -860,12 +861,14 @@ test('real host payment exits at the first poll after a wallet switch and clears
         deps.restartWorker(walletStopped());
       } }),
       startEpoch: 0, starting: null, ticking: false, worker: null, pending: new Map(), Q: { failAll() {} },
-      workerRefusal: walletStopped, clearTimeout() {},
+      workerRefusal: walletStopped, clearTimeout() {}, retireBringer() {}, wakeSleepers() {},
     };
     const source = read('offscreen-leaves.js');
-    const start = source.indexOf('function restartWorker(e)');
-    const end = source.indexOf('\n}', start) + 2;
-    deps.restartWorker = Function('deps', 'with (deps) { return (' + source.slice(start, end) + '); }')(deps);
+    for (const name of ['replaceGeneration', 'restartWorker']) {
+      const start = source.indexOf(`function ${name}(`);
+      const end = source.indexOf('\n}', start) + 2;
+      deps[name] = Function('deps', 'with (deps) { return (' + source.slice(start, end) + '); }')(deps);
+    }
     const handle = isolatedFunction('offscreen-leaves.js', 'handle', '\nchrome.runtime.onMessage', deps);
     await assert.rejects(handle('run', { tag: 'A', command: 'pay', paying: true }), isWalletStopped);
     assert.equal(sleeps, 1);

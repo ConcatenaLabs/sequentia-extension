@@ -124,7 +124,8 @@ import { walletStopped, WALLET_STOPPED, WALLET_STOPPED_CODE } from './src/wallet
 // The mnemonic is handed to the worker and not kept here.
 
 import { inFlight, nextAskMs, requestWaits, catchUpWait, catchUpAfterSync, catchUpHeld, catchUpAttempt, catchUpGate, catchUpSyncIn, readUntil, syncDecision, careDue, careSummary, careArgs, channelsToClose, payThrough, CARE_EVERY_MS, RELEASE_WAIT_MS, laterMode,
-  channelPollMs, channelArrivals, payableChannels } from './src/leaf-schedule.js';
+  channelPollMs, channelArrivals, payableChannels, releaseDone, ROUND_POLL_MS } from './src/leaf-schedule.js';
+import { createBringHost, createMoveLedger } from './vendor/trade-chain.js';
 import { frozenAtoms, holdingRefusal } from './src/leaf-profiles.js';
 import { redoingAtoms, settleMinutesOf } from './vendor/default-arca.js';
 import { boardCandidates, boardAll, boardSpent, CLAIMS_EVERY_MS, vestingLots, vestedOpen } from './vendor/default-arca.js';
@@ -140,7 +141,10 @@ let failed = null;
 const S = { open: false, fp: null, timer: null, heldFor: null, schedule: null, coins: [], participations: [], lastSync: null, lastError: null, tickMs: TICK_MS,
   watch: new Set(), watchMs: 3000, seen: new Map(), scan: null, careAt: null, careMs: CARE_EVERY_MS, lastCare: null, releasing: null, bond: null, lastWatch: null,
   claimsAt: null, vesting: null, defaultMode: false, defaultModeAt: -1, quietUntil: 0, lastAsked: 0, info: null, boardRefused: new Map(), lastBoard: null, mailTimer: null,
-  channels: [], chanTimer: null, visible: false, inUseAt: 0, channelIn: 0, holdUntil: 0, running: 0, upkeepHoldUntil: 0 };
+  channels: [], chanTimer: null, visible: false, inUseAt: 0, channelIn: 0, holdUntil: 0, running: 0, upkeepHoldUntil: 0,
+  // For the trade composer: the last balance read, how many starts are under way, whether the wallet
+  // has synced since it opened, and whether upkeep's boards wait for a trade's move.
+  balance: null, starting: 0, syncedOnce: false, upkeepLater: false };
 
 function errorOf(e) {
   if (e && typeof e === 'object' && e.message) {
@@ -161,11 +165,15 @@ function errorOf(e) {
 const Q = createQueue({
   send: (op, args) => {
     if (args.hostGeneration !== walletGeneration) throw walletStopped();
+    // A command its caller may call off while it waits in line (a trade's board): asked here, the
+    // last moment before the library has it. `io`: nothing was sent, the move reads again.
+    const { unless, ...sent } = args;
+    if (unless && unless()) throw { kind: 'io', message: 'called off before it was sent' };
     if (op === 'deferred') {
       if (args.generation !== walletGeneration || !S.open) return null;
       return post('run', { command: args.command, args: { budget_ms: DEPOSIT_SLICE_MS } });
     }
-    return post(op, args);
+    return post(op, sent);
   },
   hungAfter: commandDeadline,
   onCommand: ({ phase, command, ms }) => console.info(`[leaves] ${phase} ${command}${phase === 'end' ? ` ${ms} ms` : ''}`),
@@ -231,9 +239,20 @@ function noteCapped(c) {
   C.since = new Map();
 }
 
-function restartWorker(e) {
+// A new host generation: what the one replaced owned is let go of at once. Its release state (its
+// own `finally` may no longer clear it), its moves in, their kept answers and their timers; and
+// every sleep of its is woken, to see that it is over.
+function replaceGeneration() {
   walletGeneration++;
-  S.syncing = null; S.running = 0; S.releasing = null;
+  if (S.releasing) { S.releasing = null; emit('leafReleasing', null); }
+  S.upkeepLater = false;
+  retireBringer();
+  wakeSleepers();
+}
+
+function restartWorker(e) {
+  replaceGeneration();
+  S.syncing = null; S.running = 0;
   S.syncTicket = null; S.syncOnOpen = false;
   startEpoch++; starting = Promise.resolve();
   try { worker && worker.terminate(); } catch {}
@@ -289,6 +308,7 @@ function call(op, args = {}, prio = PASS, opts) {
   // `aside`: the host's own command that is no step of the pass (the reads after a command that moves
   // coins), counted against no pass's bound.
   if (ticking && prio === PASS && !(opts && opts.aside)) { P.commands++; P.last = op === 'run' ? String(args.command) : op; }
+  if (opts && opts.unless) args = { ...args, unless: opts.unless };
   return Q.call(op, { ...args, hostGeneration: walletGeneration }, prio, opts);
 }
 function post(op, args) {
@@ -318,8 +338,10 @@ function emit(event, data) {
 // change it, which keeps it for the popup's figures and headline (`leafBalance`), with
 // what of each asset is frozen by its issuer (both modes show it under the figure).
 async function reportBalance(prio = PASS, run = call) {
+  const generation = walletGeneration;
   try {
     const b = (await run('run', { command: 'balance' }, prio)).result;
+    if (generation === walletGeneration) S.balance = b;
     const frozen = {};
     for (const [a, v] of frozenAtoms(S.coins, b)) frozen[a] = v.toString();
     S.frozenShown = Object.keys(frozen).length > 0;
@@ -503,7 +525,7 @@ async function syncOnce(by, args) {
   const step = async (op, args) => { check(); const value = await syncStep(op, args); check(); return value; };
   let v;
   // Every sync is an attempt at the catch-up a wait holds, one that throws too.
-  try { v = await slicedSync(step, args, () => generation === walletGeneration); } catch (e) { check(); setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
+  try { v = await slicedSync(step, args, () => generation === walletGeneration); } catch (e) { check(); S.syncedOnce = true; setCatchUp(catchUpAttempt(S.catchUp, Date.now())); throw e; }
   check();
   if (args.deposits === false) deferLeaf('deposits', generation);
   S.lastSyncValue = v;
@@ -549,6 +571,7 @@ async function syncOnce(by, args) {
   emit('leafSynced', { by, mailbox: r.mailbox || null });
   await reportBalance(S.syncPrio, (op, a) => step(op, a));
   check();
+  S.syncedOnce = true;
   return v;
 }
 
@@ -767,31 +790,37 @@ async function takeIn({ asset, since = 0, ms = TAKE_IN_MS } = {}) {
 // looked) is shown in the balance and never boarded. So the leaf wallet is handed keys (`address`,
 // each the next key) until its window covers every key the kit wallet handed out (`S.scan`, the
 // receive index and 20 more), once per key, remembered per wallet in this document's storage.
-async function coverReceiveKeys() {
+// `inPass`: false for a trade's move, which is no step of the pass and never gives way to itself.
+async function coverReceiveKeys({ inPass = true, stop = null } = {}) {
   const want = Number(S.scan || 0) - 20;
   if (!(want > 0) || !S.fp) return 0;
   const key = 'ext.leaves.window.' + S.fp;
   let had = 0;
   try { had = Number(localStorage.getItem(key) || 0); } catch {}
   let n = 0;
-  step('boards: handing the leaf wallet its keys');
+  const generation = walletGeneration;
+  if (inPass) step('boards: handing the leaf wallet its keys');
   try {
     for (let i = had; i < want; i++) {
       // One key a command: a person, the mailbox and the pass's bound are looked at between two.
-      if (n) await giveWay();
-      try { await call('run', { command: 'address' }); } catch (e) { console.warn('[leaves] handing the leaf wallet its keys:', e && e.message); break; }
+      if (n && inPass) await giveWay();
+      if (generation !== walletGeneration || (stop && stop())) break;
+      try { await call('run', { command: 'address' }, inPass ? PASS : PROMPT); } catch (e) { console.warn('[leaves] handing the leaf wallet its keys:', e && e.message); break; }
       n++;
       try { localStorage.setItem(key, String(i + 1)); } catch {}
     }
   } finally {
     if (n) console.info(`[leaves] the leaf wallet reads its on-chain coins up to key ${had + n + 20} now (${n} key(s) handed to it${had + n < want ? `, ${want - had - n} still to hand` : ''})`);
   }
-  step('boards');
+  if (inPass) step('boards');
   return n;
 }
 
 async function boardArrivals() {
   if (!S.open || !S.defaultMode || Date.now() < S.quietUntil) return;
+  // A trade is moving money in: the boards wait for it.
+  if (bringer && bringer.generation === walletGeneration && bringer.host.bringing()) { S.upkeepLater = true; return; }
+  S.upkeepLater = false;
   if (!S.info) { try { S.info = (await call('run', { command: 'info' })).result; } catch { return; } }
   await coverReceiveKeys();
   let balance;
@@ -808,6 +837,8 @@ async function boardArrivals() {
         if (v) {
           boarded = true; S.lastBoard = { at: Date.now(), asset: c.asset, value: v };
           if (v.spent) (S.newBoards || (S.newBoards = {}))[c.asset] = boardSpent(c.onchain, v.spent, Date.now(), v.txid);
+          // Upkeep's move counts in a waiting trade's fees as the trade's own does.
+          createMoveLedger({ store: localStorage, tag: () => S.tag }).noteMove(c.asset, v);
           emit('leafArrived', { asset: c.asset, value: String(c.onchain), kind: 'board' });
         }
         else S.boardRefused.set(c.asset, String(c.onchain));
@@ -822,6 +853,174 @@ async function boardArrivals() {
     // What was boarded before a stop is reported all the same.
     if (boarded) await reportBalance();
   }
+}
+
+// ---- the trade composer's move in and release (vendor/trade-chain.js createBringHost) ----
+// One host for each opening of a wallet: after a lock or another wallet its state reads closed and
+// stopped, and nothing more is asked of the library for it.
+const BRING_ANSWER_MS = 1500;   // how long one poll of a move waits for its end
+const BRING_ABANDON_MS = 8000;  // a move nobody asks after for this long: its popup is closed
+// An ended move's answer is kept this long, so the same ask repeated does not start it again, and
+// of the ended moves at most this many.
+const BRING_KEPT_MS = 60_000;
+const BRING_KEPT_MOST = 32;
+const BRING_WAKE_MS = 500;      // how often a sleeping move looks whether it is over
+let bringer = null;
+const sleepers = new Set();
+const keptTimers = new Set();
+
+// A sleep that ends early once `stop()` says so: looked at every BRING_WAKE_MS, and at once when
+// wakeSleepers is called. It leaves no timer behind.
+function sleepUnless(ms, { stop } = {}) {
+  const over = () => { try { return !!(stop && stop()); } catch { return true; } };
+  return new Promise((resolve) => {
+    if (over()) { resolve(); return; }
+    const until = Date.now() + ms;
+    let timer;
+    const done = () => { clearTimeout(timer); sleepers.delete(wake); resolve(); };
+    const wake = () => { if (over()) done(); };
+    const arm = () => { timer = setTimeout(() => { if (over() || Date.now() >= until) done(); else arm(); }, Math.max(0, Math.min(BRING_WAKE_MS, until - Date.now()))); };
+    sleepers.add(wake);
+    arm();
+  });
+}
+function wakeSleepers() { for (const wake of [...sleepers]) wake(); }
+
+function dropJob(b, id, job) {
+  clearTimeout(job.timer);
+  keptTimers.delete(job.timer);
+  if (b.jobs.get(id) === job) b.jobs.delete(id);
+}
+// A move that ended, asked after or not: dropped by itself later, the oldest first past the cap.
+function keepJob(b, id, job) {
+  if (b.jobs.get(id) !== job) return;
+  b.jobs.delete(id);
+  b.jobs.set(id, job);   // in the order they ended
+  job.timer = setTimeout(() => dropJob(b, id, job), BRING_KEPT_MS);
+  keptTimers.add(job.timer);
+  const ended = [...b.jobs].filter(([, j]) => j.result);
+  for (const [k, j] of ended.slice(0, Math.max(0, ended.length - BRING_KEPT_MOST))) dropJob(b, k, j);
+}
+function retireBringer() {
+  if (!bringer) return;
+  for (const [id, job] of [...bringer.jobs]) { job.cancelled = true; dropJob(bringer, id, job); }
+  bringer = null;
+}
+
+function bringHost() {
+  if (bringer && bringer.generation === walletGeneration) return bringer;
+  const generation = walletGeneration, tag = S.tag;
+  const live = () => generation === walletGeneration && S.open;
+  const check = () => { if (!live()) throw walletStopped(); };
+  const state = { busy: false, bringWaits: 0, bringLocks: new Map(),
+    get open() { return live(); }, get stopped() { return !live(); } };
+  for (const k of ['info', 'balance', 'coins', 'lastBoard', 'releasing', 'upkeepLater']) {
+    Object.defineProperty(state, k, { get: () => (live() ? S[k] : null), set: (v) => { if (live()) S[k] = v; } });
+  }
+  // Its reads are what a person's trade waits on (PROMPT); what moves coins is the person's.
+  // `unless`: a board is not sent once its move was called off, however long it waited in line.
+  const runFor = (unless) => async (command, args = {}) => {
+    check();
+    const read = READS.has(command);
+    const v = command === 'sync' ? await sync('asked by a trade', PROMPT)
+      : await runCommand(command, args, read ? PROMPT : PERSON,
+        read ? personRead('trade') : { ...personWrite('trade'), unless: command === 'board' ? unless : undefined });
+    check();
+    return v && v.result;
+  };
+  // One over the shared state for the releases, and one for each move, which knows when that move
+  // is called off.
+  const run = runFor();
+  const make = (unless) => createBringHost({
+    state, run: unless ? runFor(unless) : run, sleep: sleepUnless, tag: () => tag, store: localStorage,
+    log: (l) => console.info(l),
+    dev: () => !S.defaultMode,
+    asking: async (f) => { check(); noteAsked(); return await f(); },
+    coverReceiveKeys: async () => { check(); if (unless && unless()) return 0; return coverReceiveKeys({ inPass: false, stop: unless }); },
+    keepBoard: (asset, rec) => { if (live()) (S.newBoards || (S.newBoards = {}))[asset] = rec; },
+    reload: async () => { if (live()) await reportBalance(PROMPT); },
+    emit: (event, data) => { if (live()) emit(event, data); },
+    onChange: () => { if (live()) emit('leafReleasing', S.releasing); },
+    upkeepSoon: (ms) => { if (live()) planEarlier(ms); },
+    waitReleased: async (ids) => {
+      const until = Date.now() + RELEASE_WAIT_MS;
+      for (;;) {
+        try { await run('sync'); } catch { check(); }
+        let coins = null;
+        try { coins = await run('coins'); } catch { check(); }
+        if (coins && releaseDone(coins, ids)) return;
+        if (Date.now() >= until) throw new Error('the planned coins were not freed in time');
+        await sleepUnless(ROUND_POLL_MS, { stop: () => !live() });
+        check();
+      }
+    },
+  });
+  bringer = { generation, state, make, host: make(), jobs: new Map() };
+  return bringer;
+}
+// One move asked for by the composer, polled by its `id`: -> { done: false } or { done, value }.
+async function pollBring({ id, asset, want, until, since }) {
+  const b = bringHost();
+  // The host's move finds what to board by the operator's `info`, which upkeep may not have read yet.
+  if (!S.info) {
+    const v = await runCommand('info', {}, PROMPT, personRead('trade'));
+    if (b.generation !== walletGeneration) throw walletStopped();
+    S.info = v.result;
+  }
+  if (b.generation !== walletGeneration) throw walletStopped();
+  let job = b.jobs.get(id);
+  if (!job) {
+    job = { seen: Date.now(), cancelled: false, result: null };
+    const stop = () => job.cancelled || Date.now() - job.seen > BRING_ABANDON_MS;
+    b.jobs.set(id, job);
+    job.done = b.make(() => stop() || Date.now() >= Number(until))
+      .bringIn(String(asset), { want: BigInt(want || 0), until: Number(until), since: Number(since), stop })
+      .then((value) => { job.result = { value }; }, (e) => { job.result = { error: errorOf(e) }; })
+      .then(() => keepJob(b, id, job));
+  }
+  job.seen = Date.now();
+  let timer;
+  await Promise.race([job.done, new Promise((r) => { timer = setTimeout(r, BRING_ANSWER_MS); })]);
+  clearTimeout(timer);
+  if (b.generation !== walletGeneration) throw walletStopped();
+  job.seen = Date.now();
+  if (!job.result) return { done: false };
+  // A failure told is forgotten, so asking again tries again.
+  if (job.result.error) { dropJob(b, id, job); throw job.result.error; }
+  return { done: true, value: job.result.value };
+}
+function stopBring(id) {
+  const b = bringHost();
+  const job = b.jobs.get(id);
+  if (!job) {
+    // Told to stop before the move began (its first ask still reads `info`): it never begins.
+    const off = { seen: Date.now(), cancelled: true, result: { value: null }, done: Promise.resolve() };
+    b.jobs.set(id, off);
+    keepJob(b, id, off);
+    return { stopped: false };
+  }
+  job.cancelled = true;
+  wakeSleepers();
+  return { stopped: !job.result };
+}
+// A command that names a wallet (`tag`, `generation`) is never run in another's store.
+function sameWallet(args) {
+  if (!S.open) throw { kind: 'refused', message: 'the leaf wallet is not open' };
+  if (args.tag !== S.tag || !args.generation || args.generation !== S.generation) throw walletStopped();
+}
+// What the composer's chain hooks read of the leaf wallet.
+async function chainFacts(args) {
+  if (!S.open) return { open: false, restoring: S.starting > 0 };
+  sameWallet(args);
+  const generation = walletGeneration;
+  const read = async (command) => {
+    const v = await runCommand(command, {}, PROMPT, personRead('trade'));
+    if (generation !== walletGeneration) throw walletStopped();
+    return v.result;
+  };
+  if (!S.info) S.info = await read('info');
+  if (!S.balance) S.balance = await read('balance');
+  return { open: true, restoring: !S.syncedOnce, unreachable: !!S.unreachable, balance: S.balance, info: S.info };
 }
 
 // Default mode, when REFRESH_RECEIVED is on: every coin received out of round is given up in the operator's next round for
@@ -1164,7 +1363,7 @@ async function start(args) {
   if (epoch !== startEpoch) throw workerRefusal();
   if (args.tag !== undefined && S.open && S.fp === fp) S.tag = args.tag || null;
   if (S.open && S.fp === fp && !args.config) { S.generation = args.generation; return { created: false, info: null }; }
-  walletGeneration++;
+  replaceGeneration();
   const has = await call('exists', { mnemonic: args.mnemonic });
   if (epoch !== startEpoch) throw walletStopped();
   let info = null;
@@ -1190,6 +1389,7 @@ async function start(args) {
   S.syncOnOpen = true;  // after one sync
   console.info(`[leaves] the leaf wallet is open (${has ? 'from its store' : 'created'}); it syncs on its schedule`);
   S.info = null;
+  S.balance = null; S.syncedOnce = false; S.upkeepLater = false;
   S.boardRefused = new Map();
   S.channels = [];
   S.inUseAt = Date.now();
@@ -1217,7 +1417,9 @@ function diag() {
     lastPass: S.lastPass || null, nextPassIn: S.timerAt ? S.timerAt - now : null,
     upkeepHeldMs: Math.max(0, (S.upkeepHoldUntil || 0) - now), sinceAsked: ago(S.lastAsked), sinceMailRead: ago(S.mailReadEnd), mailCostMs: S.mailCostMs ?? null,
     sinceChanRead: ago(S.chanReadAt), sinceSync: ago(S.lastSync && S.lastSync.at), syncing: !!S.syncing, lastError: S.lastError,
-    releasing: S.releasing, watchPending: !!S.watchPending, syncAsked: !!S.syncAsked, catchUp: S.catchUp || null,
+    releasing: S.releasing, watchPending: !!S.watchPending,
+    moves: { waiting: (bringer && bringer.state.bringWaits) || 0, locks: (bringer && bringer.state.bringLocks.size) || 0,
+      jobs: bringer ? bringer.jobs.size : 0, sleeping: sleepers.size, kept: keptTimers.size }, syncAsked: !!S.syncAsked, catchUp: S.catchUp || null,
     requests: ((S.schedule && S.schedule.receive_requests) || []).length,
     // The payment name's stock, kept beside the Bitcoin ark in this document (offscreen-ark.js).
     nameStock: (() => { try { return typeof globalThis.nameStockDiag === 'function' ? globalThis.nameStockDiag() : null; } catch { return null; } })(),
@@ -1227,7 +1429,7 @@ globalThis.leafHostDiag = diag;
 
 async function handle(op, args) {
   if (op === 'start') {
-    walletGeneration++;
+    replaceGeneration();
     const epoch = ++startEpoch;
     const run = starting.then(() => {
       if (epoch !== startEpoch) throw workerRefusal();
@@ -1237,6 +1439,9 @@ async function handle(op, args) {
         return start(args);
       })();
     });
+    // Counted while under way: the composer is told the wallet is opening.
+    S.starting++;
+    run.then(() => { S.starting--; }, () => { S.starting--; });
     starting = run.catch(() => {});
     return run;
   }
@@ -1329,6 +1534,19 @@ async function handle(op, args) {
         });
       } finally { if (generation === walletGeneration && asks) noteAsked(); }
     }
+    case 'chainFacts':
+      return await chainFacts(args);
+    case 'bringIn':
+      sameWallet(args);
+      return await pollBring(args);
+    case 'bringStop':
+      sameWallet(args);
+      return stopBring(args.id);
+    case 'release':
+      sameWallet(args);
+      if (!S.defaultMode) return null;
+      noteAsked();
+      return bringHost().host.releaseFor(String(args.asset), Array.isArray(args.leaves) ? args.leaves.map(String) : []);
     case 'sync':
       if (!S.open) throw { kind: 'refused', message: 'the leaf wallet is not open' };
       // The developer page's Sync now is a person's (`person`); the service worker's own are upkeep.
@@ -1371,13 +1589,14 @@ async function handle(op, args) {
     }
     case 'stop':
       startEpoch++;
-      walletGeneration++;
+      replaceGeneration();
       clearTimeout(S.mailTimer);
       clearTimeout(S.chanTimer);
       if (S.open) console.info('[leaves] the leaf wallet is closed');
       S.open = false;
       S.fp = null;
       S.tag = null;
+      S.balance = null; S.info = null;
       clearTimeout(S.timer);
       if (worker) await call('close').catch(() => {});
       return true;
