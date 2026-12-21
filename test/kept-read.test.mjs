@@ -41,12 +41,12 @@ function mounted(coins, { logs = [] } = {}) {
 const overview = (move, f) => { for (let i = 0; i < 8; i++) { f(() => move.moving(ASSET)); f(() => move.channelPart(ASSET, 0n)); } };
 const direct = (g) => g();
 
-test('a command per figure: what the extension handed the move before', async () => {
+test('an async coins provider is coalesced instead of sending a command per figure', async () => {
   let sent = 0;
   const move = mounted(() => { sent++; return new Promise(() => {}); });
   move.state.lastReceives = {};
   for (let i = 0; i < 25; i++) overview(move, direct);
-  assert.equal(sent, 400, 'every figure of every overview sent the library a command, and none was waited for');
+  assert.equal(sent, 1, 'an async coins provider sends at most one in-flight read across figures');
 });
 
 test('the peek: one read under way at most, its answer used while fresh, never thrown', async () => {
