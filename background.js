@@ -51,11 +51,15 @@ import { stGet, stSet, stDel, parseAtoms } from './src/util.js';
 import * as lnCache from './src/ln-sum-cache.js';
 import { vestingFor, vestingAtoms, vestingAssets } from './vendor/default-arca.js';
 import { tagOf } from './src/mode.js';
-import { EXPLORER_TX, EXPLORER_T4_TX } from './src/config.js';
+import { EXPLORER_TX, EXPLORER_T4_TX, BASE } from './src/config.js';
 import { makeConductor, answerWire, TRADES_ALARM, TRADES_ALARM_MINUTES } from './src/bg-trades.js';
 import { ensureOffscreen, offscreenUp } from './src/offscreen-doc.js';
 import { walletStopped, isWalletStopped } from './src/wallet-stopped.js';
 import { feeMarginAtoms } from './vendor/confidential-pay.js';
+import { openCourierSession } from './vendor/xcourier.js';
+import { openampComputeAid } from './pkg/lwk_wasm.js';
+import { setSeqobBase } from './vendor/seqob.js';
+import { makeRestrictedWallet, isCosigned } from './src/restricted-wallet.js';
 
 // ---- crash breadcrumbs: record the worker's last breath so a death mid-
 // operation is diagnosable from the next boot (read via the debug method).
@@ -145,6 +149,64 @@ async function openWalletTag() {
   const kept = await walletTagNow();
   return openTagOf.tag && openTagOf.tag === kept ? kept : null;
 }
+// The default composer's restricted-asset trades (src/restricted-wallet.js): the wallet's coins,
+// keys, rates and leaf wallet behind the web wallet's restricted host.
+const restrictedMeta = (hex) => {
+  const m = A.assetMeta(hex), a = openamp.assets()[hex];
+  const named = m.unnamed && a && a.ticker;
+  return { ticker: named ? a.ticker : m.ticker, precision: named ? (a.precision || 0) : m.precision, domain: A.assetDomain(hex) };
+};
+const restrictedAsk = makeRestrictedWallet({
+  // The account id only when it is the key's: a registration under way can hold one wallet's key
+  // beside another's id.
+  identity: () => {
+    const xonly = openamp.xonly(), aid = openamp.aid();
+    return { xonly, aid: aid && xonly && openampComputeAid([xonly]) === aid ? aid : '' };
+  },
+  ownKey: () => engine.getSigner()?.openampXonlyPubkey() || '',
+  assets: () => openamp.assets(),
+  balance: (id) => openamp.balancesMap()[id],
+  refreshBalances: () => openamp.refreshBalances(),
+  coins: () => engine.explicitCoins(),
+  keyOrigin: () => engine.keyOrigin(),
+  signPset: (b64, check) => engine.signRestrictedPset(b64, check),
+  enclaveSighash: (...a) => engine.enclaveDigest(...a),
+  signDigest: (d) => engine.getSigner().openampSignSighash(d),
+  receiveScript: () => engine.scriptOfAddress(engine.currentAddress(false).address),
+  scriptOf: (a) => engine.scriptOfAddress(a),
+  isOwnAddress: (a) => engine.isOwnAddress(a),
+  freshAddress: () => engine.freshAddress(),
+  onchain: async (hex, guard) => await leaves.onchainLess(hex, engine.availableFor(hex), engine.seqTxHeld, { guard }),
+  held: async (guard) => (await engine.balances(guard)).seq,
+  sync: () => engine.syncFresh(),
+  meta: restrictedMeta,
+  feeRate: (hex) => A.feeRateFor(hex),
+  leaf: (command, args, guard) => leaves.runUser(command, args, { person: true, guard }),
+  leafSum: () => leaves.leafSum(),
+  chainFacts: async () => await leaves.chainFacts({ tag: await walletTagNow(), generation: walletGeneration() }),
+  quietUntil: (until) => leaves.hostOp('defaults', { on: true, quietUntil: until }),
+  isDefault: () => dm.isDefault(),
+  // The relay holding the offers the composer lists (set in the same turn the socket is opened).
+  courier: (offer, atoms) => { setSeqobBase(BASE + '/seqob'); return openCourierSession(offer, atoms, ''); },
+});
+// The enclave identity of the wallet open now, registered, with its restricted assets and
+// balances read: again when the one kept is another wallet's or none yet.
+async function openampForWallet() {
+  const key = engine.getSigner()?.openampXonlyPubkey() || '';
+  if (openamp.aid() && openamp.xonly() === key) return true;
+  if (!key || !(await openamp.oampInit())) return false;
+  await openamp.refreshBalances().catch(() => {});
+  return true;
+}
+// One request for the wallet `guard` names, its enclave identity registered first.
+async function restrictedFor(method, params, guard) {
+  const live = () => guard() && !!engine.getWollet();
+  if (!(await sessionMnemonic())) throw walletStopped();
+  await engine.ensureOpen(guard);
+  if (!(await openampForWallet())) throw new Error('the OpenAMP policy server is unreachable; try again');
+  return await restrictedAsk(String(method), params, live);
+}
+
 const bgTrades = makeConductor({
   unlocked: async () => { await walletReady; return !!(await sessionMnemonic()); },
   walletTag: () => openWalletTag(),
@@ -156,6 +218,11 @@ const bgTrades = makeConductor({
     return r.value;
   },
   tellStop: async () => { if (await offscreenUp()) await chrome.runtime.sendMessage({ scope: 'utrade', op: 'stop' }); },
+  restricted: async (method, params, o) => {
+    const generation = walletGeneration();
+    if (o.tag !== await walletTagNow()) throw walletStopped();
+    return await restrictedFor(method, params, walletGuard(generation, o.guard));
+  },
   // A pass's reads are the wallet's own work, in line with the upkeep (never a person's).
   leaf: (command, args, o) => leaves.runUser(command, args, { person: false, tag: o.tag, guard: o.guard }),
   ark: (method, args, o) => dm.arkLightning(method, args, o),
@@ -170,7 +237,15 @@ const bgTrades = makeConductor({
     let held = {};
     try { if (await engine.ensureOpen()) { const b = await engine.balances(); held = (await siteTrade.figures({ seq: b.seq, btc: b.btc }, false)).total || {}; } } catch {}
     const sum = await leaves.leafSum().catch(() => null);
-    return { ark: await dm.arkIsOpen(), held, vesting: sum && Array.isArray(sum.vesting) ? sum.vesting : [], prices };
+    // The restricted assets and what the wallet holds of each at its enclave.
+    const restricted = {};
+    for (const [id, a] of Object.entries(await openampForWallet().catch(() => false) ? openamp.assets() : {})) {
+      if (!isCosigned(a)) continue;
+      const m = restrictedMeta(id);
+      restricted[id] = { ticker: m.ticker, precision: m.precision, enforcement: a.enforcement };
+      held[id] = String(openamp.balancesMap()[id] || 0);
+    }
+    return { ark: await dm.arkIsOpen(), held, vesting: sum && Array.isArray(sum.vesting) ? sum.vesting : [], prices, restricted };
   },
   btcAtAddress: () => dm.btcAtAddress(),
   btcMove: (sats, scope) => dm.boardBtcFor(sats, scope),
@@ -289,6 +364,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     // The wallet open again in this service worker: its trades are followed from where their
     // records left them (src/bg-trades.js), and once more when its leaf wallet runs.
     if (open) bgTrades.kick('boot');
+    // The restricted assets the popup lists and trades, read again in this service worker.
+    if (open) openampForWallet().catch(() => {});
     if (await ln.pendingMove()) ln.resumePendingMove().catch(() => {});
     dm.ensureArk().catch(() => {});
     dm.autoJoin().then(() => leaves.ensureRunning()).then(() => dm.syncDefaults()).then(() => resumeLeafTrades()).catch(() => {})
@@ -526,7 +603,7 @@ async function overview({ withLn = false } = {}) {
     lnCapable: ln.capableKinds(heldSeq),
     registryAssets: A.registryAssets(),
     oampAid: openamp.aid() || null,
-    oampAssets: Object.values(openamp.assets()).map((a) => ({ id: a.id, ticker: a.ticker, name: a.name, precision: a.precision })),
+    oampAssets: Object.values(openamp.assets()).map((a) => ({ id: a.id, ticker: a.ticker, name: a.name, precision: a.precision, enforcement: a.enforcement })),
     pendingMove: await ln.pendingMove(),
     policyHex: engine.getPolicyHex(),
     explorerTx: EXPLORER_TX, explorerT4Tx: EXPLORER_T4_TX,
@@ -870,6 +947,14 @@ const uiMethods = {
     if (!(await dm.isDefault())) return null;
     try { return await leaves.composerOp('release', { asset: String(asset), leaves: Array.isArray(ids) ? ids.map(String) : [] }, { tag, generation }); }
     catch (e) { throw isWalletStopped(e) ? e : dm.userRefusal(e); }
+  },
+  // A restricted asset's trade (src/restricted-hook.js), for the wallet the composer was opened
+  // for only. The keys, the checks and the signatures stay here.
+  'default.restricted': async ({ method, params, tag, generation }) => {
+    const guard = walletGuard(generation);
+    checkWallet(generation);
+    if (tag !== await walletTagNow()) throw walletStopped();
+    return await restrictedFor(method, params || {}, guard);
   },
   // The popup confirmed a trade: followed from here whenever the popup is closed.
   'wallet.check': async ({ generation, tag }) => { checkWallet(generation); if (!(await sessionMnemonic()) || tag !== await walletTagNow()) throw walletStopped(); checkWallet(generation); return true; },

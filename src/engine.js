@@ -17,7 +17,7 @@ import { rememberWallet, tagOf } from './mode.js';
 import { walletStopped } from './wallet-stopped.js';
 import init, {
   Mnemonic, Network, Signer, Wollet, Update, EsploraClient, Address, AssetId,
-  Pset, Transaction, BtcWallet, stringToQr, Txid, findDelegationRecords,
+  Pset, Transaction, BtcWallet, stringToQr, Txid, findDelegationRecords, Bip, enclaveSighash,
 } from '../pkg/lwk_wasm.js';
 import { hydrateShim } from './shim.js';
 import * as A from './assets.js';
@@ -35,6 +35,7 @@ import { reapplyUnseen, txInputs, walletInputs } from '../vendor/own-txs.js';
 import { ownTx, applyOwnTx, createSyncGuard } from './replay-guard.js';
 import { dueNow, markRaised, raiseRate, btcChildPlan } from '../vendor/speed-up.js';
 import { HDKey, mnemonicToSeedSync, btc } from '../vendor/btc.js';
+import { chainOf } from '../vendor/covenant-fill-host.js';
 
 // ---- module state (rebuilt lazily after a service-worker restart) ----
 let wasmReady = null;
@@ -1372,6 +1373,57 @@ export function utxosSerialized() {
     } catch {}
   }
   return out;
+}
+
+// ---- restricted-asset trades (src/restricted-wallet.js) ----
+// What the web wallet's restricted host reads of the wallet: its explicit coins with their place in
+// the descriptor, the account key's origin, and the wallet library's signature over a PSET.
+export function explicitCoins() {
+  if (!wollet) throw new Error('wallet is locked');
+  const out = [];
+  for (const u of wollet.utxos()) {
+    try {
+      const sec = u.unblinded();
+      if (sec.isExplicit && !sec.isExplicit()) continue;
+      const op = u.outpoint();
+      out.push({ txid: op.txid().toString(), vout: op.vout(), asset: sec.asset().toString(), value: String(sec.value()),
+        scriptPubkey: u.scriptPubkey().toString(), chain: chainOf(u), index: u.wildcardIndex() });
+    } catch {}
+  }
+  return out;
+}
+export function keyOrigin() {
+  if (!signer) throw new Error('wallet is locked');
+  const m = String(signer.keyoriginXpub(Bip.bip84())).match(/^\[([0-9a-f]{8})\/([^\]]*)\](\w+)$/);
+  if (!m) throw new Error('the wallet names no account key origin');
+  const path = m[2].split('/').map((x) => (/['h]$/.test(x) ? (parseInt(x, 10) + 0x80000000) >>> 0 : parseInt(x, 10)));
+  const hd = HDKey.fromExtendedKey(m[3], { private: 0x04358394, public: 0x043587cf });
+  return { fingerprint: m[1], path, pubkey: (c, i) => Array.from(hd.deriveChild(c).deriveChild(i).publicKey, (x) => x.toString(16).padStart(2, '0')).join('') };
+}
+// The signed, finalized transaction's hex. `check` is asked once the wallet is free, just before
+// the signature. The caller checks that only the inputs it offered were signed.
+export async function signRestrictedPset(psetB64, check) {
+  return withWollet(() => {
+    check();
+    if (!signer || !wollet) throw new Error('wallet is locked');
+    const p = new Pset(psetB64);
+    try { p.addDetails(wollet); } catch {}
+    return wollet.finalize(signer.sign(p)).extractTx().toString();
+  });
+}
+export function enclaveDigest(hex, input, prevouts, leaf, control) {
+  return enclaveSighash(hex, input, prevouts, leaf, control, network.genesisBlockHash());
+}
+export function scriptOfAddress(address) { return new Address(address).scriptPubkey().toString(); }
+// Whether `address` is one of this wallet's receive addresses.
+export function isOwnAddress(address) {
+  try {
+    const unconf = (a) => (a.toUnconfidential ? a.toUnconfidential() : a).toString();
+    const want = unconf(new Address(address));
+    const top = Math.max(unifiedNextUnused(), addrIndex ?? 0) + GAP;
+    for (let i = 0; i <= top; i++) if (unconf(wollet.address(i).address()) === want) return true;
+  } catch {}
+  return false;
 }
 
 // ---- signing surfaces ----

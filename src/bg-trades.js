@@ -39,7 +39,7 @@ export const RESUMING = Object.freeze(['boot', 'unlock', 'operator']);
 //   pass(wallet) -> the offscreen follower's answer ({ ran, why, open, fast });
 //   tellStop() -> tells the offscreen follower to let its engine go (never brings it up);
 //   leaf(command, args, { tag, guard }), ark(method, args, { tag, guard }): one command, sent only
-//     while `guard()`; context(assets), btcAtAddress(), btcMove(sats), prepare(), changed(tag, what);
+//     while `guard()`; restricted(method, params, { tag, guard }), context(assets), btcAtAddress(), btcMove(sats), prepare(), changed(tag, what);
 //   popupOpen() -> whether a popup is open; token() -> a fresh unguessable token;
 //   setTimeout, clearTimeout, log }
 export function makeConductor(io) {
@@ -87,6 +87,7 @@ export function makeConductor(io) {
       case 'check': return true;
       case 'leaf': return await io.leaf(String(m.command), m.args || {}, { tag: w.tag, guard });
       case 'ark': return await io.ark(String(m.method), m.args, { tag: w.tag, guard });
+      case 'restricted': return await io.restricted(String(m.method), m.params || {}, { tag: w.tag, guard });
       case 'context': return await io.context(Array.isArray(m.assets) ? m.assets.map(String) : []);
       case 'btcAtAddress': return String(await io.btcAtAddress());
       case 'btcMove': if (!guard()) throw walletStopped(); await io.btcMove(String(m.sats), { tag: w.tag, generation: w.token, guard }); return true;
