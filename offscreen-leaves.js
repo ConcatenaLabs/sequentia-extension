@@ -152,6 +152,9 @@ function errorOf(e) {
     // A payment the planned coins would cover: their asset, and which to give up.
     if (e.asset) out.asset = e.asset;
     if (Array.isArray(e.release)) out.release = e.release;
+    // A payment a channel's side would cover (`in_channel`): the most it can pay then, and its fee.
+    if (e.most != null) out.most = String(e.most);
+    if (e.fee != null) out.fee = String(e.fee);
     return out;
   }
   return { kind: 'error', message: String(e) };
@@ -364,7 +367,7 @@ function holdsSupervised() {
   return !!S.frozenShown || S.coins.some((c) => c.landing && SUPERVISED_HELD.has(c.state));
 }
 const SCAN_BUSY = /Scan already in progress/;
-const READS = new Set(['info', 'address', 'balance', 'coins', 'record', 'boards', 'participations', 'schedule', 'refusals', 'quote', 'board_quote', 'exit_quote',
+const READS = new Set(['info', 'address', 'balance', 'coins', 'record', 'boards', 'participations', 'schedule', 'refusals', 'quote', 'board_quote', 'exit_quote', 'send_quote',
   'take_quote', 'order_quote', 'orders', 'plans', 'claims', 'distributions',
   // The trade composer's quotes and reads (vendor/user-trade.js): they move no coin.
   'settle_quote', 'order_fill_resting_quote', 'swap_read', 'swaps', 'offboard_quote', 'offboards',

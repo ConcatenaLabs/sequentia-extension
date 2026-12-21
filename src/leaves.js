@@ -43,6 +43,8 @@ export class LeafError extends Error {
     // A payment the planned coins would cover: their asset, and which to give up.
     if (e && e.asset) this.asset = e.asset;
     if (e && Array.isArray(e.release)) this.release = e.release;
+    if (e && e.most != null) this.most = String(e.most);
+    if (e && e.fee != null) this.fee = String(e.fee);
   }
 }
 

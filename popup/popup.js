@@ -2377,6 +2377,7 @@ function sendWaitWords(since) {
 }
 function defaultReview(plan) {
   const { m, c } = modal(plan.title);
+  if (plan.note) c.appendChild(el('p', 'sub', plan.note));
   for (const line of plan.lines || []) c.appendChild(el('p', 'sub', line));
   const st = el('div', 'status'); const row = el('div', 'row');
   const ok = el('button', 'primary', plan.button || DEFAULT_WORDS.send); const no = el('button', 'ghost', 'Cancel');
@@ -2393,6 +2394,8 @@ function defaultReview(plan) {
     let r;
     try { r = await rpc('default.confirmSend', { id: plan.id }).finally(() => { clearInterval(tell); release(); }); }
     catch (e) { st.className = 'status err'; st.textContent = wayOutWords(e) || e.message; no.disabled = false; return; }
+    // Nothing was sent: the same payment, reviewed again (a review closed meanwhile is not reopened).
+    if (r.again) { if (document.body.contains(m)) { m.remove(); defaultReview(r.again); } return; }
     ok.classList.add('hide'); no.textContent = 'Close'; no.disabled = false;
     $('sendDAmt').value = ''; $('sendDTo').value = ''; sendDDrainFor = null;
     refreshOverview();
