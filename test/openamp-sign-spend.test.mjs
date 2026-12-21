@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { schnorr, sha256 } from '../vendor/btc.js';
 import './regtest/sw-stubs.mjs';
+import { makeIssuance, clawSiblingOf, tagged } from './helpers/oamp-issuance.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const wasmBytes = await readFile(ROOT + 'pkg/lwk_wasm_bg.wasm');
@@ -314,13 +315,18 @@ test('summarizeSpendEffects + buildOpenampSpendDisplay: explicit fee outflow, th
 });
 
 test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enforce readability, fee outflow, recipient verification, and clawback amounts', async () => {
+  // The asset is the one its issuance commits to (issuer = this wallet's enclave key, set below);
+  // these shadow the module-level fixtures for this test.
+  let ASSET = '';
+  let issuance = null;
   const prevTxid = '22'.repeat(32);
   const holderPrevTxid = '23'.repeat(32);
   const thirdPrevTxid = '24'.repeat(32);
   const issuerFeePrevTxid = '25'.repeat(32);
   const NUMS_XONLY = '50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0';
   const POLICY_X = '4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766';
-  const CLAW_SIBLING = '7c6f03515d27cc7b1d13740c343648ce451ed4de790b9b677b7e1691fb44348d';
+  let CLAW_SIBLING = '';
+  const HOLDER_XONLY = 'f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9';
   const recipientXonly = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
   const attackerXonly = 'c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5';
 
@@ -354,13 +360,15 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
   let mySpk = '5120' + '66'.repeat(32);
   let leafScript = '51';
   let controlBlock = 'c0' + '11'.repeat(32);
-  const recipientFixture = deriveEnclaveFixture(recipientXonly);
-  const recipientSpk = recipientFixture.script;
-  const attackerSpk = deriveEnclaveFixture(attackerXonly).script;
+  let recipientSpk = '';
+  let attackerSpk = '';
   const thirdSpk = '5120' + '88'.repeat(32);
-  const holderSpk = '5120' + '99'.repeat(32);
+  let holderFixture = null;
+  let holderSpk = '';
+  let clawLeaf = '';
+  let clawControl = '';
   let recipientAid = 'b'.repeat(40);
-  const holderAid = 'c'.repeat(40);
+  let holderAid = '';
   let recipAddrOverride = null;
   let recipUserOverride = null;
 
@@ -397,9 +405,11 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
     if (u.includes('/openamp/v1/transfers') && opts && opts.method === 'POST') {
       return json(nextTransferDraft);
     }
+    if (u.includes('/openamp/v1/assets/')) return json(issuance.asset);
     if (u.includes('/openamp/v1/assets')) {
       return json({ assets: [{ id: ASSET, ticker: 'RUSD', precision: 2, rules: { fee_convert_atoms: 100 } }] });
     }
+    if (u.includes('/api/tx/' + issuance?.issueTxid)) return json(issuance.tx);
     if (u.includes('/openamp/v1/users/' + myAid + '/address')) {
       return json({ script_pubkey: mySpk, transfer_leaf: leafScript, transfer_control: controlBlock });
     }
@@ -410,7 +420,11 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
       return json(recipUserOverride || { aid: recipientAid, pubkeys: [recipientXonly] });
     }
     if (u.includes('/openamp/v1/users/' + holderAid + '/address')) {
-      return json({ script_pubkey: holderSpk, claw_leaf: leafScript, claw_control: controlBlock });
+      return json({
+        script_pubkey: holderSpk, user_pubkey: HOLDER_XONLY,
+        transfer_leaf: holderFixture.leaf, transfer_control: holderFixture.control,
+        claw_leaf: clawLeaf, claw_control: clawControl,
+      });
     }
     if (u.includes('/openamp/v1/users/' + myAid)) return json({ categories: [], frozen: false });
     if (u.includes('/api/tx/' + prevTxid)) {
@@ -438,6 +452,18 @@ test('end-to-end provider-router openampSignSpend and wallet prepareTransfer enf
 
   await vault.vaultCreate(MNEMONIC, 'test-password-123');
   await engine.openFromPhrase(MNEMONIC);
+  const issuerX = engine.getSigner().openampXonlyPubkey();
+  issuance = makeIssuance({ policyX: POLICY_X, issuerX, clawback: true });
+  ASSET = issuance.assetId;
+  CLAW_SIBLING = clawSiblingOf(issuerX, POLICY_X);
+  recipientSpk = deriveEnclaveFixture(recipientXonly).script;
+  attackerSpk = deriveEnclaveFixture(attackerXonly).script;
+  holderFixture = deriveEnclaveFixture(HOLDER_XONLY);
+  holderSpk = holderFixture.script;
+  holderAid = lwkMod.openampComputeAid([HOLDER_XONLY]);
+  clawLeaf = '20' + issuerX + 'ad20' + POLICY_X + 'ac';
+  clawControl = holderFixture.control.slice(0, 2) + NUMS_XONLY +
+    Buffer.from(tagged('TapLeaf/elements', Buffer.from([0xc4, 68]), Buffer.from(holderFixture.leaf, 'hex'))).toString('hex');
   assert.equal(await openamp.oampInit(), true);
   await permissions.grant('https://site.example');
 

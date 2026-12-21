@@ -167,8 +167,8 @@ test('#158: another wallet\'s cache is not read, and a read that outlives its wa
 
 test('#158: the cache is cleared on lock and removal, and refreshed when a swap settles', () => {
   const b = src('background.js');
-  // Only the stop of the background trade follow (#94), and its comment, may come first.
-  assert.match(b, /async function doLock\(\) \{\n(?:  (?:\/\/[^\n]*|bgTrades\.stop\('lock'\);)\n)*  lnCache\.invalidate[^\n]*\n  await vaultLock\(\);\n  lnCache\.invalidate/);
+  // Only the stop of the background trade follow (#94), the reset of the enclave identity, and their comments, may come first.
+  assert.match(b, /async function doLock\(\) \{\n(?:  (?:\/\/[^\n]*|bgTrades\.stop\('lock'\);|openamp\.resetOpenamp\(\);)\n)*  lnCache\.invalidate[^\n]*\n  await vaultLock\(\);\n  lnCache\.invalidate/);
   assert.match(b, /await vaultDestroy\(password\);\n    await lnCache\.wipe/);
   assert.match(b, /oln-done'\) \{[^\n]*refreshLnAfterSwap\(msg\.job\)\.catch/);
   assert.match(b, /if \(!rec \|\| !rec\.done \|\| !rec\.ok\) return;/);
