@@ -14,9 +14,11 @@ export const EXPLORER_TX = BASE + '/explorer/tx/';    // display links
 export const EXPLORER_T4_TX = BASE + '/testnet4/tx/';
 
 // Hosted-SeqLN LSP (Tier-2: keyless hosted nodes, this device co-signs). The
-// bearer token is the interim shared testnet-demo token; the host pubkeys are
-// the hosted proxies' pinned Noise responder identities. No key material here:
-// device identities are derived from the user's mnemonic (vendor/seqln-keys.js).
+// bearer token is the same in every copy and identifies nobody; a request that
+// names a node is signed with that node's device transport key
+// (vendor/lsp-auth.js). The host pubkeys are the hosted proxies' pinned Noise
+// responder identities. No key material here: device identities are derived
+// from the user's mnemonic (vendor/seqln-keys.js).
 export const LSP = {
   url: BASE + '/lsp',
   wsBase: BASE.replace(/^https/, 'wss'),   // per-user provisioned-node wss base (a SW has no usable location.origin)

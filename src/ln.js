@@ -13,16 +13,18 @@
 
 import {
   initSeqln, seqlnState, seqlnGetStatus, seqlnChannelInbound, seqlnInboundQuote, seqlnNodeReceive,
-  seqlnNodePay, provisionAndConnect, waitNodeReady, deviceTransportPubkey,
+  seqlnNodePay, seqlnNodePayStatus, provisionAndConnect, waitNodeReady, deviceTransportPubkey,
   registerOwnStatusKeys, closeChannelLsp, fundChannel, resumeFundChannel, approveCloseDestination,
-  setOwnCloseScripts,
+  setOwnCloseScripts, setDeviceKeyResolver, forgetDeviceKeys, setPaymentRates, seqlnPaymentLimits,
 } from '../vendor/seqln.js';
+import { lnRatesFor, lnLimitRefusal, lnLimitReference } from '../vendor/ln-limit.js';
 import { btc as btcLib } from '../vendor/btc.js';
 // Statically imported and injected into seqln.js: the HTML spec disallows
 // dynamic import() on ServiceWorkerGlobalScope, so the lazy sdkPath load that
 // works on the web wallet page throws here.
 import * as signerSdk from '../vendor/lightning/seqln-signer-sdk.js';
 import { lnDeriveNode, lnDeriveAsset } from '../vendor/seqln-keys.js';
+import { devicePubkeyOf } from '../vendor/lsp-auth.js';
 import { LSP } from './config.js';
 import { paidRoomBuyer, inboundServiceResult } from './paid-room.js';
 import { ensureRoom } from './inbound-room.js';
@@ -36,6 +38,64 @@ import { readPayableInvoice, invoiceKindMismatch, nodePayArgs } from './ln-invoi
 // it signs a close of the wallet's channel that another device of the same wallet started.
 setOwnCloseScripts(() => engine.ownCloseScripts());
 
+// The device transport key of one of this wallet's own hosted nodes, by the node's key at the
+// service (`btc:<pubkey>`, `seq:<asset id>:<pubkey>`, or a bare asset id). A request for that
+// node is signed with it (vendor/lsp-auth.js) even before the signer connects.
+function deviceKeyForNode(nodeKey) {
+  const phrase = engine.getMnemonic();
+  if (!phrase) return null;
+  const k = String(nodeKey || '').toLowerCase();
+  const mb = /^btc:((?:02|03)[0-9a-f]{64})$/.exec(k);
+  if (mb) {
+    const priv = lnDeriveNode(phrase, 'btc').transportPrivkey;
+    return devicePubkeyOf(priv) === mb[1] ? priv : null;
+  }
+  const ms = /^seq:([0-9a-f]{64}):((?:02|03)[0-9a-f]{64})$/.exec(k);
+  if (ms) {
+    const priv = lnDeriveAsset(phrase, ms[1]).transportPrivkey;
+    return devicePubkeyOf(priv) === ms[2] ? priv : null;
+  }
+  const ma = /^([0-9a-f]{64})$/.exec(k);
+  return ma ? lnDeriveAsset(phrase, ma[1]).transportPrivkey : null;
+}
+setDeviceKeyResolver(deviceKeyForNode);
+
+// The offscreen document keeps its own copy of the device keys. A lock here has to drop those too.
+function forgetOffscreenDeviceKeys() {
+  try {
+    const sent = chrome.runtime && chrome.runtime.sendMessage && chrome.runtime.sendMessage({ scope: 'oln', op: 'forget-device-keys' });
+    if (sent && typeof sent.then === 'function') sent.then(() => {}, () => {});
+  } catch { /* the offscreen document is not up */ }
+}
+// Lock, reset, and a different mnemonic all close or reopen the wallet, which lands here. The
+// cache is asked before the phrase, so a key remembered for the wallet before would still sign.
+engine.addWalletChangeHook(() => {
+  forgetDeviceKeys();
+  forgetOffscreenDeviceKeys();
+});
+
+// The rates the device holds its daily limit at, from this wallet's own feeds (ln-limit.js).
+export function paymentRatesNow() {
+  return lnRatesFor(
+    A.knownAssetIds(),
+    (h) => { const e = A.feeRateEntry(h); return e && e.rate; },
+    A.btcUsd(),
+  );
+}
+export function pushPaymentRates() {
+  try { setPaymentRates(paymentRatesNow()); }
+  catch (e) { console.warn('[ln] payment rates:', e?.message ?? e); }
+}
+A.setRatesListener(pushPaymentRates);
+
+// A payment the device declined over its daily limit, in the sentence the wallet shows for it.
+function payRefused(e) {
+  const m = (e && e.message) ? e.message : String(e ?? '');
+  const lim = lnLimitRefusal(m, lnLimitReference(seqlnPaymentLimits()));
+  if (lim) return new Error(lim);
+  return e instanceof Error ? e : new Error(m || 'payment did not complete');
+}
+
 let inited = false;
 let lastStatus = null;
 let lastRequested = [];   // the node keys the last status read asked about
@@ -44,18 +104,20 @@ export function setProgressSink(fn) { progressSink = fn; }
 function say(text) { try { progressSink && progressSink(text); } catch {} }
 
 export function lnInit() {
-  if (inited) return;
-  initSeqln({
-    lspUrl: LSP.url,
-    token: LSP.token,
-    sdk: signerSdk,
-    wsBase: LSP.wsBase,
-    nodes: {
-      asset: { wsUrl: LSP.wsAsset, hostPubkey: LSP.hostPubkeyAsset },
-      btc: { wsUrl: LSP.wsBtc, hostPubkey: LSP.hostPubkeyBtc },
-    },
-  });
-  inited = true;
+  if (!inited) {
+    initSeqln({
+      lspUrl: LSP.url,
+      token: LSP.token,
+      sdk: signerSdk,
+      wsBase: LSP.wsBase,
+      nodes: {
+        asset: { wsUrl: LSP.wsAsset, hostPubkey: LSP.hostPubkeyAsset },
+        btc: { wsUrl: LSP.wsBtc, hostPubkey: LSP.hostPubkeyBtc },
+      },
+    });
+    inited = true;
+  }
+  pushPaymentRates();
 }
 
 export function deployed() { lnInit(); return seqlnState().deployed; }
@@ -329,8 +391,10 @@ export async function payInvoice({ kind, bolt11 }) {
   await waitNodeReadyPatient(prov.key, meta.ticker);
   const node_key = kind === 'BTC' ? await btcNodeKey() : await assetNodeKey(kind);
   say('Paying over Lightning…');
-  const r = await seqlnNodePay(nodePayArgs(node_key, bolt11, parsed));
-  if (!(r && r.paid)) throw new Error((r && r.error) || 'payment did not complete');
+  let r;
+  try { r = await seqlnNodePay(nodePayArgs(node_key, bolt11, parsed)); }
+  catch (e) { throw payRefused(e); }
+  if (!(r && r.paid)) throw payRefused(new Error((r && r.error) || 'payment did not complete'));
   return { paid: true, preimage: r.preimage || null };
 }
 
@@ -449,15 +513,15 @@ export async function readyNode(kind) {
   return kind === 'BTC' ? await btcNodeKey() : await assetNodeKey(kind);
 }
 export async function nodePay({ node_key, bolt11 }) {
-  const r = await seqlnNodePay({ node_key, bolt11 });
-  if (!(r && r.paid)) throw new Error((r && r.error) || 'payment did not complete');
+  let r;
+  try { r = await seqlnNodePay({ node_key, bolt11 }); }
+  catch (e) { throw payRefused(e); }
+  if (!(r && r.paid)) throw payRefused(new Error((r && r.error) || 'payment did not complete'));
   return r;
 }
 // How the node's payments under a hash stand: { state: 'none'|'pending'|'complete'|'failed' }
-// (the service's /node/pay-status, as the web wallet's seqln.js asks it).
+// (the service's /node/pay-status, signed with the node's device key).
 export async function nodePayStatus({ node_key, payment_hash }) {
-  const r = await fetch(LSP.url + '/node/pay-status?node=' + encodeURIComponent(node_key) + '&payment_hash=' + encodeURIComponent(payment_hash),
-    { headers: { authorization: 'Bearer ' + LSP.token } });
-  if (!r.ok) throw new Error('the Lightning service answered HTTP ' + r.status);
-  return await r.json();
+  lnInit();
+  return seqlnNodePayStatus({ node_key, payment_hash });
 }

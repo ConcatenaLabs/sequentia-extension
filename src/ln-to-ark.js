@@ -8,6 +8,7 @@
 // `leafHost` alarm; what is on its way is kept in storage, so a worker that slept carries it on.
 
 import { mountLightningToArk, allowanceAtoms, CLOSE_UNILATERAL_S } from '../vendor/lightning-to-ark.js';
+import { seqlnPaymentLimits } from '../vendor/seqln.js';
 import * as ln from './ln.js';
 import * as leaves from './leaves.js';
 import * as dm from './default-mode.js';
@@ -17,8 +18,6 @@ import { mode, walletTag } from './mode.js';
 import { sessionMnemonic } from './vault.js';
 import { keptRead, figureReads } from './kept-read.js';
 
-const SIGNER_DEFAULT_ATOMS = 10_000_000n;
-
 // The tag the move keys its record by, read before each pass (the shim's storage is synchronous).
 let tagNow = 'default';
 // When a person last asked the wallet for something (a popup or a site): the move waits twenty
@@ -26,6 +25,15 @@ let tagNow = 'default';
 let personAt = 0;
 export function notePerson() { personAt = Date.now(); }
 
+// A channel's rate as the signer values it (reference atoms per 10^8 of its atoms), or null.
+function signerRate(kind) {
+  if (kind === 'btc' || kind === 'BTC') {
+    const p = Number(A.priceFor('BTC'));
+    return p > 0 ? BigInt(Math.round(p * 1e8)) : null;
+  }
+  const e = A.feeRateEntry(kind);
+  return e && e.rate > 0 ? BigInt(e.rate) : null;
+}
 // What closing a channel of `kind` costs this side, as an estimate: a cooperative close of about
 // 200 vB at 2 reference atoms a vByte, in the channel's own atoms (the web wallet's estimate).
 function closeFee(kind) {
@@ -66,9 +74,9 @@ const move = mountLightningToArk({
     coins: leafCoins.read,
     run: (command, args) => leaves.runAny(command, args, keep),
   },
-  // The extension sets no Lightning payment limit, so its signer's own default holds every
-  // payment: 10,000,000 atoms of each asset a day (vendor/lightning/seqln-signer-sdk.js).
-  allowance: async (kind) => allowanceAtoms({ default: SIGNER_DEFAULT_ATOMS }, kind),
+  // The device's daily Lightning limit is the signer's default: 1,000 reference units a day,
+  // held in each asset at the node's fee rate (vendor/seqln.js).
+  allowance: async (kind) => allowanceAtoms(seqlnPaymentLimits(), kind, signerRate(kind)),
   closeFee: async (kind) => closeFee(kind),
   close: ({ kind, channel }) => ln.closeToWallet({ kind, scid: channel.short_channel_id, node_key: channel.node_key, unilateraltimeout: CLOSE_UNILATERAL_S }),
   // What a close of an emptied asset channel pays stays in the figure until the wallet holds the

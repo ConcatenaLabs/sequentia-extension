@@ -1,5 +1,6 @@
 // Small pure helpers shared by the background engine and the popup.
 import { decodeBolt11 } from '../vendor/bolt11.js';
+import { lnLimitRefusal } from '../vendor/ln-limit.js';
 
 // lwk takes u64 -> JS BigInt. `d` = decimal precision of the asset.
 export function fmtAtoms(atoms, d) {
@@ -41,6 +42,8 @@ export function bytesToHex(b) {
 // Human-readable error strings for the most common node/wallet failures.
 export function prettyErr(e) {
   const m = String((e && e.message) ?? e ?? 'unknown error');
+  const lim = lnLimitRefusal(m);
+  if (lim) return lim;
   if (/insufficient funds|missing \d+ units/i.test(m)) return 'Not enough funds to cover the amount plus the network fee.';
   if (/min relay fee not met|fee rate too low/i.test(m)) return 'The fee rate is below the network minimum; raise it and try again.';
   if (/bad-txns-inputs-missingorspent/i.test(m)) return 'An input was already spent (the wallet view was stale); sync and try again.';

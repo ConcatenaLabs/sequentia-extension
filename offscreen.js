@@ -10,7 +10,10 @@ import {
   initSeqln, provisionAndConnect, waitNodeReady, seqlnChannelInbound, seqlnSwap, seqlnGetStatus,
   seqlnNodeInvoice, seqlnInvoiceStatus, seqlnNodeSettle, seqlnNodePay,
   provisionedState, deviceTransportPubkey, setOwnCloseScripts,
+  setDeviceKeyResolver, forgetDeviceKeys, setPaymentRates,
+  disconnectDevice, disconnectProvisioned,
 } from './vendor/seqln.js';
+import { devicePubkeyOf } from './vendor/lsp-auth.js';
 import {
   Crypter, signOffer, randHex, makerKeyFromSeed, setSeqobBase, seqobBase,
 } from './vendor/seqob.js';
@@ -33,6 +36,52 @@ initSeqln({
     btc: { wsUrl: LSP.wsBtc, hostPubkey: LSP.hostPubkeyBtc },
   },
 });
+
+// The phrase of the job in hand. This document outlives jobs, so a lock or another mnemonic
+// increments walletGen, disconnects obsolete signers, cancels in-flight jobs, and drops all
+// cached device keys so no earlier job can restore them across an await.
+let walletGen = 0;
+let phraseNow = null;
+const activeClosers = new Set();
+function assertActiveGen(gen) {
+  if (gen === walletGen) return;
+  phraseNow = null;
+  disconnectProvisioned();
+  disconnectDevice();
+  forgetDeviceKeys();
+  throw new Error('Wallet locked or changed; operation cancelled');
+}
+function usePhrase(phrase, gen = walletGen) {
+  assertActiveGen(gen);
+  const next = String(phrase || '').trim().replace(/\s+/g, ' ');
+  if (next === phraseNow) return;
+  disconnectProvisioned();
+  disconnectDevice();
+  forgetDeviceKeys();
+  phraseNow = next || null;
+}
+setDeviceKeyResolver((nodeKey) => {
+  if (!phraseNow) return null;
+  const k = String(nodeKey || '').toLowerCase();
+  const mb = /^btc:((?:02|03)[0-9a-f]{64})$/.exec(k);
+  if (mb) {
+    const priv = lnDeriveNode(phraseNow, 'btc').transportPrivkey;
+    return devicePubkeyOf(priv) === mb[1] ? priv : null;
+  }
+  const ms = /^seq:([0-9a-f]{64}):((?:02|03)[0-9a-f]{64})$/.exec(k);
+  if (ms) {
+    const priv = lnDeriveAsset(phraseNow, ms[1]).transportPrivkey;
+    return devicePubkeyOf(priv) === ms[2] ? priv : null;
+  }
+  const ma = /^([0-9a-f]{64})$/.exec(k);
+  return ma ? lnDeriveAsset(phraseNow, ma[1]).transportPrivkey : null;
+});
+async function refreshPaymentRates() {
+  try {
+    const r = await chrome.runtime.sendMessage({ scope: 'ui', method: 'lnPaymentRates', params: {} });
+    if (r && r.ok && r.result && typeof r.result === 'object') setPaymentRates(r.result);
+  } catch { /* the signer's unvalued cap holds until the next try */ }
+}
 
 function progress(job, text) {
   chrome.runtime.sendMessage({ scope: 'oln-progress', job, text }).catch(() => {});
@@ -71,13 +120,18 @@ async function refreshOwnCloseScripts() {
   } catch { /* the last answer stands */ }
 }
 
-async function connectOwn(kind, phrase, label) {
+async function connectOwn(kind, phrase, label, gen = walletGen) {
+  usePhrase(phrase, gen);
+  await refreshPaymentRates();
+  assertActiveGen(gen);
   const expect = kind === 'BTC'
     ? 'btc:' + String(await deviceTransportPubkey(lnDeriveNode(phrase, 'btc').transportPrivkey)).toLowerCase()
     : String(kind).toLowerCase();
+  assertActiveGen(gen);
   const st = provisionedState()[expect];
   if (st && st.connected && st.nodeId) return { connected: true, key: expect, nodeId: st.nodeId, warm: true };
   await refreshOwnCloseScripts();
+  assertActiveGen(gen);
   const prov = kind === 'BTC'
     ? await provisionAndConnect({
         chain: 'btc', label: 'BTC', policy: 'enforce',
@@ -87,6 +141,7 @@ async function connectOwn(kind, phrase, label) {
         chain: 'seq', assetId: kind, label, policy: 'enforce',
         deriveIdentity: (id) => lnDeriveAsset(phrase, id),
       });
+  assertActiveGen(gen);
   if (!(prov && prov.connected)) throw new Error('could not bring your device signer online for your ' + label + ' Lightning node');
   return prov;
 }
@@ -131,12 +186,12 @@ async function waitHintable(job, nodeKey, asset, label, totalMs = 150_000) {
   }
 }
 
-async function runSwap(job, p, marks) {
+async function runSwap(job, p, marks, gen = walletGen) {
   const mark = (st) => marks.push([st, Date.now()]);
   mark('start');
-  const provBase = await connectOwn(p.base, p.phrase, p.baseTicker);
+  const provBase = await connectOwn(p.base, p.phrase, p.baseTicker, gen);
   mark(provBase.warm ? 'base-warm' : 'base-connected');
-  const provCounter = await connectOwn(p.counterKind, p.phrase, p.counterTicker);
+  const provCounter = await connectOwn(p.counterKind, p.phrase, p.counterTicker, gen);
   mark(provCounter.warm ? 'counter-warm' : 'counter-connected');
   const hotBase = provBase.warm && (Date.now() - (HOT[provBase.key] || 0) < HOT_TTL);
   const hotCounter = provCounter.warm && (Date.now() - (HOT[provCounter.key] || 0) < HOT_TTL);
@@ -219,7 +274,7 @@ const teEnc = new TextEncoder(), tdDec = new TextDecoder();
 const propCeil = (whole, take, base) => (take >= base ? whole : (whole * take + base - 1n) / base);
 const propFloor = (whole, take, base) => (take >= base ? whole : (whole * take) / base);
 
-async function runRest(job, p) {
+async function runRest(job, p, gen = walletGen) {
   const key = 'ext.olnjob.' + job;
   // The maker identity includes the BUILD stamp: the relay routes lift
   // sessions by maker pubkey, and a ghost engine (stale cache, orphaned
@@ -227,16 +282,19 @@ async function runRest(job, p) {
   // live one — seen live answering with obsolete protocol semantics. A ghost
   // now holds a different, obsolete pubkey whose offers simply expire.
   const mk = makerKeyFromSeed(await makerSeedHex(p.phrase, OFFSCREEN_BUILD + ':' + p.base + '/' + p.counterKind));
+  assertActiveGen(gen);
   // The maker pubkey must ride INSIDE the signed lightning terms; extract it
   // by signing a throwaway object (signOffer derives + sets it from the priv).
   const _d = { offer_id: 'x', pair: { base_asset: 'x', quote_asset: 'x' } };
   signOffer(_d, mk);
   const makerPub = _d.maker_pubkey;
   const hexB64 = (h) => { const b = []; for (let i = 0; i < h.length; i += 2) b.push(parseInt(h.slice(i, i + 2), 16)); return b64e(Uint8Array.from(b)); };
-  const provBase = await connectOwn(p.base, p.phrase, p.baseTicker);
-  const provCounter = await connectOwn(p.counterKind, p.phrase, p.counterTicker);
+  const provBase = await connectOwn(p.base, p.phrase, p.baseTicker, gen);
+  const provCounter = await connectOwn(p.counterKind, p.phrase, p.counterTicker, gen);
   await waitPatient(job, provBase.key, p.baseTicker);
+  assertActiveGen(gen);
   await waitPatient(job, provCounter.key, p.counterTicker);
+  assertActiveGen(gen);
   const sell = p.side === 'sell';           // maker sells base (rests an ask)
   const pre = p.prefill || {};
   const state = {
@@ -396,11 +454,33 @@ async function runRest(job, p) {
     if (sm) { const h = sessions.get(sm.session_id || sm.sessionId); if (h) h(sm); }
   };
   const pinger = setInterval(() => { chrome.runtime.sendMessage({ scope: 'oln-ping', job }).catch(() => {}); }, 15000);
+  const stopRest = () => {
+    closed = true;
+    clearInterval(keep);
+    clearInterval(pinger);
+    try { ws && ws.close(); } catch {}
+    activeClosers.delete(stopRest);
+  };
+  activeClosers.add(stopRest);
   connect();
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.scope !== 'oln') return;
+  // The service worker locked, reset, or opened another mnemonic: invalidate in-flight jobs,
+  // disconnect obsolete signers, and drop this document's device keys.
+  if (msg.op === 'forget-device-keys') {
+    walletGen++;
+    phraseNow = null;
+    OWN_CLOSE = [];
+    for (const stop of [...activeClosers]) { try { stop(); } catch {} }
+    activeClosers.clear();
+    disconnectProvisioned();
+    disconnectDevice();
+    forgetDeviceKeys();
+    sendResponse({ ok: true });
+    return false;
+  }
   // Liveness + build handshake: the dispatcher reuses this document (keeping
   // signer wss links warm across swaps) only when it answers with the current
   // version; a stale or dead doc gets recreated instead.
@@ -412,6 +492,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // record aggregates the outcome (a page that lost its jobId still recovers).
   if (msg.op === 'market') {
     sendResponse({ accepted: true });
+    const gen = walletGen;
     (async () => {
       const key = 'ext.olnjob.' + msg.job;
       await storeSure(key, { done: false, started: true, offscreen: true, market: true, at: Date.now() });
@@ -423,6 +504,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       let filled = 0n, quoteTotal = 0n;
       try {
         for (let i = 0; i < p.slices.length; i++) {
+          assertActiveGen(gen);
           const s = p.slices[i];
           progress(msg.job, 'Market order: slice ' + (i + 1) + ' of ' + p.slices.length + '…');
           const marks = [];
@@ -434,7 +516,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               amountUnits: Number(s.takeAtoms) / Math.pow(10, p.basePrecision || 0),
               offerId: s.offerId, makerPubkey: s.makerPubkey,
               takeAtomsNum: s.takeAtomsNum, takeAtoms: s.takeAtoms, quoteAtoms: s.quoteAtoms,
-            }, marks);
+            }, marks, gen);
             filled += BigInt(r.baseAtoms || s.takeAtoms);
             quoteTotal += BigInt(r.quoteAtoms || s.quoteAtoms);
             done.push({ ok: true, offerId: s.offerId, baseAtoms: String(r.baseAtoms || s.takeAtoms), quoteAtoms: String(r.quoteAtoms || s.quoteAtoms) });
@@ -457,6 +539,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // then hand the remainder to the resting-maker engine under the SAME job.
   if (msg.op === 'limit') {
     sendResponse({ accepted: true });
+    const gen = walletGen;
     (async () => {
       const key = 'ext.olnjob.' + msg.job;
       await storeSure(key, { done: false, started: true, offscreen: true, limit: true, at: Date.now() });
@@ -464,6 +547,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const done = [];
       let filled = 0n, quoteTotal = 0n;
       for (let i = 0; i < (p.slices || []).length; i++) {
+        if (gen !== walletGen) break;
         const s = p.slices[i];
         progress(msg.job, 'Limit order: crossing fill ' + (i + 1) + ' of ' + p.slices.length + '…');
         try {
@@ -474,22 +558,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             amountUnits: Number(s.takeAtoms) / Math.pow(10, p.basePrecision || 0),
             offerId: s.offerId, makerPubkey: s.makerPubkey,
             takeAtomsNum: s.takeAtomsNum, takeAtoms: s.takeAtoms, quoteAtoms: s.quoteAtoms,
-          }, []);
+          }, [], gen);
           filled += BigInt(r.baseAtoms || s.takeAtoms);
           quoteTotal += BigInt(r.quoteAtoms || s.quoteAtoms);
           done.push({ ok: true, offerId: s.offerId });
         } catch (e) { done.push({ ok: false, offerId: s.offerId, ...swapFailure(e) }); }
       }
       const restBase = BigInt(p.restBase || '0');
-      if (restBase <= 0n) {
-        await storeSure(key, { done: true, ok: done.some((d) => d.ok) || !p.slices.length,
+      if (gen !== walletGen || restBase <= 0n) {
+        await storeSure(key, { done: true, ok: done.some((d) => d.ok) || (gen === walletGen && !p.slices.length),
           result: { settled: filled > 0n, baseAtoms: filled.toString(), quoteAtoms: quoteTotal.toString(), slices: done }, at: Date.now() });
         chrome.runtime.sendMessage({ scope: 'oln-done', job: msg.job }).catch(() => {});
         return;
       }
       try {
         await runRest(msg.job, { ...p, baseAtoms: p.restBase, quoteAtoms: p.restQuote,
-          prefill: { baseAtoms: filled.toString(), quoteAtoms: quoteTotal.toString(), slices: done } });
+          prefill: { baseAtoms: filled.toString(), quoteAtoms: quoteTotal.toString(), slices: done } }, gen);
       } catch (e) {
         await storeSure(key, { done: true, ok: filled > 0n,
           error: 'resting failed: ' + swapFailure(e).error,
@@ -501,6 +585,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.op !== 'swap') return;
   sendResponse({ accepted: true });
+  const gen = walletGen;
   (async () => {
     const key = 'ext.olnjob.' + msg.job;
     // Overwrite the dispatcher's started record with proof this page ran.
@@ -514,7 +599,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }, 15000);
     const marks = [];
     try {
-      const result = await runSwap(msg.job, msg.params, marks);
+      const result = await runSwap(msg.job, msg.params, marks, gen);
       await storeSure(key, { done: true, ok: true, result, marks, at: Date.now() });
       progress(msg.job, 'Swap settled.');
     } catch (e) {

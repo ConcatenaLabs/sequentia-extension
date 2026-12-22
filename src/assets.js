@@ -14,7 +14,10 @@ import { REGISTRY_URL, PRICES_URL, FEERATES_URL, DEFAULT_ASSETS, DEFAULT_FEERATE
 import { stGet, stSet, fmtAtoms } from './util.js';
 
 let POLICY_HEX = '';
-export function setPolicyHex(hex) { POLICY_HEX = hex; }
+let ratesListener = null;
+export function setRatesListener(fn) { ratesListener = typeof fn === 'function' ? fn : null; }
+function tellRates() { try { if (ratesListener) ratesListener(); } catch {} }
+export function setPolicyHex(hex) { POLICY_HEX = hex; tellRates(); }
 export function policyHex() { return POLICY_HEX; }
 
 // The OpenAMP module registers its live asset map so assetMeta can resolve
@@ -38,6 +41,7 @@ export async function restoreCaches() {
   PRICES = (await stGet('local', 'ext.pricesCache')) || {};
   pricesTs = (await stGet('local', 'ext.pricesTs')) || null;
   feeRates = (await stGet('local', 'ext.feeRatesCache')) || {};
+  tellRates();
 }
 
 export async function loadRegistry() {
@@ -133,6 +137,7 @@ export async function loadPrices() {
     if (Object.keys(m).length) {
       PRICES = m;
       pricesTs = Date.now();
+      tellRates();
       await stSet('local', 'ext.pricesCache', m);
       await stSet('local', 'ext.pricesTs', pricesTs);
     }
@@ -150,6 +155,11 @@ function priceTicker(hex) {
 }
 const _BTC_KEYS = ['BTC', 'TBTC', 'WBTC'];
 function _btcUsd() { for (const k of _BTC_KEYS) if (PRICES[k] > 0) return PRICES[k]; return null; }
+export function btcUsd() { return _btcUsd(); }
+// Every asset id this wallet can name, for the device's Lightning payment rates.
+export function knownAssetIds() {
+  return [POLICY_HEX, ...Object.keys(LABELS), ...Object.keys(REGISTRY_ASSETS), ...Object.keys(DEFAULT_ASSETS)];
+}
 export function priceFor(t) {
   if (!t) return null;
   const u = String(t).toUpperCase();
@@ -208,6 +218,7 @@ export async function fetchFeeRates() {
     }
     feeRates = map;
     await stSet('local', 'ext.feeRatesCache', map);
+    tellRates();
     return true;
   } catch {
     return false;

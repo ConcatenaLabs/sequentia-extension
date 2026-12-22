@@ -5,7 +5,7 @@ import { reviewWait } from '../src/send-review-wait.js';
 let activeSendReview = null;
 // Popup UI. All wallet logic lives in the background engine; this file only
 // renders state and relays user intents over the ui RPC scope.
-import { lnInvoiceKind } from '../src/util.js';
+import { lnInvoiceKind, prettyErr } from '../src/util.js';
 import { userSplit, developerSplit } from '../src/balance-view.js';
 import { partitionHidden } from '../src/hidden.js';
 import { displayPair } from '../src/pair.js';
@@ -744,7 +744,7 @@ $('btnLnPay').onclick = async () => {
     $('sendErr').className = 'status ok';
     $('sendErr').textContent = 'Paid ✓' + (r.preimage ? ' · preimage ' + r.preimage.slice(0, 16) + '…' : '');
     $('sendTo').value = ''; updateSendUi(); refreshOverview();
-  } catch (e) { $('sendErr').className = 'status err'; $('sendErr').textContent = 'Payment failed: ' + e.message; }
+  } catch (e) { $('sendErr').className = 'status err'; $('sendErr').textContent = 'Payment failed: ' + prettyErr(e); }
   finally { $('btnLnPay').disabled = false; }
 };
 
