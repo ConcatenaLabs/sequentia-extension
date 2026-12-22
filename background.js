@@ -905,6 +905,7 @@ const uiMethods = {
     return { mode: 'developer', prep: { ...prep, kind: 'seq' } };
   },
   'default.confirmSend': async (p) => { const r = await dm.confirmSend(p || {}); engine.sync().catch(() => {}); return r; },
+  'default.cancelSend': async (p) => dm.cancelSend(p || {}),
   'default.addressPayment': async (p) => await dm.addressPayment(p || {}),
   'default.addressNews': async () => ({ news: await dm.addressNews() }),
   'default.addressPaymentTold': async (p) => await dm.addressPaymentTold(p || {}),

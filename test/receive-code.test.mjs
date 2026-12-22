@@ -63,7 +63,8 @@ test('the payment name: its link in the offscreen document, its code from the se
   for (const m of ['default.name', 'default.nameRegister', 'default.nameRelease', 'default.nameCode', 'default.receiveChoices', 'default.assetInvoiceState']) assert.ok(bg.includes(`'${m}': async`), m);
   assert.ok(bg.includes("'default.nameIndices': async"));
   assert.match(bg, /const PASSIVE_UI = new Set\(\['default\.nameCode', 'default\.nameIndices',/, "a payer's request is not a person using the wallet");
-  assert.match(read('src/default-mode.js'), /if \(parseLnAddress\(text\)\) \{[\s\S]*?resolveLnAddress\(\{ text, asset, msat, domain: LNADDR_DOMAIN, base: LSP\.url, decode: \(x\) => decodeBolt11\(x\), pins: await namePins\(\) \}\)/);
+  assert.match(read('src/default-mode.js'), /if \(parseLnAddress\(text\)\) \{[\s\S]*?const pins = await namePins\(\);[\s\S]*?openNamedPayment\(\{ text, asset, amtS, pins \}\)/);
+  assert.match(read('src/default-mode.js'), /resolveLnAddress\(\{ text, asset, msat, domain: LNADDR_DOMAIN, base: LSP\.url, decode: \(x\) => decodeBolt11\(x\), pins,/);
   for (const k of ['label', 'tip', 'none', 'choose', 'save', 'cancel', 'copy', 'remove']) assert.deepEqual(forbiddenIn(NAME_WORDS[k]), [], k);
   assert.match(read('popup/popup.html'), /placeholder="a receive code, a payment name, an address or an invoice"/);
 });
