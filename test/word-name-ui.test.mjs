@@ -36,6 +36,9 @@ test('Get a name and Use a word name instead take the word name through the offs
   assert.match(pop, /vis\('btnNameWords', !!name && !nameEditing && !st\.isWordName\)/);
   // Shown with capitals (Settings, and the line in More options); the QR code and Copy keep the lower case.
   assert.match(pop, /\$\('nameAddr'\)\.textContent = name \? \(st\.display \|\| st\.address \|\| ''\) : '';/);
+  assert.match(pop, /\$\('nameMark'\)\.textContent = mark \? NAME_WORDS\.yourMark\(mark\) : '';/);
+  assert.match(read('popup/popup.html'), /id="nameMark"/);
+  assert.match(read('offscreen-ark.js'), /mark: ownNameMark\(\)/);
   assert.match(read('src/default-mode.js'), /return \{ code: text, shown: nm\.display \|\| text, nameText: nm\.display \|\| nm\.address, qr: qr\(text\)/);
   assert.match(read('NOTICE'), /EFF short\nwordlist 1[\s\S]*Creative Commons Attribution 3\.0 United States/);
 });

@@ -29,7 +29,7 @@
 //   'ln'    { method, args }          -> the trade composer's BTC (`lightning()`), BigInt as { $big }
 //   'board' { lim, changeNext, cap }  -> boards the confirmed BTC at the first `lim` keys
 //   'name'  { op: 'state' | 'register' | 'words' | 'release' | 'ensure', name?, want? } -> { name, address,
-//           display, isWordName, verified, unreachable, refused, removed } of the payment name ('words'
+//           display, isWordName, mark, verified, unreachable, refused, removed } of the payment name ('words'
 //           takes the wallet's word name; 'ensure' starts the default name, with nothing asked)
 // The balance is sent to the service worker as `arkBalance` after every change.
 //
@@ -48,7 +48,7 @@ import { HDKey, mnemonicToSeedSync, btc } from './vendor/btc.js';
 import { BTC_ARK, T4_API, BTC_FEERATE } from './src/config.js';
 import { toWire, fromWire } from './src/wire.js';
 import { WALLET_STOPPED, WALLET_STOPPED_CODE } from './src/wallet-stopped.js';
-import { mountLnAddress, nameKey, metadataHash } from './vendor/lnaddr.js';
+import { mountLnAddress, nameKey, metadataHash, namePinMark } from './vendor/lnaddr.js';
 import { LSP, LNADDR_DOMAIN } from './src/config.js';
 
 const BTC_DUST = 294n;
@@ -175,12 +175,23 @@ async function name({ op, name: wanted, want }) {
     if (A.nameWant) A.name.ensure({ want: () => A.nameWant }).then(() => { if (A.name) A.name.start(); }).catch(() => {});
   } else if (op !== 'state') throw { message: 'no name operation ' + op };
   // `display`: a word name with a capital for each word (vendor/word-name.js), for the person to
-  // read; `address` stays in lower case, as the QR code, Copy and every lookup use it. `verified`:
-  // the service has said, since this document opened, that this key holds the name; `unreachable`:
-  // it did not answer the last time it was asked; `refused`: why a new name waits ('busy').
-  // A name is shown, and put in the QR code, only while it is verified and reachable.
+  // read; `address` stays in lower case, as the QR code, Copy and every lookup use it. `mark` is
+  // the first four bytes of this wallet's name key, which someone paying the name for the first
+  // time can check. `verified`: the service has said, since this document opened, that this key
+  // holds the name; `unreachable`: it did not answer the last time it was asked; `refused`: why a
+  // new name waits ('busy'). A name is shown, and put in the QR code, only while it is verified
+  // and reachable.
   return { name: A.name.name(), address: A.name.address(), display: A.name.display(), isWordName: A.name.isWordName(),
+    mark: ownNameMark(),
     verified: A.name.verified(), unreachable: A.name.unreachable(), refused: A.name.refused(), removed: A.name.removed() };
+}
+// This wallet's own mark: the first four bytes of its name key. Empty when the phrase is not open.
+function ownNameMark() {
+  try {
+    if (!A.phrase) return '';
+    if (!A.nameKey) A.nameKey = nameKey(A.phrase);
+    return namePinMark(A.nameKey.pub);
+  } catch { return ''; }
 }
 
 function stop() {
