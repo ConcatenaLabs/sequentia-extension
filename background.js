@@ -1113,13 +1113,15 @@ const uiMethods = {
   'approval.decide': async ({ id, approve, shown }) => await router.decideApproval(id, !!approve, shown ?? null),
   // The scripts a close of this wallet's own channel may pay, for the offscreen document's signers.
   'ownCloseScripts': async () => ((await engine.ensureOpen()) ? engine.ownCloseScripts() : []),
+  // The rates the offscreen document's signers hold the daily Lightning limit at.
+  'lnPaymentRates': async () => { ln.pushPaymentRates(); return ln.paymentRatesNow(); },
 };
 
 // ---- message dispatch ----
 // The popup's reads, which a person opening it does not count as asking for anything.
 const PASSIVE_UI = new Set(['default.nameCode', 'default.nameIndices', 'default.name', 'default.nameEnsure', 'default.receiveChoices', 'default.assetInvoiceState', 'state', 'overview', 'stakingOverview', 'rewardsOverview', 'stakes', 'history', 'feeAssets', 'getMode',
   'default.joined', 'default.leafInfo', 'default.assetMeta', 'default.btcAtAddress', 'leaves.state', 'leaves.channels', 'leaves.home', 'getSettings', 'sites', 'sync',
-  'ownCloseScripts', 'default.reviewBusy', 'default.chainFacts']);
+  'ownCloseScripts', 'lnPaymentRates', 'default.reviewBusy', 'default.chainFacts']);
 // Read by itself on a timer while a tab is merely open: it never puts off the auto-lock.
 const UNTOUCHING_UI = new Set(['default.chainFacts']);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
