@@ -472,6 +472,56 @@ test('spend: a site-built spend is verified against the committed enclave, and a
   serveHonest([CLAW, PLAIN]);
 });
 
+test('spend: a site transfer is accepted only for the derived enclave, and change is classified by that script', async () => {
+  await boot();
+  const mine = enclave(openamp.xonly(), POLICY_X, siblingFor(CLAW.assetId));
+  const rec = enclave(RECIPIENT_X, POLICY_X, siblingFor(CLAW.assetId));
+  const derived = openamp.deriveEnclave(mine.leaf, mine.control, openamp.xonly());
+  assert.equal(derived.script, mine.script);
+  srv.aidOf.set(recipientAid(), RECIPIENT_X);
+  serveCoins(mine.script);
+  const tx = explicitTx([{ txid: PREV, vout: 0 }], [
+    { asset: CLAW.assetId, value: 2500n, script: rec.script },
+    { asset: CLAW.assetId, value: 2500n, script: mine.script },
+    { asset: FEE_ASSET, value: 500n, script: '' },
+  ]);
+  const ask = () => openamp.prepareSpend({
+    asset: CLAW.assetId, tx, toSign: [{ input: 0, pubkey: openamp.xonly() }], leaf: 'transfer',
+  });
+  const ok = await ask();
+  assert.equal(ok.review.leaf, 'transfer');
+  assert.equal(ok.review.change, 1, 'the output paying the derived script is change');
+  assert.deepEqual(ok.review.netDeltas, [{ asset: CLAW.assetId, delta: '-2500' }]);
+  assert.deepEqual(ok.review.leaving.map((o) => o.value), ['2500']);
+  openamp.completeSpend(ok.id);
+
+  const addr = honestAddress(openamp.xonly(), CLAW.assetId);
+  srv.address = (aid, assetId) => aid === openamp.aid()
+    ? { ...addr, script_pubkey: rec.script }
+    : honestAddress(srv.aidOf.get(aid), assetId);
+  await assert.rejects(ask, /script_pubkey does not match/);
+
+  const forged = enclave(ATTACKER_X, POLICY_X, siblingFor(CLAW.assetId));
+  srv.address = (aid, assetId) => aid === openamp.aid()
+    ? { ...addr, transfer_leaf: forged.leaf, transfer_control: forged.control, script_pubkey: forged.script }
+    : honestAddress(srv.aidOf.get(aid), assetId);
+  await assert.rejects(ask, /does not commit to your enclave pubkey/);
+
+  serveCoins(rec.script);
+  srv.address = (aid, assetId) => honestAddress(srv.aidOf.get(aid), assetId);
+  await assert.rejects(ask, /prevout script does not match/);
+  serveHonest([CLAW, PLAIN]);
+});
+
+test('spend: the site co-sign derives its script and does not take script_pubkey as the change script', () => {
+  const src = readFileSync(ROOT + 'src/openamp.js', 'utf8');
+  const body = src.slice(src.indexOf('export async function prepareSpend'), src.indexOf('export function completeSpend'));
+  assert.match(body, /deriveEnclave\(ownAddr\.transfer_leaf, ownAddr\.transfer_control, OAMP_XONLY\)/);
+  assert.match(body, /deriveEnclave\(spendAddr\.claw_leaf, spendAddr\.claw_control, verified\.issuer_pub\)/);
+  assert.match(body, /decodeEnclaveSpend\(txHex, prevouts, \[myScript\]\)/);
+  assert.doesNotMatch(body, /myScript = [^\n]*script_pubkey/);
+});
+
 // ── identity cleanup ────────────────────────────────────────────────────────────────────────────────
 
 test('reset: a lock drops the identity, assets, balances, user record, pending reviews and verified contracts', async () => {

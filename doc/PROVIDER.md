@@ -69,9 +69,12 @@ Returns provider metadata; safe to call before connecting.
 `{ network: 'sequentia-testnet', genesis: 'ddd11d54…a92e' }`: the network's name
 and its genesis block hash, which a contract instance names as its chain.
 
-### `debugState()` — silent, no connection needed
+### `debugState()` — silent, requires connection
 `{ lastError, heartbeat }`, the wallet's own diagnostics, for a support page
-that has to tell a dead wallet from a slow one. `lastError` is
+that has to tell a dead wallet from a slow one. The origin must already be
+connected. An origin that is not is refused with
+`this site is not connected; call connect first` and learns nothing.
+`lastError` is
 `{ at, msg, src?, line? }` for the last uncaught error in the service worker
 (`null` if none was recorded); `heartbeat` is
 `{ at, bootAt, aliveSecs, stage }`, written while the worker runs. Times are
@@ -302,9 +305,11 @@ Approving signs the digest of the summary the window showed, and nothing else.
 `{ address, signature }`: the shared `tb1` receive address and a classic recoverable
 "Bitcoin Signed Message" base64 signature made with its BIP84 address key.
 Core `verifymessage` uses the P2PKH form of the same key.
-No prior `connect` is required; signing grants no connection. The address is
-returned only after approval. Rejection returns `the user rejected the request`.
-The wallet must be initialized and unlocked.
+A prior `connect` is required. An origin that is not connected is refused
+with `this site is not connected; call connect first` before any approval
+opens and before the wallet's lock state is checked. Signing grants no further
+permission. The address is returned only after approval. Rejection returns
+`the user rejected the request`. The wallet must be initialized and unlocked.
 
 `message` must be a string containing non-whitespace text, at most 1,000 UTF-16
 code units. Empty strings, line breaks, controls U+0000–U+001F and U+007F–U+009F,
@@ -337,7 +342,9 @@ twice, so a statement's signature cannot stand for a spend.
 staking key, in the same base64 form `signMessage` returns. It proves control
 of the key a stake is bonded to, which a receive-address-key signature from `signMessage` cannot. It
 authorises no payment and cannot move a stake; only a transaction can do
-either.
+either. `message` is held to the same limits as `signMessage` (`message must be
+one line of text of at most 1000 characters`). The approval names the requesting
+site and shows the message. The signature is over that message alone.
 
 ### `broadcast({ pset? , hex?, chain? })` — silent, requires connection
 Relays an already-signed transaction: either a finalized-able `pset` (base64)
@@ -351,7 +358,15 @@ assets cannot travel over Lightning). Returns `{ bolt11 }`.
 
 ### `payInvoice({ bolt11, asset? })` — approval per request
 Pays a bolt11 invoice from the user's Lightning balance for that asset
-(default BTC). Returns `{ paid: true, preimage }`.
+(default BTC). The invoice is decoded before any approval opens. An invoice
+that is malformed, names no amount, or has expired is refused with an error
+and no approval. An invoice paid in another asset is refused the same way.
+
+The approval shows the amount and its asset, the payee public key, the
+description (or the description hash, or `(none)` when the invoice carries
+neither), when the invoice expires, and the most that will be added as a
+routing fee. Approving pays that invoice bound to the decoded payment hash,
+amount, final CLTV delta and that fee cap. Returns `{ paid: true, preimage }`.
 
 ## Bitcoin (parent chain) methods
 

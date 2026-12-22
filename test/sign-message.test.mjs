@@ -88,6 +88,7 @@ test('unconnected approval returns address only on approval and names all displa
   let signs = 0;
   const run = vm.runInNewContext('(async () => {' + block + '})', {
     params: { message: SHORT.message }, origin: 'https://example.com', validateMessage,
+    requireConnected: async () => {},
     ensureOpenOrThrow: async () => {}, requestApproval,
     engine: { currentAddress: () => shown, signMessage: (message, address) => {
       assert.equal(address, shown); signs++;
