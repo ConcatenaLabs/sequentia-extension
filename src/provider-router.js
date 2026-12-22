@@ -6,6 +6,7 @@
 // approved once per origin and persists until revoked in Settings.
 
 import { validateMessage } from './message-signing.js';
+import { readPayableInvoice, invoiceApprovalRows, invoiceKindMismatch } from './ln-invoice.js';
 import * as engine from './engine.js';
 import * as perms from './permissions.js';
 import * as openamp from './openamp.js';
@@ -215,6 +216,8 @@ export async function handleDappRequest(origin, method, params = {}) {
 
     case 'debugState': {
       // Diagnostic read (no secrets): last crash breadcrumb + heartbeat.
+      // Connection is required so an unconnected page cannot read them.
+      await requireConnected(origin);
       return {
         lastError: await stGet('local', 'ext.lastError'),
         heartbeat: await stGet('local', 'ext.heartbeat'),
@@ -395,6 +398,9 @@ export async function handleDappRequest(origin, method, params = {}) {
     }
 
     case 'signMessage': {
+      // Connection first: an unconnected origin must not open an approval or learn
+      // whether the wallet is locked.
+      await requireConnected(origin);
       const message = validateMessage(params?.message);
       await ensureOpenOrThrow();
       const shown = engine.currentAddress(false);
@@ -413,12 +419,13 @@ export async function handleDappRequest(origin, method, params = {}) {
       // A signature under the STAKING key (m/2/0), in the same base64 form
       // `signMessage` returns. It proves control of the key a stake is bonded
       // to, which a receive-address-key signature cannot. It authorises no payment and
-      // cannot move a stake: only a transaction can do either.
+      // cannot move a stake: only a transaction can do either. The signature is over
+      // the message alone; the site is shown beside it, not mixed into the signed text.
       await requireConnected(origin);
-      const message = String(params.message ?? '');
-      if (!message) throw new Error('message is required');
+      const message = validateMessage(params?.message);
       return requestApproval(origin, 'signStakerMessage', {
-        text: origin + ' asks you to prove you control your staking key.',
+        text: 'This proves you control your staking key. It moves no coins.',
+        rows: [['Site', origin], ['Message', message]],
         message,
       }, async () => {
         await ensureOpenOrThrow();
@@ -608,13 +615,20 @@ export async function handleDappRequest(origin, method, params = {}) {
 
     case 'payInvoice': {
       await requireConnected(origin);
-      const bolt11 = String(params.bolt11 ?? '');
+      const bolt11 = String(params.bolt11 ?? '').trim();
       if (!bolt11) throw new Error('bolt11 is required');
       const kind = params.asset && params.asset !== 'BTC' ? String(params.asset) : 'BTC';
-      const ticker = kind === 'BTC' ? 'BTC' : A.assetMeta(kind).ticker;
+      const tickerFor = (k) => k === 'BTC' ? 'BTC' : (A.assetMeta(k).ticker || String(k).slice(0, 8) + '…');
+      // Refuse an amountless, expired or malformed invoice before any prompt.
+      // The rows are the decoded payment; payInvoice binds the node to the same reading.
+      const inv = readPayableInvoice(bolt11);
+      const mismatch = invoiceKindMismatch(inv, kind, tickerFor);
+      if (mismatch) throw new Error(mismatch);
+      const meta = kind === 'BTC' ? { ticker: 'BTC', precision: 8 } : A.assetMeta(kind);
       return requestApproval(origin, 'payInvoice', {
-        text: origin + ' asks you to pay a Lightning invoice from your ' + ticker + ' balance.',
-        bolt11: bolt11.slice(0, 90) + (bolt11.length > 90 ? '…' : ''),
+        text: origin + ' asks you to pay a Lightning invoice from your ' + meta.ticker + ' balance.',
+        rows: invoiceApprovalRows(inv, { ticker: meta.ticker, precision: meta.precision || 0 }),
+        bolt11,
       }, async () => { await ensureOpenOrThrow(); return await ln.payInvoice({ kind, bolt11 }); });
     }
 

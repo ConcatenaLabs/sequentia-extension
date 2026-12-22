@@ -29,7 +29,8 @@ import { ensureRoom } from './inbound-room.js';
 import { unansweredNodes } from './ln-sum-cache.js';
 import * as A from './assets.js';
 import * as engine from './engine.js';
-import { stGet, stSet, stDel, lnInvoiceKind } from './util.js';
+import { stGet, stSet, stDel } from './util.js';
+import { readPayableInvoice, invoiceKindMismatch, nodePayArgs } from './ln-invoice.js';
 
 // Every device signer built here is told the scripts of this wallet's own receive addresses, so
 // it signs a close of the wallet's channel that another device of the same wallet started.
@@ -309,24 +310,26 @@ export async function createInvoice({ kind, atoms, memo }) {
   return { bolt11: inv.bolt11 };
 }
 
+function lnTicker(kind) {
+  if (kind === 'BTC') return 'BTC';
+  return A.assetMeta(kind).ticker || String(kind).slice(0, 8) + '…';
+}
+
 export async function payInvoice({ kind, bolt11 }) {
   lnInit();
   const meta = kind === 'BTC' ? { ticker: 'BTC' } : A.assetMeta(kind);
-  // The invoice names what it is paid in, and only a node holding that can pay it: refuse
-  // another before any node is brought online.
-  const inv = lnInvoiceKind(bolt11);
-  if (inv.error) throw new Error(inv.error);
-  if (inv.kind !== kind) {
-    const want = inv.kind === 'BTC' ? 'BTC' : (A.assetMeta(inv.kind).ticker || inv.kind.slice(0, 8) + '…');
-    throw new Error('this invoice is paid in ' + want + ', not ' + meta.ticker + '; pay it from your ' + want + ' Lightning node');
-  }
+  // Decode and refuse before any node is brought online. The same reading the approval
+  // showed is what the node is bound to: payment hash, amount, final CLTV and fee cap.
+  const parsed = readPayableInvoice(bolt11);
+  const mismatch = invoiceKindMismatch(parsed, kind, lnTicker);
+  if (mismatch) throw new Error(mismatch);
   say('Bringing your ' + meta.ticker + ' Lightning node online…');
   const prov = await connectOwnNode(kind);
   say('Preparing your Lightning node…');
   await waitNodeReadyPatient(prov.key, meta.ticker);
   const node_key = kind === 'BTC' ? await btcNodeKey() : await assetNodeKey(kind);
   say('Paying over Lightning…');
-  const r = await seqlnNodePay({ node_key, bolt11 });
+  const r = await seqlnNodePay(nodePayArgs(node_key, bolt11, parsed));
   if (!(r && r.paid)) throw new Error((r && r.error) || 'payment did not complete');
   return { paid: true, preimage: r.preimage || null };
 }

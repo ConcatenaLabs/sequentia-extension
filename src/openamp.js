@@ -606,11 +606,21 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
   const addrFor = (a) => oampFetch('/v1/users/' + encodeURIComponent(a) +
     '/address?asset=' + encodeURIComponent(assetId));
   const ownAddr = await addrFor(OAMP_AID);
+  if (!ownAddr.transfer_leaf || !ownAddr.transfer_control) {
+    throw new Error('enclave address is missing the transfer leaf/control');
+  }
   // "Mine" in the decoded effects always means THIS wallet's outputs, whoever
   // the spend is from: on a clawback the sweep pays the issuer, and that is the
-  // receipt worth showing.
+  // receipt worth showing. The script is derived here from the returned leaf and
+  // control block. The policy server's script_pubkey is only accepted when
+  // verifyEnclave finds it equal to that derivation, and it is never itself the
+  // script the review classifies change with.
+  const ownDerived = deriveEnclave(ownAddr.transfer_leaf, ownAddr.transfer_control, OAMP_XONLY);
   const mine = verifyEnclave(ownAddr, OAMP_XONLY, verified);
-  const myScript = mine.script;
+  if (ownDerived.script !== mine.script) {
+    throw new Error('enclave script does not match the locally derived enclave script; refusing to sign');
+  }
+  const myScript = ownDerived.script;
   let spendAddr = ownAddr;
   let spend = mine;
   let leafScript = ownAddr.transfer_leaf;
@@ -623,7 +633,8 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
     spendAddr = await addrFor(spendAid);
     spend = verifyEnclave(spendAddr, await holderKey(spendAid, spendAddr), verified);
     // The claw leaf is the issuer's CheckSigPair with the policy key; its control block is the
-    // holder's transfer leaf as the sibling, under the same output key.
+    // holder's transfer leaf as the sibling, under the same output key. The string check comes
+    // first, then the same derivation must reproduce the holder's enclave script.
     const expectLeaf = '20' + verified.issuer_pub + 'ad20' + verified.policy_pub + 'ac';
     const tl = hexToBytes(String(spendAddr.transfer_leaf));
     const expectControl = String(spendAddr.transfer_control).slice(0, 2).toLowerCase() + OAMP_NUMS_XONLY +
@@ -632,8 +643,14 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
         String(spendAddr.claw_control || '').toLowerCase() !== expectControl) {
       throw new Error('the clawback leaf does not match the asset\'s committed contract; refusing to sign');
     }
+    const clawDerived = deriveEnclave(spendAddr.claw_leaf, spendAddr.claw_control, verified.issuer_pub);
+    if (clawDerived.script !== spend.script) {
+      throw new Error('the clawback leaf does not derive the holder\'s enclave script; refusing to sign');
+    }
     leafScript = spendAddr.claw_leaf;
     control = spendAddr.claw_control;
+  } else if (spend.script !== myScript) {
+    throw new Error('enclave script does not match the locally derived enclave script; refusing to sign');
   }
   if (!leafScript || !control) {
     throw new Error('enclave address is missing the transfer leaf/control');
@@ -647,8 +664,14 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
     if (!Number.isInteger(idx) || idx < 0 || idx >= (probe.inputs || []).length) {
       throw new Error('input ' + s.input + ' is not an input of this transaction');
     }
-    if (String(prevouts[idx].script || '').toLowerCase() !== spend.script) {
+    const prevScript = String(prevouts[idx].script || '').toLowerCase();
+    if (prevScript !== spend.script) {
       throw new Error('input ' + idx + ' prevout script does not match the verified enclave script; refusing to sign');
+    }
+    // A transfer spends this wallet's own enclave. The prevout and the script the
+    // review treats as change are the same derived script.
+    if (path !== 'claw' && prevScript !== myScript) {
+      throw new Error('input ' + idx + ' prevout script does not match the locally derived enclave script; refusing to sign');
     }
     const local = enclaveSighash(txHex, idx, prevouts, leafScript, control, genesis);
     if (s.sighash && String(local).toLowerCase() !== String(s.sighash).toLowerCase()) {
@@ -658,6 +681,13 @@ export async function prepareSpend({ asset, tx, toSign, recipientAid, leaf, from
   }
 
   const effects = decodeEnclaveSpend(txHex, prevouts, [myScript]);
+  for (const o of effects.outputs || []) {
+    if (o.is_fee) continue;
+    const isMine = String(o.script || '').toLowerCase() === myScript;
+    if (!!o.mine !== isMine) {
+      throw new Error('an output was classified against a script other than the derived enclave script; refusing to sign');
+    }
+  }
   const signedIndices = list.map((s) => Number(s.input));
   const summary = summarizeSpendEffects(effects, {
     leaf: path,
