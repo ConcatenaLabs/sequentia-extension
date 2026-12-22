@@ -19,7 +19,7 @@ import { instantBudgetRefusal } from './deferred-leaf.js';
 // The leaf library and Bark decide every fee, coin and refusal; this module names the route.
 
 import { ARCA, FAUCET_URL, LNADDR_DOMAIN, LSP } from './config.js';
-import { parseLnAddress, resolveLnAddress, nameQrText } from '../vendor/lnaddr.js';
+import { parseLnAddress, resolveLnAddress, nameQrText, commitPaymentPins, NAME_WORDS } from '../vendor/lnaddr.js';
 import { nameShown } from './receive-view.js';
 import { stGet, stSet, parseAtoms, fmtAtoms } from './util.js';
 import { ensureOffscreen, offscreenUp } from './offscreen-doc.js';
@@ -450,13 +450,75 @@ export async function nameCode({ index } = {}) {
   const sequentia = (await leaves.runAny('receive', receiveArgs(!(await isDefault())))).request;
   return buildPayCode({ address, ark: ark || undefined, sequentia });
 }
-// The key each payment name was first paid at, for this wallet (vendor/lnaddr.js `pins`): a code
-// under another key is refused. Kept in the service worker's storage shim, per wallet.
-export async function namePins() {
+// The key each payment name was paid at, for this wallet (vendor/lnaddr.js `pins`).
+// Written durably to chrome.storage.local when that payment is confirmed, not when
+// the name is looked up. Any read, parse, or write failure throws so the wallet
+// never treats an unreadable or unwritable store as a first payment.
+function namePinKey(script) {
+  return 'ext.namePins.' + Array.from(script, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+function parseNamePinMap(raw) {
+  if (raw == null || raw === '') return {};
+  const m = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error(NAME_WORDS.pinsUnreadable);
+  return { ...m };
+}
+export function namePinStore(script, storage = globalThis.localStorage) {
+  const k = namePinKey(script);
+  const all = () => parseNamePinMap(storage.getItem(k));
+  return {
+    get: (a) => all()[a] || null,
+    set: (a, p) => { const m = all(); m[a] = p; storage.setItem(k, JSON.stringify(m)); },
+  };
+}
+async function readDurablePins(k, area) {
+  let stored;
+  try { stored = await area.get([k, 'ext.lsShim']); }
+  catch { throw new Error(NAME_WORDS.pinsUnreadable); }
+  if (!stored || typeof stored !== 'object') throw new Error(NAME_WORDS.pinsUnreadable);
+  if (Object.prototype.hasOwnProperty.call(stored, k) && stored[k] != null && stored[k] !== '') {
+    try { return parseNamePinMap(stored[k]); }
+    catch { throw new Error(NAME_WORDS.pinsUnreadable); }
+  }
+  const legacy = stored['ext.lsShim'];
+  if (legacy && typeof legacy === 'object' && Object.prototype.hasOwnProperty.call(legacy, k)) {
+    try { return parseNamePinMap(legacy[k]); }
+    catch { throw new Error(NAME_WORDS.pinsUnreadable); }
+  }
+  return {};
+}
+export async function openNamePinStore(script, area = chrome.storage.local) {
+  const k = namePinKey(script);
+  let snapshot = await readDurablePins(k, area);
+  return {
+    get: (a) => snapshot[a] || null,
+    set: (a, p) => { snapshot = { ...snapshot, [a]: p }; },
+    async commit(pins) {
+      const fresh = await readDurablePins(k, area);
+      let dirty = false;
+      const stage = {
+        get: (a) => fresh[a] || null,
+        set: (a, p) => { fresh[a] = p; dirty = true; },
+      };
+      commitPaymentPins({ pins, store: stage });
+      if (dirty) {
+        await area.set({ [k]: JSON.stringify(fresh) });
+      }
+      snapshot = fresh;
+    },
+  };
+}
+export async function namePins(area = chrome.storage.local) {
   await engine.ensureOpen();
-  const k = 'ext.namePins.' + Array.from(engine.firstScriptPubKey(), (b) => b.toString(16).padStart(2, '0')).join('');
-  const all = () => { try { return JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch { return {}; } };
-  return { get: (a) => all()[a] || null, set: (a, p) => { const m = all(); m[a] = p; localStorage.setItem(k, JSON.stringify(m)); } };
+  return await openNamePinStore(engine.firstScriptPubKey(), area);
+}
+// A payment name looked up for a send. Nothing is written: when this wallet has not
+// paid the name before, `hold` carries the key for the review to store on confirm.
+export async function openNamedPayment({ text, asset, amtS, pins, fetch: fetchFn, nowS }) {
+  let msat = null;
+  if (asset === 'BTC') { try { msat = parseAtoms(String(amtS || ''), 8) * 1000n; } catch { msat = null; } }
+  const r = await resolveLnAddress({ text, asset, msat, domain: LNADDR_DOMAIN, base: LSP.url, decode: (x) => decodeBolt11(x), pins, fetch: fetchFn, nowS });
+  return { to: r.code || r.invoice, hold: r.pin ? { pins: [r.pin], store: pins } : null };
 }
 // The indices the stock picks from: { nextUnused, shown } (vendor/name-stock.js).
 export async function nameIndices() {
@@ -611,12 +673,16 @@ export async function prepareSend({ to, amtS, asset, drain = false }) {
   }
   // A payment name is paid as what it stands for (vendor/lnaddr.js): one of this site's domain at
   // the receive code its wallet gives now, any asset; another service's in BTC, at the invoice it
-  // makes for exactly the amount.
+  // makes for exactly the amount. The name's key is not stored until the review is confirmed.
   if (parseLnAddress(text)) {
-    let msat = null;
-    if (asset === 'BTC') { try { msat = parseAtoms(String(amtS || ''), 8) * 1000n; } catch { msat = null; } }
-    const r = await resolveLnAddress({ text, asset, msat, domain: LNADDR_DOMAIN, base: LSP.url, decode: (x) => decodeBolt11(x), pins: await namePins() });
-    return await prepareSend({ to: r.code || r.invoice, amtS, asset });
+    const pins = await namePins();
+    const named = await openNamedPayment({ text, asset, amtS, pins });
+    const plan = await prepareSend({ to: named.to, amtS, asset });
+    if (named.hold && plan && plan.id) {
+      const held = plans.get(plan.id);
+      if (held) held.nameHold = named.hold;
+    }
+    return plan;
   }
   const m = meta(asset);
   if (asset === 'BTC') return await prepareBtc(text, amtS);
@@ -935,6 +1001,30 @@ async function prepareBtcPlan(text, amtS) {
   throw new Error(BTC_WORDS.upTo(fmtAtoms(spendable, 8)));
 }
 
+// The review was confirmed. Store its payment-name pins (vendor/lnaddr.js
+// `commitPaymentPins`, each one through `commitNamePin`), then run `send`.
+// A pin that cannot be stored durably, or that is not the key already stored for
+// that name, rejects and `send` is not called.
+export async function confirmReviewedSend(plan, send) {
+  if (plan && plan.nameHold && plan.nameHold.pins && plan.nameHold.pins.length) {
+    if (typeof plan.nameHold.store?.commit === 'function') {
+      await plan.nameHold.store.commit(plan.nameHold.pins);
+    } else {
+      commitPaymentPins(plan.nameHold);
+    }
+  }
+  return await send();
+}
+// The review was closed. The name's key is not stored and nothing is sent.
+export function cancelReviewedSend(plan) {
+  return { cancelled: true, id: (plan && plan.id) || null };
+}
+export function cancelSend({ id } = {}) {
+  const p = id == null ? null : plans.get(id);
+  if (p) plans.delete(id);
+  return cancelReviewedSend(p);
+}
+
 // -> { text }, or { again } (a review to confirm anew: nothing was sent)
 export async function confirmSend({ id }) {
   const p = plans.get(id);
@@ -947,58 +1037,61 @@ async function confirmSendPlan(id, p) {
   const t0 = Date.now();
   const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
   try {
-    if (p.kind === 'tree') {
-      // The wallet this payment leaves is fixed before it is sent, so a switch of wallet meanwhile
-      // never writes it under another.
-      const tag = await walletTag();
-      const sent = await sendOrReopen({
-        plan: p,
-        send: (args) => leaves.runUser('send', args),
-        reviewAgain: () => treeReview(p),
-        isFeeOver: (e) => plainRefusal(e).code === 'fee_over',
-        note: DEFAULT_WORDS.feeRose,
-        onFeeOver: (e) => console.warn('[default] send:', e.message),
-      });
-      if (!sent.sent) return { again: sent.again };
-      await noteInstantSent({ asset: p.asset, atoms: p.atoms }, tag).catch(() => {});
-      await forgetCode().catch(() => {});
-      console.info(`[default] paid a receive code in the tree in ${Date.now() - t0} ms`);
-      return { text: DEFAULT_WORDS.sent(p.amt, p.ticker, secs()), ms: Date.now() - t0 };
-    }
-    if (p.kind === 'offboard') {
-      const v = await leaves.runUser('offboard', { asset: p.asset, amount: String(p.atoms), address: p.address, shown: p.q });
-      // The same payment asked again while the first is on its way is that first one: nothing more
-      // is sent, and the person is told so (vendor/default-arca.js offboardOutcome). A new one reads
-      // "Sending" until the library says it is made: the popup follows it (`follow`,
-      // addressPayment), and "Sent" is said only then (`sent`).
-      const o = offboardOutcome(v, p.amt, p.ticker, p.minutes, p.block, p.unlock);
-      const id = v && v.offboard ? String(v.offboard) : null;
-      if (!o.sent || !id) return { text: o.text, ms: Date.now() - t0 };
-      await keepAddressPayment({ offboard: id, asset: p.asset, atoms: String(p.atoms), fee: String(p.fee || '0'), address: p.address, at: Date.now(), stage: 'pending' });
-      return { text: o.text, ms: Date.now() - t0, follow: id, sent: DEFAULT_WORDS.sentLater(p.amt, p.ticker, o.minutes) };
-    }
-    if (p.kind === 'engine') {
-      const r = await engine.confirmSend(p.prepId);
-      noteOwnPayment(r.chain);
-      return { text: p.chain === 'bitcoin' ? BTC_WORDS.sentBlock(p.amt) : DEFAULT_WORDS.sentBlock(p.amt, p.ticker), ms: Date.now() - t0 };
-    }
-    if (p.kind === 'ark') {
-      const r = fromWire(await arkHost('send', { to: p.to, sats: String(p.sats) }));
-      console.info(`[btc ark] sent by ${r.route} (${r.state || 'done'}) in ${Date.now() - t0} ms`);
-      // An invoice whose payee holds the payment is not paid until they take it: followed for a
-      // minute, then said as it stands ("On its way…"), never "Sent" before it is.
-      if (r.route === 'invoice' && r.state && r.state !== 'complete' && r.hash) {
-        const out = fromWire(await arkHost('payOutcome', { hash: r.hash, untilMs: 60000 }))
-        if (out.state === 'came-back') throw new Error(BTC_WORDS.payCameBack)
-        if (out.state !== 'complete') return { text: BTC_WORDS.payWaiting, ms: Date.now() - t0 }
+    // Pins first: a failure here is thrown before any branch signs or sends.
+    return await confirmReviewedSend(p, async () => {
+      if (p.kind === 'tree') {
+        // The wallet this payment leaves is fixed before it is sent, so a switch of wallet meanwhile
+        // never writes it under another.
+        const tag = await walletTag();
+        const sent = await sendOrReopen({
+          plan: p,
+          send: (args) => leaves.runUser('send', args),
+          reviewAgain: () => treeReview(p),
+          isFeeOver: (e) => plainRefusal(e).code === 'fee_over',
+          note: DEFAULT_WORDS.feeRose,
+          onFeeOver: (e) => console.warn('[default] send:', e.message),
+        });
+        if (!sent.sent) return { again: sent.again };
+        await noteInstantSent({ asset: p.asset, atoms: p.atoms }, tag).catch(() => {});
+        await forgetCode().catch(() => {});
+        console.info(`[default] paid a receive code in the tree in ${Date.now() - t0} ms`);
+        return { text: DEFAULT_WORDS.sent(p.amt, p.ticker, secs()), ms: Date.now() - t0 };
       }
-      return { text: p.route === 'chain' ? BTC_WORDS.sentBlock(p.amt) : BTC_WORDS.sent(p.amt, secs()), ms: Date.now() - t0 };
-    }
-    if (p.kind === 'ln') {
-      await ln.payInvoice({ kind: p.lnKind, bolt11: p.bolt11 });
-      return { text: p.lnKind === 'BTC' ? BTC_WORDS.sent(p.amt, secs()) : DEFAULT_WORDS.sent(p.amt, p.ticker, secs()), ms: Date.now() - t0 };
-    }
-    throw new Error('unknown payment');
+      if (p.kind === 'offboard') {
+        const v = await leaves.runUser('offboard', { asset: p.asset, amount: String(p.atoms), address: p.address, shown: p.q });
+        // The same payment asked again while the first is on its way is that first one: nothing more
+        // is sent, and the person is told so (vendor/default-arca.js offboardOutcome). A new one reads
+        // "Sending" until the library says it is made: the popup follows it (`follow`,
+        // addressPayment), and "Sent" is said only then (`sent`).
+        const o = offboardOutcome(v, p.amt, p.ticker, p.minutes, p.block, p.unlock);
+        const id = v && v.offboard ? String(v.offboard) : null;
+        if (!o.sent || !id) return { text: o.text, ms: Date.now() - t0 };
+        await keepAddressPayment({ offboard: id, asset: p.asset, atoms: String(p.atoms), fee: String(p.fee || '0'), address: p.address, at: Date.now(), stage: 'pending' });
+        return { text: o.text, ms: Date.now() - t0, follow: id, sent: DEFAULT_WORDS.sentLater(p.amt, p.ticker, o.minutes) };
+      }
+      if (p.kind === 'engine') {
+        const r = await engine.confirmSend(p.prepId);
+        noteOwnPayment(r.chain);
+        return { text: p.chain === 'bitcoin' ? BTC_WORDS.sentBlock(p.amt) : DEFAULT_WORDS.sentBlock(p.amt, p.ticker), ms: Date.now() - t0 };
+      }
+      if (p.kind === 'ark') {
+        const r = fromWire(await arkHost('send', { to: p.to, sats: String(p.sats) }));
+        console.info(`[btc ark] sent by ${r.route} (${r.state || 'done'}) in ${Date.now() - t0} ms`);
+        // An invoice whose payee holds the payment is not paid until they take it: followed for a
+        // minute, then said as it stands ("On its way…"), never "Sent" before it is.
+        if (r.route === 'invoice' && r.state && r.state !== 'complete' && r.hash) {
+          const out = fromWire(await arkHost('payOutcome', { hash: r.hash, untilMs: 60000 }))
+          if (out.state === 'came-back') throw new Error(BTC_WORDS.payCameBack)
+          if (out.state !== 'complete') return { text: BTC_WORDS.payWaiting, ms: Date.now() - t0 }
+        }
+        return { text: p.route === 'chain' ? BTC_WORDS.sentBlock(p.amt) : BTC_WORDS.sent(p.amt, secs()), ms: Date.now() - t0 };
+      }
+      if (p.kind === 'ln') {
+        await ln.payInvoice({ kind: p.lnKind, bolt11: p.bolt11 });
+        return { text: p.lnKind === 'BTC' ? BTC_WORDS.sent(p.amt, secs()) : DEFAULT_WORDS.sent(p.amt, p.ticker, secs()), ms: Date.now() - t0 };
+      }
+      throw new Error('unknown payment');
+    });
   } catch (e) {
     throw userRefusal(e);
   }

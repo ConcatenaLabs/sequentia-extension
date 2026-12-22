@@ -2386,7 +2386,7 @@ function defaultReview(plan) {
   // While the person reviews, the wallet reads no channel, so the payment never waits for one.
   rpc('default.holdReads', { ms: 120_000 }).catch(() => {});
   const release = () => rpc('default.holdReads', { ms: 0 }).catch(() => {});
-  no.onclick = () => { release(); m.remove(); };
+  no.onclick = () => { release(); rpc('default.cancelSend', { id: plan.id }).catch(() => {}); m.remove(); };
   ok.onclick = async () => {
     ok.disabled = no.disabled = true;
     st.className = 'status'; st.textContent = DEFAULT_WORDS.sending;
