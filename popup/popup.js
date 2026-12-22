@@ -2201,6 +2201,9 @@ async function renderName() {
   $('nameTip').textContent = checking ? '' : name ? (dev ? NAME_WORDS.devTip : NAME_WORDS.tip) : refused === 'busy' ? NAME_WORDS.newBusy : NAME_WORDS.none;
   $('nameAddr').textContent = name ? (st.display || st.address || '') : '';
   $('nameAddr').classList.toggle('hide', !name || nameEditing);
+  const mark = name && !nameEditing && /^[0-9a-f]{8}$/.test(String(st.mark || '')) ? st.mark : '';
+  $('nameMark').textContent = mark ? NAME_WORDS.yourMark(mark) : '';
+  $('nameMark').classList.toggle('hide', !mark);
   $('nameForm').classList.toggle('hide', !nameEditing);
   $('nameDomain').textContent = '@' + LNADDR_DOMAIN;
   $('nameInput').placeholder = NAME_WORDS.hint;

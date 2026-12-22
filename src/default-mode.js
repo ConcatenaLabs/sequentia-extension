@@ -19,7 +19,7 @@ import { instantBudgetRefusal } from './deferred-leaf.js';
 // The leaf library and Bark decide every fee, coin and refusal; this module names the route.
 
 import { ARCA, FAUCET_URL, LNADDR_DOMAIN, LSP } from './config.js';
-import { parseLnAddress, resolveLnAddress, nameQrText, commitPaymentPins, NAME_WORDS } from '../vendor/lnaddr.js';
+import { parseLnAddress, resolveLnAddress, nameQrText, commitPaymentPins, NAME_WORDS, readNamePinStore, namePinOf, storedNamePin, namePinMark } from '../vendor/lnaddr.js';
 import { nameShown } from './receive-view.js';
 import { stGet, stSet, parseAtoms, fmtAtoms } from './util.js';
 import { ensureOffscreen, offscreenUp } from './offscreen-doc.js';
@@ -452,58 +452,55 @@ export async function nameCode({ index } = {}) {
 }
 // The key each payment name was paid at, for this wallet (vendor/lnaddr.js `pins`).
 // Written durably to chrome.storage.local when that payment is confirmed, not when
-// the name is looked up. Any read, parse, or write failure throws so the wallet
-// never treats an unreadable or unwritable store as a first payment.
+// the name is looked up. A store that cannot be read, or a saved value that is not
+// a key, stops the payment: the name is not treated as one this wallet has never
+// paid, and the saved value is left as it is.
 function namePinKey(script) {
   return 'ext.namePins.' + Array.from(script, (b) => b.toString(16).padStart(2, '0')).join('');
 }
-function parseNamePinMap(raw) {
-  if (raw == null || raw === '') return {};
-  const m = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error(NAME_WORDS.pinsUnreadable);
-  return { ...m };
-}
 export function namePinStore(script, storage = globalThis.localStorage) {
   const k = namePinKey(script);
-  const all = () => parseNamePinMap(storage.getItem(k));
+  const all = () => readNamePinStore(storage.getItem(k));
   return {
-    get: (a) => all()[a] || null,
-    set: (a, p) => { const m = all(); m[a] = p; storage.setItem(k, JSON.stringify(m)); },
+    get: (a) => namePinOf(all(), a),
+    set: (a, p) => { const m = all(); m[a] = storedNamePin(p); storage.setItem(k, JSON.stringify(m)); },
   };
 }
+// The pin map in chrome.storage.local, or the same record still held in the
+// localStorage shim from before it was written on its own. Nothing stored yet is
+// an empty map. A record that does not read, or that is not the shim's object,
+// cannot be read.
 async function readDurablePins(k, area) {
   let stored;
   try { stored = await area.get([k, 'ext.lsShim']); }
   catch { throw new Error(NAME_WORDS.pinsUnreadable); }
-  if (!stored || typeof stored !== 'object') throw new Error(NAME_WORDS.pinsUnreadable);
-  if (Object.prototype.hasOwnProperty.call(stored, k) && stored[k] != null && stored[k] !== '') {
-    try { return parseNamePinMap(stored[k]); }
-    catch { throw new Error(NAME_WORDS.pinsUnreadable); }
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error(NAME_WORDS.pinsUnreadable);
+  if (Object.prototype.hasOwnProperty.call(stored, k) && stored[k] !== undefined) {
+    if (stored[k] === null) throw new Error(NAME_WORDS.pinsUnreadable);
+    return readNamePinStore(stored[k]);
   }
+  if (!Object.prototype.hasOwnProperty.call(stored, 'ext.lsShim') || stored['ext.lsShim'] === undefined) return {};
   const legacy = stored['ext.lsShim'];
-  if (legacy && typeof legacy === 'object' && Object.prototype.hasOwnProperty.call(legacy, k)) {
-    try { return parseNamePinMap(legacy[k]); }
-    catch { throw new Error(NAME_WORDS.pinsUnreadable); }
-  }
-  return {};
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error(NAME_WORDS.pinsUnreadable);
+  if (!Object.prototype.hasOwnProperty.call(legacy, k) || legacy[k] === undefined) return {};
+  if (legacy[k] === null) throw new Error(NAME_WORDS.pinsUnreadable);
+  return readNamePinStore(legacy[k]);
 }
 export async function openNamePinStore(script, area = chrome.storage.local) {
   const k = namePinKey(script);
   let snapshot = await readDurablePins(k, area);
   return {
-    get: (a) => snapshot[a] || null,
-    set: (a, p) => { snapshot = { ...snapshot, [a]: p }; },
+    get: (a) => namePinOf(snapshot, a),
+    set: (a, p) => { snapshot = { ...snapshot, [a]: storedNamePin(p) }; },
     async commit(pins) {
       const fresh = await readDurablePins(k, area);
       let dirty = false;
       const stage = {
-        get: (a) => fresh[a] || null,
-        set: (a, p) => { fresh[a] = p; dirty = true; },
+        get: (a) => namePinOf(fresh, a),
+        set: (a, p) => { fresh[a] = storedNamePin(p); dirty = true; },
       };
       commitPaymentPins({ pins, store: stage });
-      if (dirty) {
-        await area.set({ [k]: JSON.stringify(fresh) });
-      }
+      if (dirty) await area.set({ [k]: JSON.stringify(fresh) });
       snapshot = fresh;
     },
   };
@@ -519,6 +516,21 @@ export async function openNamedPayment({ text, asset, amtS, pins, fetch: fetchFn
   if (asset === 'BTC') { try { msat = parseAtoms(String(amtS || ''), 8) * 1000n; } catch { msat = null; } }
   const r = await resolveLnAddress({ text, asset, msat, domain: LNADDR_DOMAIN, base: LSP.url, decode: (x) => decodeBolt11(x), pins, fetch: fetchFn, nowS });
   return { to: r.code || r.invoice, hold: r.pin ? { pins: [r.pin], store: pins } : null };
+}
+// What a review says about a name this wallet has not paid: the key's mark, so it
+// can be checked before anything is sent. Nothing is written.
+export function namePinReviewLines(hold) {
+  const out = [];
+  if (!hold || !hold.pins || !hold.pins.length) return out;
+  const seen = new Set();
+  for (const p of hold.pins) {
+    if (!p || !p.address || seen.has(p.address)) continue;
+    seen.add(p.address);
+    let line = '';
+    try { line = NAME_WORDS.firstPay(p.address, namePinMark(p.key)); } catch { line = ''; }
+    if (line) out.push(line);
+  }
+  return out;
 }
 // The indices the stock picks from: { nextUnused, shown } (vendor/name-stock.js).
 export async function nameIndices() {
@@ -674,6 +686,7 @@ export async function prepareSend({ to, amtS, asset, drain = false }) {
   // A payment name is paid as what it stands for (vendor/lnaddr.js): one of this site's domain at
   // the receive code its wallet gives now, any asset; another service's in BTC, at the invoice it
   // makes for exactly the amount. The name's key is not stored until the review is confirmed.
+  // A first payment names the key's mark on the review, so it can be checked before anything is sent.
   if (parseLnAddress(text)) {
     const pins = await namePins();
     const named = await openNamedPayment({ text, asset, amtS, pins });
@@ -681,6 +694,8 @@ export async function prepareSend({ to, amtS, asset, drain = false }) {
     if (named.hold && plan && plan.id) {
       const held = plans.get(plan.id);
       if (held) held.nameHold = named.hold;
+      const extra = namePinReviewLines(named.hold);
+      if (extra.length) plan.lines = [...(plan.lines || []), ...extra];
     }
     return plan;
   }

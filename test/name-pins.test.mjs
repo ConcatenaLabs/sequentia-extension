@@ -1,22 +1,24 @@
 // Payment-name pins (vendor/lnaddr.js): a lookup reads the store and writes nothing,
 // and the key is stored only when that payment is confirmed. A store that cannot be
-// read or written, or a key another confirmation already stored, stops the payment
-// before it is signed or sent.
+// read, a saved value that is not a key, or a key another confirmation already stored,
+// stops the payment before it is signed or sent. The saved value is left as it is.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { NAME_WORDS, nameKey, signCode } from '../vendor/lnaddr.js';
+import { NAME_WORDS, nameKey, signCode, readStoredPin, readNamePinStore, namePinOf, namePinMark } from '../vendor/lnaddr.js';
 import { buildPayCode } from '../vendor/pay-code.js';
+import { forbiddenIn } from '../vendor/user-trade.js';
 import { LNADDR_DOMAIN } from '../src/config.js';
 import { resetChromeStub } from './helpers/chrome-stub.mjs';
 import {
-  namePinStore, openNamePinStore, openNamedPayment, confirmReviewedSend, cancelReviewedSend, cancelSend, userRefusal,
+  namePinStore, openNamePinStore, openNamedPayment, namePinReviewLines, confirmReviewedSend, cancelReviewedSend, cancelSend, userRefusal,
 } from '../src/default-mode.js';
 
 resetChromeStub();
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const OTHER = 'zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong';
 const ADDRESS = 'alice@' + LNADDR_DOMAIN;
 const PAY_TO = 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
 const SCRIPT = Uint8Array.from([1, 2, 3]);
@@ -35,8 +37,8 @@ function memory(initial) {
   };
 }
 
-function signedCode() {
-  const k = nameKey(PHRASE);
+function signedCode(phrase = PHRASE) {
+  const k = nameKey(phrase);
   const code = buildPayCode({ address: PAY_TO });
   const body = { ok: true, pubkey: k.pub, ...signCode(k.priv, LNADDR_DOMAIN, 'alice', code), fresh: true };
   const fetchFn = async (url) => {
@@ -80,13 +82,121 @@ test('a lookup writes no pin, and a store that cannot be read is not a first pay
   assert.equal(corrupt.sets(), 0);
   assert.equal(corrupt.box.get(keyOf(SCRIPT)), '{', 'an unreadable record is left as it is');
 
-  for (const raw of ['[]', 'null', '"alice"', '0']) {
+  for (const raw of ['', '{', '[]', 'null', '"alice"', '0', '   ', '{"not":"json"', { nope: true }]) {
     const junk = memory([[keyOf(SCRIPT), raw]]);
     const pins = namePinStore(SCRIPT, junk.storage);
-    assert.throws(() => pins.get(ADDRESS), raw);
-    await assert.rejects(lookup(pins, fetchFn), (e) => e.message === NAME_WORDS.pinsUnreadable, raw);
-    assert.equal(junk.sets(), 0, raw);
+    assert.throws(() => pins.get(ADDRESS), (e) => e.message === NAME_WORDS.pinsUnreadable, String(raw));
+    await assert.rejects(lookup(pins, fetchFn), (e) => e.message === NAME_WORDS.pinsUnreadable, String(raw));
+    let signed = false;
+    await assert.rejects(
+      () => confirmReviewedSend({ nameHold: { pins: [{ address: ADDRESS, key: k.pub }], store: pins } }, () => { signed = true; }),
+      (e) => e.message === NAME_WORDS.pinsUnreadable,
+      String(raw),
+    );
+    assert.equal(signed, false, String(raw));
+    assert.equal(junk.sets(), 0, String(raw));
+    assert.equal(junk.box.get(keyOf(SCRIPT)), raw, String(raw));
   }
+});
+
+test('a saved value that is not a key is not a first payment and is not replaced', async () => {
+  const { k, fetchFn } = signedCode();
+  const pending = { address: ADDRESS, key: k.pub };
+  for (const value of ['', 'zz', '0', null, 0, false, { key: k.pub }]) {
+    const raw = JSON.stringify({ [ADDRESS]: value });
+    const junk = memory([[keyOf(SCRIPT), raw]]);
+    const pins = namePinStore(SCRIPT, junk.storage);
+    assert.throws(() => pins.get(ADDRESS), (e) => e.message === NAME_WORDS.pinsUnreadable, JSON.stringify(value));
+    await assert.rejects(lookup(pins, fetchFn), (e) => e.message === NAME_WORDS.pinsUnreadable, JSON.stringify(value));
+    let signed = false;
+    await assert.rejects(
+      () => confirmReviewedSend({ nameHold: { pins: [pending], store: pins } }, () => { signed = true; }),
+      (e) => e.message === NAME_WORDS.pinsUnreadable,
+      JSON.stringify(value),
+    );
+    assert.equal(signed, false, JSON.stringify(value));
+    assert.equal(junk.sets(), 0, JSON.stringify(value));
+    assert.equal(junk.box.get(keyOf(SCRIPT)), raw, JSON.stringify(value));
+  }
+  // A store that answers with the same bad values, rather than throwing, is the same failure.
+  for (const value of ['', 'not-a-key', 0, false, 123]) {
+    let writes = 0;
+    const pins = { get() { return value; }, set() { writes += 1; } };
+    await assert.rejects(lookup(pins, fetchFn), (e) => e.message === NAME_WORDS.pinsUnreadable, String(value));
+    let signed = false;
+    await assert.rejects(
+      () => confirmReviewedSend({ nameHold: { pins: [pending], store: pins } }, () => { signed = true; }),
+      (e) => e.message === NAME_WORDS.pinsUnreadable,
+      String(value),
+    );
+    assert.equal(signed, false, String(value));
+    assert.equal(writes, 0, String(value));
+  }
+  assert.equal(readStoredPin(null), null);
+  assert.equal(readStoredPin(undefined), null);
+  assert.throws(() => readStoredPin(''), (e) => e.message === NAME_WORDS.pinsUnreadable);
+  assert.equal(namePinOf(readNamePinStore('{}'), 'toString'), null);
+  assert.equal(namePinOf(readNamePinStore(JSON.stringify({ [ADDRESS]: k.pub.toUpperCase() })), ADDRESS), k.pub);
+  assert.equal(namePinMark(k.pub), k.pub.slice(0, 8));
+});
+
+test('a later lookup keeps the committed key and refuses a different one', async () => {
+  const { k, fetchFn } = signedCode();
+  const thief = signedCode(OTHER);
+  const stored = '  ' + k.pub.toUpperCase() + '\n';
+  const raw = JSON.stringify({ [ADDRESS]: stored });
+  const mem = memory([[keyOf(SCRIPT), raw]]);
+  const store = namePinStore(SCRIPT, mem.storage);
+
+  const again = await lookup(store, fetchFn);
+  assert.equal(again.to.length > 0, true);
+  assert.equal(again.hold, null, 'a name already paid is not pinned again');
+  assert.equal(store.get(ADDRESS), k.pub);
+  assert.equal(mem.sets(), 0);
+  assert.equal(mem.box.get(keyOf(SCRIPT)), raw, 'a matching key is not rewritten');
+  const lines = namePinReviewLines(again.hold);
+  assert.deepEqual(lines, []);
+
+  await assert.rejects(lookup(store, thief.fetchFn), (e) => e.message === NAME_WORDS.changed);
+  assert.equal(mem.sets(), 0);
+  assert.equal(mem.box.get(keyOf(SCRIPT)), raw);
+  let signed = false;
+  await assert.rejects(
+    () => confirmReviewedSend({ nameHold: { pins: [{ address: ADDRESS, key: thief.k.pub }], store } }, () => { signed = true; }),
+    (e) => e.message === NAME_WORDS.changed,
+  );
+  assert.equal(signed, false);
+  assert.equal(mem.sets(), 0);
+  assert.equal(store.get(ADDRESS), k.pub);
+  assert.equal(mem.box.get(keyOf(SCRIPT)), raw, 'a different key is not written over the stored one');
+
+  const kept = await lookup(store, fetchFn);
+  assert.equal(kept.hold, null);
+  assert.equal(mem.sets(), 0);
+  assert.equal(mem.box.get(keyOf(SCRIPT)), raw);
+});
+
+test('a first payment shows the key\'s mark and writes it only when confirmed', async () => {
+  const { k, fetchFn } = signedCode();
+  const mem = memory();
+  const store = namePinStore(SCRIPT, mem.storage);
+  const opened = await lookup(store, fetchFn);
+  const lines = namePinReviewLines(opened.hold);
+  assert.deepEqual(lines, [NAME_WORDS.firstPay(ADDRESS, k.pub.slice(0, 8))]);
+  assert.equal(lines[0], `First payment to ${ADDRESS}. Its mark is ${k.pub.slice(0, 8)}. Check it with the recipient.`);
+  assert.deepEqual(forbiddenIn(lines[0]), []);
+  assert.deepEqual(forbiddenIn(NAME_WORDS.yourMark(k.pub.slice(0, 8))), []);
+  assert.deepEqual(namePinReviewLines({ pins: [{ address: ADDRESS, key: k.pub }, { address: ADDRESS, key: 'nope' }] }), lines);
+  assert.equal(mem.sets(), 0);
+  assert.equal(store.get(ADDRESS), null);
+
+  let signed = false;
+  await confirmReviewedSend(opened.hold ? { nameHold: opened.hold } : {}, () => { signed = true; return { text: 'sent' }; });
+  assert.equal(signed, true);
+  assert.equal(store.get(ADDRESS), k.pub);
+  assert.equal(mem.sets(), 1);
+  await confirmReviewedSend({ nameHold: { pins: [{ address: ADDRESS, key: k.pub.toUpperCase() }], store } }, () => { signed = true; });
+  assert.equal(mem.sets(), 1, 'confirming the same key again writes nothing more');
 });
 
 test('confirming a payment stores the pin; cancelling it does not', async () => {
@@ -244,6 +354,92 @@ test('durable chrome.storage.local pin store fails closed on read/write errors a
   );
   assert.equal(signed, false);
 
+  // A blank record, a value that is not a key, and a shim that is not an object are not a first payment.
+  await assert.rejects(
+    () => openNamePinStore(SCRIPT, {
+      async get() { return { [keyOf(SCRIPT)]: '' }; },
+      async set() { throw new Error('wrote'); },
+    }),
+    (e) => e.message === NAME_WORDS.pinsUnreadable,
+  );
+  const badValue = new Map([[keyOf(SCRIPT), JSON.stringify({ [ADDRESS]: '' })]]);
+  const badArea = {
+    async get(keys) {
+      const out = {};
+      for (const kk of keys) if (badValue.has(kk)) out[kk] = badValue.get(kk);
+      return out;
+    },
+    async set() { throw new Error('wrote'); },
+  };
+  const badStore = await openNamePinStore(SCRIPT, badArea);
+  await assert.rejects(lookup(badStore, fetchFn), (e) => e.message === NAME_WORDS.pinsUnreadable);
+  signed = false;
+  await assert.rejects(
+    () => confirmReviewedSend({ nameHold: { pins: [{ address: ADDRESS, key: k.pub }], store: badStore } }, () => { signed = true; }),
+    (e) => e.message === NAME_WORDS.pinsUnreadable,
+  );
+  assert.equal(signed, false);
+  assert.equal(badValue.get(keyOf(SCRIPT)), JSON.stringify({ [ADDRESS]: '' }));
+
+  const spaced = '  ' + k.pub.toUpperCase() + '\n';
+  const keptBag = new Map([[keyOf(SCRIPT), JSON.stringify({ [ADDRESS]: spaced })]]);
+  let keptWrites = 0;
+  const keptArea = {
+    async get(keys) {
+      const out = {};
+      for (const kk of keys) if (keptBag.has(kk)) out[kk] = keptBag.get(kk);
+      return out;
+    },
+    async set(obj) { keptWrites += 1; for (const [kk, vv] of Object.entries(obj)) keptBag.set(kk, vv); },
+  };
+  const keptStore = await openNamePinStore(SCRIPT, keptArea);
+  const kept = await lookup(keptStore, fetchFn);
+  assert.equal(kept.hold, null);
+  assert.equal(keptStore.get(ADDRESS), k.pub);
+  assert.equal(keptWrites, 0);
+  await confirmReviewedSend({ nameHold: { pins: [{ address: ADDRESS, key: k.pub }], store: keptStore } }, () => ({ text: 'sent' }));
+  assert.equal(keptWrites, 0, 'a matching key is not written again');
+  assert.equal(keptBag.get(keyOf(SCRIPT)), JSON.stringify({ [ADDRESS]: spaced }));
+  signed = false;
+  await assert.rejects(
+    () => confirmReviewedSend({ nameHold: { pins: [{ address: ADDRESS, key: other }], store: keptStore } }, () => { signed = true; }),
+    (e) => e.message === NAME_WORDS.changed,
+  );
+  assert.equal(signed, false);
+  assert.equal(keptWrites, 0);
+  assert.equal(keptBag.get(keyOf(SCRIPT)), JSON.stringify({ [ADDRESS]: spaced }));
+
+  await assert.rejects(
+    () => openNamePinStore(SCRIPT, {
+      async get() { return { 'ext.lsShim': '{' }; },
+      async set() { throw new Error('wrote'); },
+    }),
+    (e) => e.message === NAME_WORDS.pinsUnreadable,
+  );
+  await assert.rejects(
+    () => openNamePinStore(SCRIPT, {
+      async get() { return { 'ext.lsShim': { [keyOf(SCRIPT)]: '{' } }; },
+      async set() { throw new Error('wrote'); },
+    }),
+    (e) => e.message === NAME_WORDS.pinsUnreadable,
+  );
+
+  // Explicitly stored null records (direct, shim, or legacy entry) fail closed rather than acting as first use.
+  for (const badRecord of [
+    { [keyOf(SCRIPT)]: null },
+    { 'ext.lsShim': null },
+    { 'ext.lsShim': { [keyOf(SCRIPT)]: null } },
+  ]) {
+    await assert.rejects(
+      () => openNamePinStore(SCRIPT, {
+        async get() { return badRecord; },
+        async set() { throw new Error('wrote'); },
+      }),
+      (e) => e.message === NAME_WORDS.pinsUnreadable,
+      JSON.stringify(badRecord),
+    );
+  }
+
   // Legacy ext.lsShim pins are honored if direct key is not yet written.
   const legacyBag = new Map([['ext.lsShim', { [keyOf(SCRIPT)]: JSON.stringify({ [ADDRESS]: other }) }]]);
   const legacyArea = {
@@ -261,13 +457,21 @@ test('durable chrome.storage.local pin store fails closed on read/write errors a
 test('the review stores a name pin only when it is confirmed, and before it signs', () => {
   const dm = read('src/default-mode.js');
   const store = dm.slice(dm.indexOf('function namePinKey'), dm.indexOf('export async function nameIndices'));
-  assert.match(store, /JSON\.parse\(raw\)/);
+  assert.match(store, /readNamePinStore\(/);
+  assert.match(store, /namePinOf\(/);
+  assert.match(store, /storedNamePin\(/);
+  assert.doesNotMatch(store, /\|\| null/);
+  assert.doesNotMatch(store, /raw === ''/);
   assert.doesNotMatch(store, /catch\s*\{[^}]*return\s*\{\s*\}/);
   assert.match(store, /return await openNamePinStore\(engine\.firstScriptPubKey\(\), area\)/);
   assert.match(store, /await area\.set\(\{ \[k\]: JSON\.stringify\(fresh\) \}\)/);
-  const looked = dm.slice(dm.indexOf('export async function openNamedPayment'), dm.indexOf('export async function nameIndices'));
+  const looked = dm.slice(dm.indexOf('export async function openNamedPayment'), dm.indexOf('export function namePinReviewLines'));
   assert.match(looked, /resolveLnAddress\(\{ text, asset, msat, domain: LNADDR_DOMAIN, base: LSP\.url, decode: \(x\) => decodeBolt11\(x\), pins,/);
   assert.doesNotMatch(looked, /commitPaymentPins|commitNamePin|\.set\(/);
+  const pay = dm.slice(dm.indexOf('if (parseLnAddress(text))'), dm.indexOf('// An invoice names what it is paid in'));
+  assert.match(pay, /const extra = namePinReviewLines\(named\.hold\)/);
+  assert.match(pay, /plan\.lines = \[\.\.\.\(plan\.lines \|\| \[\]\), \.\.\.extra\]/);
+  assert.doesNotMatch(pay, /commitPaymentPins|commitNamePin|\.set\(/);
 
   const confirm = dm.slice(dm.indexOf('export async function confirmReviewedSend'), dm.indexOf('export function cancelReviewedSend'));
   assert.ok(confirm.indexOf('commitPaymentPins(plan.nameHold)') < confirm.indexOf('return await send()'));
