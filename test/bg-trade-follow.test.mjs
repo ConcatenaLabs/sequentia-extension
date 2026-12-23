@@ -74,6 +74,7 @@ function lightning(tag) {
   B.call = async (method, arg) => {
     switch (method) {
       case 'decode': return { payment_hash: 'H1', sats: 1000, expires_at: Math.floor(Date.now() / 1000) + B.invoices[arg], min_final_cltv: 18 };
+      case 'payRoute': return { fee: 10n, delay: 40 };
       case 'payStatus': return B.paid.length ? { state: 'complete', preimage: 'P1' } : { state: 'none' };
       case 'pay': B.paid.push(arg.invoice); return { state: 'complete', preimage: 'P1' };
       case 'invoiceStatus': return { status: 'unknown' };
