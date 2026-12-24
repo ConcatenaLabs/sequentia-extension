@@ -16,7 +16,11 @@ import { walletGeneration, walletGuard, checkWallet, invalidateWallet } from './
 
 import { ensureOffscreen, offscreenUp } from './offscreen-doc.js';
 import { stGet, stSet, stDel } from './util.js';
-import { sessionMnemonic } from './vault.js';
+import {
+  sessionMnemonic, leafNodePassword, setLeafNodePassword,
+  deleteLeafNodePassword, commitLeafJoin, commitLeafUnjoin,
+  migrateLegacyLeafEntry, promoteLegacyLeafConfig,
+} from './vault.js';
 import { mode, setMode, walletTag, modeStamp } from './mode.js';
 import { claimScan } from './leaf-schedule.js';
 import { leafPerAsset } from './balance-view.js';
@@ -48,31 +52,53 @@ export class LeafError extends Error {
   }
 }
 
+function hasLeafSecret(cfg) {
+  return !!(cfg && typeof cfg === 'object' && (
+    Object.prototype.hasOwnProperty.call(cfg, 'node_password') ||
+    Object.prototype.hasOwnProperty.call(cfg, 'nodePass')
+  ));
+}
+function stripLeafSecret(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  const { node_password: _p1, nodePass: _p2, ...clean } = cfg;
+  return clean;
+}
+
 // ---- the operator joined, for each wallet: its server, the node, the exit delays ----
 // `tag` and `guard`: the wallet a caller captured, and whether it is still the one open, asked
-// before anything is moved.
+// before anything is moved. Never returns or persists `node_password` in chrome.storage.local.
 export async function config({ tag: captured = null, guard = null } = {}) {
   const tag = captured || await walletTag();
   if (!tag) return null;
   const all = (await stGet('local', CONFIGS_KEY)) || {};
-  if (all[tag]) return all[tag];
+  if (all[tag]) {
+    const entry = all[tag];
+    const clean = hasLeafSecret(entry) ? stripLeafSecret(entry) : entry;
+    if (hasLeafSecret(entry) && await sessionMnemonic()) {
+      if (guard && !guard()) throw walletStopped();
+      const fresh = await migrateLegacyLeafEntry(tag, { guard }).catch(() => clean);
+      if (guard && !guard()) throw walletStopped();
+      return fresh;
+    }
+    const legacy = await stGet('local', LEGACY_CONFIG_KEY);
+    if (legacy && !hasLeafSecret(legacy) && legacy.server === clean.server && legacy.node_url === clean.node_url) {
+      if (!guard || guard()) await stDel('local', LEGACY_CONFIG_KEY).catch(() => {});
+    }
+    return clean;
+  }
   // The one operator kept before it was kept for each wallet is this wallet's, once.
   const legacy = await stGet('local', LEGACY_CONFIG_KEY);
   if (legacy) {
-    if (guard && !guard()) throw walletStopped();
-    all[tag] = legacy;
-    await stSet('local', CONFIGS_KEY, all);
-    await stDel('local', LEGACY_CONFIG_KEY);
-    return legacy;
+    return await promoteLegacyLeafConfig(tag, { guard });
   }
   return null;
 }
-async function setConfig(cfg) {
+
+// Whether the unlocked wallet has a leaf node password stored in the vault.
+export async function hasNodePassword() {
   const tag = await walletTag();
-  if (!tag) throw new Error('open the wallet first');
-  const all = (await stGet('local', CONFIGS_KEY)) || {};
-  all[tag] = cfg;
-  await stSet('local', CONFIGS_KEY, all);
+  if (!tag) return false;
+  return !!(await leafNodePassword(tag));
 }
 
 // The leaf wallet's value per asset, as the host last reported it (its leaves as the
@@ -176,17 +202,76 @@ async function host(op, args = {}, guard = null) {
 export async function join(cfg) {
   const captured = await captureWallet();
   const { mnemonic } = captured;
+  const live = walletGuard(captured.generation);
   if (!cfg || !cfg.server || !cfg.node_url) throw new Error('name the operator’s server and the node');
   const clean = {};
   for (const k of ['server', 'node_url', 'node_user', 'node_password', 'exit_delay_units', 'min_exit_delay_units', 'max_exit_delay_units', 'tick_ms', 'care_ms']) {
     if (cfg[k] !== undefined && cfg[k] !== null && cfg[k] !== '') clean[k] = cfg[k];
   }
+  const { node_password: nodePassword, ...storedCfg } = clean;
   const st = await modeStamp();
-  const v = await host('start', { ...captured, mnemonic, config: clean, nodePassword: clean.node_password, tickMs: clean.tick_ms, careMs: clean.care_ms, scan: scanNow(), defaultMode: st.mode === 'user', defaultModeAt: st.at }, walletGuard(captured.generation));
+  const v = await host('start', { ...captured, mnemonic, config: clean, nodePassword, tickMs: clean.tick_ms, careMs: clean.care_ms, scan: scanNow(), defaultMode: st.mode === 'user', defaultModeAt: st.at }, live);
   // A wallet created now answers its `info` as every command answers, { result, start }.
-  const info = (v.info && v.info.result) || (await host('run', { command: 'info' })).result;
-  await setConfig({ ...clean, operator: info && info.operator, joinedAt: Date.now() });
+  const info = (v.info && v.info.result) || (await host('run', { command: 'info' }, live)).result;
+  checkWallet(captured.generation);
+  const tag = captured.tag || await walletTag();
+  if (!tag) throw new Error('open the wallet first');
+  try {
+    await commitLeafJoin(tag, { ...storedCfg, operator: info && info.operator, joinedAt: Date.now() }, nodePassword || '', { generation: captured.generation });
+  } catch (e) {
+    await stop().catch(() => {});
+    throw e;
+  }
   return info;
+}
+
+// Updates or clears the joined operator's encrypted node RPC password in the
+// vault, then restarts the leaf host if active so the open wallet uses the new password.
+export async function setNodePassword(password) {
+  const captured = await captureWallet();
+  const live = walletGuard(captured.generation);
+  const tag = captured.tag || await walletTag();
+  if (!tag) throw new Error('open the wallet first');
+  const cfg = await config({ tag, guard: live });
+  checkWallet(captured.generation);
+  if (!cfg) throw new Error(NOT_JOINED);
+  const next = password == null ? '' : String(password);
+  try {
+    if (next) {
+      await setLeafNodePassword(tag, next, { generation: captured.generation });
+    } else {
+      await deleteLeafNodePassword(tag, { generation: captured.generation });
+    }
+  } catch (e) {
+    // If durable vault persistence already committed before a session-cache error,
+    // stop the active host so it never keeps running with the previous credential.
+    if (((await leafNodePassword(tag).catch(() => null)) || '') === next && await offscreenUp().catch(() => false)) {
+      await stop().catch(() => {});
+    }
+    throw e;
+  }
+  let isUp = false;
+  if (typeof chrome.runtime?.getContexts === 'function') {
+    try {
+      isUp = !!(await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length;
+    } catch (e) {
+      await invalidateWallet();
+      try { await chrome.runtime.sendMessage({ scope: 'leaf', op: 'stop', args: {} }); } catch {}
+      throw e;
+    }
+  }
+  checkWallet(captured.generation);
+  if (isUp) {
+    await invalidateWallet();
+    const stopped = await chrome.runtime.sendMessage({ scope: 'leaf', op: 'stop', args: {} });
+    if (!stopped || !stopped.ok) {
+      throw new LeafError((stopped && stopped.error) || { kind: 'worker', message: 'saved node password, but could not restart the leaf wallet' });
+    }
+    const nextCaptured = await captureWallet();
+    if (nextCaptured.tag !== tag) throw walletStopped();
+    await ensureRunning(nextCaptured);
+  }
+  return { hasNodePassword: !!next };
 }
 
 // The kit wallet's next receive index, which the service worker knows and the host does
@@ -218,7 +303,7 @@ export async function ensureRunning(captured = null, guard = () => true) {
   const w = captured || await captureWallet(guard);
   const live = walletGuard(w.generation, guard);
   checkWallet(w.generation, guard);
-  const cfg = await config();
+  const cfg = await config({ tag: w.tag, guard: live });
   checkWallet(w.generation, guard);
   if (!cfg) return false;
   const st = await host('status', {}, live);
@@ -229,9 +314,9 @@ export async function ensureRunning(captured = null, guard = () => true) {
     checkWallet(w.generation, guard);
     return true;
   }
-  const ms = await modeStamp();
+  const [ms, nodePassword] = await Promise.all([modeStamp(), leafNodePassword(w.tag)]);
   checkWallet(w.generation, guard);
-  await host('start', { ...w, nodePassword: cfg.node_password, tickMs: cfg.tick_ms, careMs: cfg.care_ms, scan: scanNow(), defaultMode: ms.mode === 'user', defaultModeAt: ms.at,
+  await host('start', { ...w, nodePassword: nodePassword || undefined, tickMs: cfg.tick_ms, careMs: cfg.care_ms, scan: scanNow(), defaultMode: ms.mode === 'user', defaultModeAt: ms.at,
     inUse: (() => { try { return !!popupOpen(); } catch { return false; } })() }, live);
   checkWallet(w.generation, guard);
   return true;
@@ -301,9 +386,17 @@ export async function ask(command, args = {}) {
 // Forgets the operator this wallet joined (a join whose wallet named another key than the one
 // pinned), and closes the leaf wallet.
 export async function unjoin() {
-  const tag = await walletTag();
-  const all = (await stGet('local', CONFIGS_KEY)) || {};
-  if (tag && all[tag]) { delete all[tag]; await stSet('local', CONFIGS_KEY, all); }
+  const captured = await captureWallet();
+  const tag = captured.tag || await walletTag();
+  if (!tag) throw new Error('open the wallet first');
+  try {
+    await commitLeafUnjoin(tag, { generation: captured.generation });
+  } catch (e) {
+    // If durable unjoin already committed before a session-cache error, stop the host too.
+    const all = (await stGet('local', CONFIGS_KEY).catch(() => null)) || {};
+    if (!all[tag]) await stop().catch(() => {});
+    throw e;
+  }
   await stop();
 }
 // One command of the library in either mode, for the work the wallet carries on by

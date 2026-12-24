@@ -120,7 +120,10 @@ codebase.
   worker may make. Its store (SQLite on the extension's private file system)
   admits one worker at a time. The worker opens it only while the wallet is
   unlocked and has joined an operator, in either mode (its coins have dates to
-  keep); locking closes it. Removing a wallet closes both the leaf and Bitcoin
+  keep); locking closes it. Any custom node RPC password for the leaf wallet is
+  encrypted inside `ext.vault` alongside the mnemonic (never written in clear
+  to `chrome.storage.local`) and held only in `chrome.storage.session` while
+  unlocked. Removing a wallet closes both the leaf and Bitcoin
   ark wallets before deleting the vault.
 - **Mode and unified balances**: user mode hides leaf internals and blocks leaf
   provider methods and events from sites, while the host still reports

@@ -1030,6 +1030,7 @@ const uiMethods = {
     const out = { mode: await leaves.mode(), joined: !!cfg, status: null, balance: null, schedule: null, error: null };
     if (cfg) {
       out.server = cfg.server; out.nodeUrl = cfg.node_url; out.operator = cfg.operator || null;
+      out.hasNodePassword = !!(await leaves.hasNodePassword());
     }
     if (out.mode !== 'developer' || !cfg || !(await sessionMnemonic())) return out;
     try {
@@ -1074,6 +1075,12 @@ const uiMethods = {
   'leaves.takeHome': async ({ quote }) => ({ result: await leaves.hostOp('takeHome', { quote: quote || {} }) }),
   // Another operator: the trades followed for the one before are not followed through this one.
   'leaves.join': async (cfg) => { bgTrades.stop('operator'); try { return { info: await leaves.join(cfg || {}) }; } finally { bgTrades.kick('operator'); } },
+  'leaves.setNodePassword': async ({ password } = {}) => {
+    if ((await leaves.mode()) !== 'developer') throw new Error(leaves.NOT_DEVELOPER);
+    bgTrades.stop('operator');
+    try { return await leaves.setNodePassword(password ?? ''); }
+    finally { bgTrades.kick('operator'); }
+  },
   'leaves.sync': async () => ({ result: await leaves.syncNow() }),
   // What the wallet does by itself, shown and steered in developer mode: `care` now, a
   // plan cancelled, and Release: the plan's current coin given up in the next round for a
