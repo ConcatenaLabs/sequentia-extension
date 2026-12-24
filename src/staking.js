@@ -466,7 +466,7 @@ export async function joinCostAtoms() {
 /// names otherwise stays in the replay: a node may still hold it. Answers `{ id, kind, signer, kept, fee, coin, recordAtoms, createFee,
 /// paymentFee, fromKey, again }`, amounts as strings; `kind`, `signer`, `kept`, `fee` and `coin` are
 /// what a confirm names.
-export async function prepareJoinReview(signerPubkey) {
+export async function prepareJoinReview(signerPubkey, { remember = true } = {}) {
   requireSupport();
   await freshRates(0);
   const ctx0 = stakeCtx();
@@ -482,7 +482,7 @@ export async function prepareJoinReview(signerPubkey) {
   if (!poolStepAllowed(now, 'join')) { const e = new Error(stakeRecords.STEP_WAITS); e.code = 'not-now'; throw e; }
   const family = now.row >= 6 && now.row <= 9 ? now.family : null;
   const families = family ? now.families : undefined;
-  await rememberSigner(target);
+  if (remember) await rememberSigner(target);
   // The coin is chosen from the wallet as a scan begun now finds it: a coin just paid
   // to the staking address is the wallet's only once a scan has seen it.
   // Both must answer: a scan or a coin read that fails stops the review, never pays again.
@@ -547,7 +547,7 @@ const reclaimAddress = () => getWollet().address(undefined).address().toUnconfid
 /// anything is planned (`stakeRecords.MOVE_UNAFFORDABLE`). Answers `{ id, kind,
 /// signer, record, fee, from, keeps | back, waiting }`; `kind`, `signer`,
 /// `record` and `fee` are what a confirm names.
-export async function prepareSpendReview(rotateTo) {
+export async function prepareSpendReview(rotateTo, { remember = true } = {}) {
   await freshRates(0);
   let board = null;
   try { board = await fetchPools(); } catch {}
@@ -562,7 +562,7 @@ export async function prepareSpendReview(rotateTo) {
   const record = now.record;
   const target = rotateTo ? checkSigner(rotateTo) : null;
   await spendGuard(record, target);
-  if (target) await rememberSigner(target);
+  if (target && remember) await rememberSigner(target);
   const plan = target ? stakeRecords.planMove(ctx, asDeleg(record), target) : stakeRecords.planLeave(ctx, asDeleg(record));
   const shown = { kind: plan.kind, signer: target || record.signer, record: `${record.txid}:${record.vout}`, fee: String(plan.fee) };
   const id = newReviewId();
@@ -602,6 +602,7 @@ export async function confirmRecordReview(id, shown) {
     let createTxid;
     try { ({ createTxid } = await stakeRecords.sendJoin(ctx, p)); }
     catch (e) { throw stepWords(e); }
+    await rememberSigner(r.plan.signer);
     await forgetStakedSum();
     return { kind: 'join', txid: createTxid, authorizationTxid: p.authTxid, recordAtoms: String(p.recordAtoms),
              feeAtoms: String(p.createFee), vsize: p.createVsize, expiry: p.expiry, keyCoin: !!p.keyCoin };
@@ -619,6 +620,7 @@ export async function confirmRecordReview(id, shown) {
   try {
     txid = r.kind === 'move' ? await stakeRecords.sendMove(ctx, built, r.plan) : await stakeRecords.sendLeave(ctx, built, r.plan);
   } catch (e) { throw stepWords(e); }
+  if (r.kind === 'move' && r.plan.target) await rememberSigner(r.plan.target);
   await forgetStakedSum();
   return { kind: r.kind, txid, repointed: r.kind === 'move', signing: built.signing, feeAtoms: String(built.feeAtoms),
            vsize: built.vsize, expiry: built.expiryHeight ?? null, outValue: built.outValue };

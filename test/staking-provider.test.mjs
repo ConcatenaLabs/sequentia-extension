@@ -1,14 +1,17 @@
 // Staking provider methods (getDelegationState, delegateToPool, undelegatePool):
 // capabilities advertisement, connection gating, strict pubkey validation,
-// state sanitization, and approval-gated join/move/leave execution.
+// state sanitization, pool-board warnings, pending replacement notices,
+// error-code allowlisting, and approval-gated join/move/leave execution.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import './regtest/sw-stubs.mjs';
 import * as perms from '../src/permissions.js';
-import { anyPendingApproval, decideApproval } from '../src/approvals.js';
-import { handleDappRequest } from '../src/provider-router.js';
+import { anyPendingApproval } from '../src/approvals.js';
+import { handleDappRequest, publicErrorCode } from '../src/provider-router.js';
 import {
+  PUBLIC_ERROR_CODES,
+  createStakingMutex,
   validatePoolSigner,
   formatDelegationState,
   delegateToPoolFlow,
@@ -25,11 +28,13 @@ const TX_JOIN = '22'.repeat(32);
 const TX_MOVE = '33'.repeat(32);
 const TX_LEAVE = '44'.repeat(32);
 
-test('getCapabilities advertises getDelegationState, delegateToPool, and undelegatePool', async () => {
+test('getCapabilities advertises getDelegationState, delegateToPool, and undelegatePool when staking is supported', async () => {
   const caps = await handleDappRequest(ORIGIN, 'getCapabilities');
   for (const method of ['getStakerPublicKey', 'getDelegationState', 'delegateToPool', 'undelegatePool']) {
     assert.ok(caps.methods.includes(method), `getCapabilities().methods must include ${method}`);
   }
+  const routerSrc = readFileSync(new URL('../src/provider-router.js', import.meta.url), 'utf8');
+  assert.match(routerSrc, /staking\.supported\(\)\s*\?\s*\['getDelegationState',\s*'delegateToPool',\s*'undelegatePool'\]/);
 });
 
 test('unconnected sites are rejected before any wallet work or approval', async () => {
@@ -79,9 +84,21 @@ test('delegateToPool strictly rejects malformed signer pubkeys with INVALID_PARA
     );
   }
   assert.equal(anyPendingApproval(), null);
-  // Uppercase valid compressed pubkeys are accepted and normalized to lowercase.
   assert.equal(validatePoolSigner(POOL_A.toUpperCase()), POOL_A);
   assert.equal(validatePoolSigner(POOL_B.toUpperCase()), POOL_B);
+});
+
+test('publicErrorCode allowlist forwards documented codes and strips internal or non-string codes', () => {
+  for (const code of PUBLIC_ERROR_CODES) {
+    assert.equal(publicErrorCode(Object.assign(new Error('x'), { code })), code);
+  }
+  for (const internal of ['not-now', 'step-changed', 'no-answer', 'not-family', 'join-short', 'NO_WALLET', 'refused', 11, 19, null, undefined, '', {}]) {
+    assert.equal(publicErrorCode(Object.assign(new Error('x'), { code: internal })), undefined, `must strip ${String(internal)}`);
+  }
+  assert.equal(publicErrorCode(null), undefined);
+  const bgSrc = readFileSync(new URL('../background.js', import.meta.url), 'utf8');
+  const matches = bgSrc.match(/router\.publicErrorCode\s*&&\s*router\.publicErrorCode\(e\)/g) || [];
+  assert.equal(matches.length, 2, 'background.js must filter e.code via publicErrorCode on both port and sendMessage error paths');
 });
 
 test('formatDelegationState returns sanitized plain object across all states without leaking secrets', () => {
@@ -90,7 +107,6 @@ test('formatDelegationState returns sanitized plain object across all states wit
     'stakedAtoms', 'liquidTseqAtoms', 'canJoin', 'canMove', 'canLeave', 'pendingNotice',
   ].sort();
 
-  // State: none (row 10), even if upstream object carries extra internal/secret keys.
   const none = formatDelegationState({
     stakerPubkey: OWN_STAKER,
     stakingState: {
@@ -121,7 +137,6 @@ test('formatDelegationState returns sanitized plain object across all states wit
   assert.equal(JSON.stringify(none).includes('abandon'), false);
   assert.equal(JSON.stringify(none).includes('deadbeef'), false);
 
-  // State: rejoin (row 6) maps to 'none' with canJoin: true and plain pendingNotice.
   const rejoin = formatDelegationState({
     stakerPubkey: OWN_STAKER,
     stakingState: { state: 'rejoin', row: 6, record: null, waiting: null },
@@ -134,7 +149,6 @@ test('formatDelegationState returns sanitized plain object across all states wit
   assert.equal(rejoin.canLeave, false);
   assert.ok(typeof rejoin.pendingNotice === 'string' && rejoin.pendingNotice.length > 0);
 
-  // State: in-pool confirmed (row 4).
   const inPool = formatDelegationState({
     stakerPubkey: OWN_STAKER,
     stakingState: {
@@ -160,7 +174,14 @@ test('formatDelegationState returns sanitized plain object across all states wit
     pendingNotice: null,
   });
 
-  // State: waiting join (row 5).
+  // In-pool without a record object must not report canMove/canLeave true.
+  const noRec = formatDelegationState({
+    stakerPubkey: OWN_STAKER,
+    stakingState: { state: 'in-pool', row: 4, record: null },
+  });
+  assert.equal(noRec.canMove, false);
+  assert.equal(noRec.canLeave, false);
+
   const waiting = formatDelegationState({
     stakerPubkey: OWN_STAKER,
     stakingState: {
@@ -181,7 +202,6 @@ test('formatDelegationState returns sanitized plain object across all states wit
   assert.equal(waiting.canLeave, false);
   assert.match(waiting.pendingNotice, /waiting for a block/i);
 
-  // State: leaving (row 2).
   const leaving = formatDelegationState({
     stakerPubkey: OWN_STAKER,
     stakingState: {
@@ -200,7 +220,6 @@ test('formatDelegationState returns sanitized plain object across all states wit
   assert.equal(leaving.canLeave, false);
   assert.match(leaving.pendingNotice, /Leaving/i);
 
-  // State: unknown (row 1).
   const unknown = formatDelegationState({
     stakerPubkey: OWN_STAKER,
     stakingState: { state: 'unknown', row: 1 },
@@ -212,12 +231,19 @@ test('formatDelegationState returns sanitized plain object across all states wit
   assert.ok(unknown.pendingNotice);
 });
 
-function makeFlowHarness({ state, approve = true }) {
+function makeFlowHarness({ state, approve = true, board = undefined, fetchPoolsErr = false, joinAgain = false }) {
   const calls = [];
   const displays = [];
   const deps = {
     getStakerPublicKey: () => OWN_STAKER,
     stakingStateNow: async () => { calls.push(['stakingStateNow']); return state; },
+    fetchPools: board !== undefined || fetchPoolsErr
+      ? async () => {
+        calls.push(['fetchPools']);
+        if (fetchPoolsErr) throw new Error('board down');
+        return board;
+      }
+      : undefined,
     prepareJoinReview: async (signer) => {
       calls.push(['prepareJoinReview', signer]);
       return {
@@ -228,6 +254,7 @@ function makeFlowHarness({ state, approve = true }) {
         recordAtoms: '1000000',
         fee: '15000',
         coin: 'ab:0',
+        again: joinAgain,
       };
     },
     prepareSpendReview: async (rotateTo) => {
@@ -277,35 +304,91 @@ function makeFlowHarness({ state, approve = true }) {
 
 test('delegateToPool join flow: cancel rejects without confirming; approve confirms and returns { txid, action: join, poolSigner }', async () => {
   const noneState = { state: 'none', row: 10, record: null, waiting: null };
+  const board = { pools: [{ signer: POOL_A, name: 'Alpha Pool', declared: true, policy_in_force: { mode: 'lottery', commission_bp: 500 } }] };
 
   // User cancels
-  const c = makeFlowHarness({ state: noneState, approve: false });
+  const c = makeFlowHarness({ state: noneState, approve: false, board });
   await assert.rejects(
     delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: c.deps }),
     { message: 'the user rejected the request' },
   );
-  assert.deepEqual(c.calls.map((x) => x[0]), ['stakingStateNow', 'prepareJoinReview', 'requestApproval', 'dropRecordReview']);
+  assert.deepEqual(c.calls.map((x) => x[0]), ['stakingStateNow', 'prepareJoinReview', 'fetchPools', 'requestApproval', 'dropRecordReview']);
   assert.equal(c.calls.some((x) => x[0] === 'confirmRecordReview'), false);
   const rows = Object.fromEntries(c.displays[0].rows);
   assert.equal(rows['Site'], ORIGIN);
   assert.equal(rows['Action'], 'Join pool');
+  assert.match(rows['Pool'], /Alpha Pool/);
   assert.equal(rows['Target pool'], POOL_A);
   assert.match(rows['Delegation record'], /0\.01 tSEQ \(1000000 atoms\)/);
   assert.match(rows['Max network fee'], /at most 0\.00015 tSEQ \(15000 atoms\)/);
+  assert.equal(c.displays[0].warning, undefined);
 
   // User approves
-  const a = makeFlowHarness({ state: noneState, approve: true });
+  const a = makeFlowHarness({ state: noneState, approve: true, board });
   const res = await delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: a.deps });
   assert.deepEqual(res, { txid: TX_JOIN, action: 'join', poolSigner: POOL_A });
-  assert.deepEqual(a.calls.map((x) => x[0]), ['stakingStateNow', 'prepareJoinReview', 'requestApproval', 'confirmRecordReview']);
-  assert.deepEqual(a.calls[3], [
+  assert.deepEqual(a.calls.map((x) => x[0]), ['stakingStateNow', 'prepareJoinReview', 'fetchPools', 'requestApproval', 'confirmRecordReview']);
+  assert.deepEqual(a.calls[4], [
     'confirmRecordReview',
     'rev-join-1',
     { kind: 'join', signer: POOL_A, kept: '1000000', fee: '15000', coin: 'ab:0' },
   ]);
 });
 
-test('delegateToPool switch flow: prompts with proportional pot forfeit warning; cancel drops review; approve performs atomic move', async () => {
+test('delegateToPool surfaces pool-board warnings for undeclared, off-board, or no-policy targets and tolerates board fetch failure', async () => {
+  const noneState = { state: 'none', row: 10, record: null, waiting: null };
+
+  // Undeclared signer on board -> prominent warning
+  const undeclared = makeFlowHarness({
+    state: noneState,
+    approve: false,
+    board: { pools: [{ signer: POOL_A, declared: false, policy_in_force: null }] },
+  });
+  await assert.rejects(delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: undeclared.deps }), /rejected/);
+  assert.match(undeclared.displays[0].warning, /has not declared itself a pool/i);
+
+  // Off-board signer -> warning that pool is not on pool list
+  const offBoard = makeFlowHarness({ state: noneState, approve: false, board: { pools: [] } });
+  await assert.rejects(delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: offBoard.deps }), /rejected/);
+  assert.match(offBoard.displays[0].warning, /not on the pool list/i);
+
+  // Board fetch failure -> gracefully tolerated, still shows warning and allows decision
+  const boardDown = makeFlowHarness({ state: noneState, approve: true, fetchPoolsErr: true });
+  const res = await delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: boardDown.deps });
+  assert.equal(res.txid, TX_JOIN);
+  assert.match(boardDown.displays[0].warning, /not on the pool list/i);
+});
+
+test('delegateToPool and undelegatePool surface pending replacement warnings and drop review if display building throws', async () => {
+  // Rejoin row 6 (review.again: true) -> shows pending step row and replacement warning
+  const rejoinState = { state: 'rejoin', row: 6, record: null, waiting: null };
+  const r = makeFlowHarness({ state: rejoinState, approve: false, joinAgain: true });
+  await assert.rejects(delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: r.deps }), /rejected/);
+  const rRows = Object.fromEntries(r.displays[0].rows);
+  assert.ok(rRows['Pending step']);
+  assert.match(r.displays[0].warning, /only one can go through/i);
+
+  // Row 3 unseen move/leave on undelegatePool -> shows pending step and replacement warning
+  const row3 = {
+    state: 'in-pool',
+    row: 3,
+    record: { txid: TX_REC, vout: 0, signer: POOL_A, atoms: '1000000', confirmed: true },
+    waiting: { kind: 'move', signer: POOL_B, unseen: true },
+  };
+  const u = makeFlowHarness({ state: row3, approve: false });
+  await assert.rejects(undelegatePoolFlow({ origin: ORIGIN, deps: u.deps }), /rejected/);
+  const uRows = Object.fromEntries(u.displays[0].rows);
+  assert.ok(uRows['Pending step']);
+  assert.match(u.displays[0].warning, /only one can go through/i);
+
+  // If display construction throws (e.g. fmtAtoms throws), review is still dropped cleanly
+  const badFmt = makeFlowHarness({ state: { state: 'none', row: 10 }, approve: true });
+  badFmt.deps.fmtAtoms = () => { throw new Error('fmt failed'); };
+  await assert.rejects(delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: badFmt.deps }), /fmt failed/);
+  assert.ok(badFmt.calls.some((c) => c[0] === 'dropRecordReview' && c[1] === 'rev-join-1'));
+});
+
+test('delegateToPool switch flow and error codes (ALREADY_DELEGATED, SELF_DELEGATION, PENDING_DELEGATION, STAKING_UNAVAILABLE)', async () => {
   const inPoolState = {
     state: 'in-pool',
     row: 4,
@@ -313,14 +396,43 @@ test('delegateToPool switch flow: prompts with proportional pot forfeit warning;
     waiting: null,
   };
 
-  // Already delegated to POOL_A -> rejected cleanly with ALREADY_DELEGATED before approval
+  // Already delegated to POOL_A -> ALREADY_DELEGATED
   const same = makeFlowHarness({ state: inPoolState, approve: true });
   await assert.rejects(
     delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: same.deps }),
     (err) => err.code === 'ALREADY_DELEGATED' && /ALREADY_DELEGATED/.test(err.message),
   );
   assert.deepEqual(same.calls, [['stakingStateNow']]);
-  assert.equal(same.displays.length, 0);
+
+  // Self-delegation -> SELF_DELEGATION before touching state
+  const self = makeFlowHarness({ state: { state: 'none', row: 10 }, approve: true });
+  await assert.rejects(
+    delegateToPoolFlow({ origin: ORIGIN, signer: OWN_STAKER, deps: self.deps }),
+    (err) => err.code === 'SELF_DELEGATION' && /own staking key/i.test(err.message),
+  );
+  assert.deepEqual(self.calls, []);
+
+  // Waiting state (row 5) -> PENDING_DELEGATION
+  const wait = makeFlowHarness({ state: { state: 'waiting', row: 5, waiting: { kind: 'join', signer: POOL_A } }, approve: true });
+  await assert.rejects(
+    delegateToPoolFlow({ origin: ORIGIN, signer: POOL_B, deps: wait.deps }),
+    (err) => err.code === 'PENDING_DELEGATION',
+  );
+  await assert.rejects(
+    undelegatePoolFlow({ origin: ORIGIN, deps: wait.deps }),
+    (err) => err.code === 'PENDING_DELEGATION',
+  );
+
+  // Unknown state (row 1) -> STAKING_UNAVAILABLE
+  const unk = makeFlowHarness({ state: { state: 'unknown', row: 1 }, approve: true });
+  await assert.rejects(
+    delegateToPoolFlow({ origin: ORIGIN, signer: POOL_A, deps: unk.deps }),
+    (err) => err.code === 'STAKING_UNAVAILABLE',
+  );
+  await assert.rejects(
+    undelegatePoolFlow({ origin: ORIGIN, deps: unk.deps }),
+    (err) => err.code === 'STAKING_UNAVAILABLE',
+  );
 
   // Switch to POOL_B — user cancels
   const c = makeFlowHarness({ state: inPoolState, approve: false });
@@ -352,17 +464,7 @@ test('delegateToPool switch flow: prompts with proportional pot forfeit warning;
   ]);
 });
 
-test('delegateToPool rejects self-delegation before touching staking state or approval', async () => {
-  const h = makeFlowHarness({ state: { state: 'none', row: 10 }, approve: true });
-  await assert.rejects(
-    delegateToPoolFlow({ origin: ORIGIN, signer: OWN_STAKER, deps: h.deps }),
-    (err) => err.code === 'INVALID_PARAMS' && /own staking key/i.test(err.message),
-  );
-  assert.deepEqual(h.calls, []);
-});
-
 test('undelegatePool: rejects when not in a pool; prompts with proportional pot warning; cancel drops review; approve leaves', async () => {
-  // Not in a pool -> rejects cleanly without opening approval
   const none = makeFlowHarness({ state: { state: 'none', row: 10, record: null }, approve: true });
   await assert.rejects(
     undelegatePoolFlow({ origin: ORIGIN, deps: none.deps }),
@@ -377,7 +479,6 @@ test('undelegatePool: rejects when not in a pool; prompts with proportional pot 
     waiting: null,
   };
 
-  // User cancels
   const c = makeFlowHarness({ state: inPoolState, approve: false });
   await assert.rejects(
     undelegatePoolFlow({ origin: ORIGIN, deps: c.deps }),
@@ -395,7 +496,6 @@ test('undelegatePool: rejects when not in a pool; prompts with proportional pot 
   assert.match(c.displays[0].warning, /proportional pot/i);
   assert.match(c.displays[0].warning, /forfeit/i);
 
-  // User approves
   const a = makeFlowHarness({ state: inPoolState, approve: true });
   const res = await undelegatePoolFlow({ origin: ORIGIN, deps: a.deps });
   assert.deepEqual(res, { txid: TX_LEAVE, action: 'leave' });
@@ -407,7 +507,29 @@ test('undelegatePool: rejects when not in a pool; prompts with proportional pot 
   ]);
 });
 
-test('approval titles and PROVIDER.md stay in sync with new staking provider methods', () => {
+test('site requests do not write signerHints before approval, enforce single-flight mutex, and stay in sync with approval titles and PROVIDER.md', async () => {
+  const exclusive = createStakingMutex();
+  let release;
+  const first = exclusive(() => new Promise((r) => { release = r; }));
+  await assert.rejects(
+    exclusive(async () => 'second'),
+    (err) => err.code === 'STAKING_BUSY',
+  );
+  release('first');
+  assert.equal(await first, 'first');
+  assert.equal(await exclusive(async () => 'after'), 'after');
+
+  const routerSrc = readFileSync(new URL('../src/provider-router.js', import.meta.url), 'utf8');
+  assert.match(routerSrc, /staking\.prepareJoinReview\(s,\s*\{\s*remember:\s*false\s*\}\)/);
+  assert.match(routerSrc, /staking\.prepareSpendReview\(s,\s*\{\s*remember:\s*false\s*\}\)/);
+  assert.match(routerSrc, /createStakingMutex\(\)/);
+  assert.match(routerSrc, /runStakingExclusive/);
+
+  const stakingSrc = readFileSync(new URL('../src/staking.js', import.meta.url), 'utf8');
+  const confirmBlock = stakingSrc.slice(stakingSrc.indexOf('export async function confirmRecordReview('));
+  assert.match(confirmBlock, /rememberSigner\(r\.plan\.signer\)/);
+  assert.match(confirmBlock, /rememberSigner\(r\.plan\.target\)/);
+
   const approvalJs = readFileSync(new URL('../approval/approval.js', import.meta.url), 'utf8');
   assert.match(approvalJs, /delegateToPool:\s*'[^']+'/);
   assert.match(approvalJs, /undelegatePool:\s*'[^']+'/);
@@ -415,4 +537,5 @@ test('approval titles and PROVIDER.md stay in sync with new staking provider met
   for (const name of ['getDelegationState', 'delegateToPool', 'undelegatePool']) {
     assert.ok(doc.includes('### `' + name), `doc/PROVIDER.md documents ${name}`);
   }
+  assert.equal(doc.includes('prepared review'), false);
 });

@@ -347,18 +347,25 @@ atomically switches from the current pool to `signer` if already delegated to a
 different pool. Requires a prior `connect` and an unlocked wallet.
 
 - `signer` must be a 66-hex-character compressed secp256k1 public key (`02…` or
-  `03…`). Malformed values (or the wallet's own staking key) are rejected with
-  `INVALID_PARAMS` before any wallet work or approval window opens.
+  `03…`). Malformed values are rejected with `INVALID_PARAMS` before any wallet
+  work or approval window opens; delegating to the wallet's own staking key is
+  rejected with `SELF_DELEGATION`.
 - If the wallet is already delegated to `signer`, the request is rejected with
-  `ALREADY_DELEGATED` before any approval window opens.
+  `ALREADY_DELEGATED`; if another delegation step is still waiting on the
+  network, with `PENDING_DELEGATION`; if the staking state cannot be read or
+  staking is unsupported, with `STAKING_UNAVAILABLE`; if another staking request
+  is already in progress, with `STAKING_BUSY` — all before any approval window
+  opens.
 - The approval window always shows the requesting site origin, action
-  (`Join pool` or `Switch pool`), target pool key (and current pool key when
-  switching), delegation record atoms, max network fee, and — when switching —
-  a warning that unclaimed proportional pot rewards in the current pool are
-  forfeited on switch.
+  (`Join pool` or `Switch pool`), pool name and target pool key (and current
+  pool key when switching), any pool-board warnings (such as an undeclared
+  signer, no payout policy, or a signer not on the pool list), pending-step
+  replacement warnings when applicable, delegation record atoms, max network
+  fee, and — when switching — a warning that unclaimed proportional pot rewards
+  in the current pool are forfeited on switch.
 - Only after explicit user approval does the wallet sign and broadcast the
   delegation transaction, returning `{ txid, action: 'join' | 'move', poolSigner: signer }`.
-  Rejection drops the prepared review, broadcasts nothing, and rejects with
+  Rejection drops the prepared transaction, broadcasts nothing, and rejects with
   `the user rejected the request`.
 
 ### `undelegatePool()` — approval per request
@@ -367,14 +374,16 @@ Leaves the wallet's current staking pool, returning the delegation record's
 Requires a prior `connect` and an unlocked wallet.
 
 - Rejected cleanly before any approval window opens if the wallet is not
-  currently in a pool (`NOT_DELEGATED`) or if another delegation step is
-  already waiting for confirmation.
+  currently in a pool (`NOT_DELEGATED`), if another delegation step is already
+  waiting for confirmation (`PENDING_DELEGATION`), if staking state cannot be
+  read or staking is unsupported (`STAKING_UNAVAILABLE`), or if another staking
+  request is already in progress (`STAKING_BUSY`).
 - The approval window always shows the requesting site origin, current pool key,
-  returned record atoms, max network fee, and a warning that unclaimed
-  proportional pot rewards are forfeited on leave.
+  returned record atoms, max network fee, any pending-step replacement warning,
+  and a warning that unclaimed proportional pot rewards are forfeited on leave.
 - Only after explicit user approval does the wallet sign and broadcast the
   leave transaction, returning `{ txid, action: 'leave' }`. Rejection drops the
-  prepared review, broadcasts nothing, and rejects with
+  prepared transaction, broadcasts nothing, and rejects with
   `the user rejected the request`.
 
 ### `getContractKey()` — silent, requires connection and an unlocked wallet

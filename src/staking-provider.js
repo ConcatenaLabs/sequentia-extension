@@ -1,22 +1,57 @@
 // Website provider staking delegation helpers (doc/PROVIDER.md).
 //
 // Kept free of the wasm engine so validation, state sanitization, approval copy,
-// and join/move/leave orchestration can be unit-tested directly against stubbed
-// staking functions.
+// error-code allowlisting, and join/move/leave orchestration can be unit-tested
+// directly against stubbed staking functions.
 
 import { STAKE_WORDS, poolName } from '../vendor/stake-words.js';
 import { STEP_WAITS } from '../vendor/stake-records.js';
+import { delegationWarnings } from './staking-warnings.js';
 
 const POOL_SIGNER_RE = /^0[23][0-9a-f]{64}$/;
 const JOIN_ROWS = new Set([6, 7, 8, 9, 10]);
 const SPEND_ROWS = new Set([3, 4]);
+const REJOIN_ROWS = new Set([6, 7, 8, 9]);
 const REJOIN_WORDS = { 6: 'joinLate', 7: 'joinPaid', 8: 'joinPayHeld', 9: 'joinUnseen' };
 const VALID_STATES = new Set(['none', 'in-pool', 'waiting', 'leaving', 'unknown']);
+
+// Documented provider error codes allowed across the extension/site boundary.
+// Internal codes (not-now, step-changed, no-answer, not-family, join-short, etc.)
+// are never forwarded to sites.
+export const PUBLIC_ERROR_CODES = Object.freeze(new Set([
+  'INVALID_PARAMS',
+  'SELF_DELEGATION',
+  'ALREADY_DELEGATED',
+  'NOT_DELEGATED',
+  'PENDING_DELEGATION',
+  'STAKING_UNAVAILABLE',
+  'STAKING_BUSY',
+  'UNSUPPORTED_WALLET',
+]));
+
+export function publicErrorCode(err) {
+  const code = err && err.code;
+  return typeof code === 'string' && PUBLIC_ERROR_CODES.has(code) ? code : undefined;
+}
 
 export function makeCodedError(code, message) {
   const err = new Error(message);
   if (code) err.code = code;
   return err;
+}
+
+/// Single-flight mutex for site staking actions so concurrent requests fail
+/// immediately with STAKING_BUSY rather than racing.
+export function createStakingMutex() {
+  let busy = false;
+  return async function runExclusive(fn) {
+    if (busy) {
+      throw makeCodedError('STAKING_BUSY', 'STAKING_BUSY: another staking request is already in progress');
+    }
+    busy = true;
+    try { return await fn(); }
+    finally { busy = false; }
+  };
 }
 
 /// Strictly validate a target pool signer public key: must be a 66-hex-char
@@ -51,6 +86,42 @@ function inferRow(s) {
     case 'waiting': return 5;
     default: return 1;
   }
+}
+
+function pendingNoticeFor(s, row, state, poolSigner) {
+  if (row === 1 || state === 'unknown') {
+    return STAKE_WORDS.couldNotRead;
+  }
+  if (row === 2) {
+    const kind = (s.waiting && s.waiting.kind) || (state === 'leaving' ? 'leave' : 'move');
+    const who = (s.waiting && s.waiting.signer) || poolSigner || '';
+    return STAKE_WORDS.stepHeld(kind, poolName(who));
+  }
+  if (row === 3) {
+    const kind = (s.waiting && s.waiting.kind) || 'move';
+    return STAKE_WORDS.stepUnseen(kind) + ' ' + STAKE_WORDS.stepAgain;
+  }
+  if (row === 5) {
+    return STAKE_WORDS.joinHeld(poolName((s.waiting && s.waiting.signer) || ''));
+  }
+  if (REJOIN_WORDS[row]) {
+    return STAKE_WORDS[REJOIN_WORDS[row]];
+  }
+  if (typeof s.answer === 'string' && s.answer) {
+    return s.answer;
+  }
+  return null;
+}
+
+function poolDisplayLabel(signer, board) {
+  const short = poolName(signer);
+  const entry = board && Array.isArray(board.pools)
+    ? board.pools.find((p) => p && String(p.signer || '').toLowerCase() === String(signer || '').toLowerCase())
+    : null;
+  if (entry && typeof entry.name === 'string' && entry.name.trim()) {
+    return entry.name.trim() + ' (' + short + ')';
+  }
+  return short;
 }
 
 /// Sanitize staking state, staker key, and liquid tSEQ balance into the clean
@@ -91,24 +162,7 @@ export function formatDelegationState({ stakerPubkey = null, stakingState = null
   const canJoin = JOIN_ROWS.has(row);
   const canMove = SPEND_ROWS.has(row) && confirmedRecord;
   const canLeave = SPEND_ROWS.has(row) && confirmedRecord;
-
-  let pendingNotice = null;
-  if (row === 1 || state === 'unknown') {
-    pendingNotice = STAKE_WORDS.couldNotRead;
-  } else if (row === 2) {
-    const kind = (s.waiting && s.waiting.kind) || (state === 'leaving' ? 'leave' : 'move');
-    const who = (s.waiting && s.waiting.signer) || poolSigner || '';
-    pendingNotice = STAKE_WORDS.stepHeld(kind, poolName(who));
-  } else if (row === 3) {
-    const kind = (s.waiting && s.waiting.kind) || 'move';
-    pendingNotice = STAKE_WORDS.stepUnseen(kind) + ' ' + STAKE_WORDS.stepAgain;
-  } else if (row === 5) {
-    pendingNotice = STAKE_WORDS.joinHeld(poolName((s.waiting && s.waiting.signer) || ''));
-  } else if (REJOIN_WORDS[row]) {
-    pendingNotice = STAKE_WORDS[REJOIN_WORDS[row]];
-  } else if (typeof s.answer === 'string' && s.answer) {
-    pendingNotice = s.answer;
-  }
+  const pendingNotice = pendingNoticeFor(s, row, state, poolSigner);
 
   return {
     stakerPubkey: typeof stakerPubkey === 'string' && stakerPubkey ? stakerPubkey : null,
@@ -126,7 +180,7 @@ export function formatDelegationState({ stakerPubkey = null, stakingState = null
 }
 
 /// Build the wallet's human-readable approval display for delegateToPool.
-export function buildDelegateApprovalDisplay({ origin, action, review, fmtAtoms }) {
+export function buildDelegateApprovalDisplay({ origin, action, review, fmtAtoms, board = undefined, poolWarnings = delegationWarnings, pendingNotice = null, replacingPending = false }) {
   const isSwitch = action === 'move';
   const actionLabel = isSwitch ? 'Switch pool' : 'Join pool';
   const recordAtoms = decimalAtoms(isSwitch ? review.keeps : (review.recordAtoms ?? review.kept ?? '0'));
@@ -134,6 +188,7 @@ export function buildDelegateApprovalDisplay({ origin, action, review, fmtAtoms 
   const rows = [
     ['Site', origin],
     ['Action', actionLabel],
+    ['Pool', poolDisplayLabel(review.signer, board)],
   ];
   if (isSwitch && review.from) rows.push(['Current pool', review.from]);
   rows.push(
@@ -142,22 +197,41 @@ export function buildDelegateApprovalDisplay({ origin, action, review, fmtAtoms 
     ['Max network fee', 'at most ' + fmtAtoms(feeAtoms, 8) + ' tSEQ (' + feeAtoms + ' atoms)'],
     ['Your stake', STAKE_WORDS.rowStakeValue],
   );
+  if (replacingPending || review.again) {
+    rows.push(['Pending step', pendingNotice || 'An earlier delegation step is still pending or unseen by the network; only one can go through.']);
+  }
+
+  const warnings = [];
+  if (isSwitch) {
+    warnings.push('Switching pools forfeits any unclaimed proportional pot rewards from your current pool (if it shares rewards via a split pot). Claim or have your share paid out before switching.');
+  }
+  if (board !== undefined && typeof poolWarnings === 'function') {
+    const targetWarnings = poolWarnings({ signer: review.signer }, board) || [];
+    for (const w of targetWarnings) {
+      if (w && !warnings.includes(w)) warnings.push(w);
+    }
+  }
+  if (replacingPending || review.again) {
+    warnings.push('An earlier delegation step has not confirmed yet; confirming this action may replace or abandon it (only one can go through).');
+  }
+
   const display = {
     text: isSwitch
       ? origin + ' asks you to switch your delegation to a different pool in one transaction. Your staked tSEQ does not move and neither pool can spend it.'
       : origin + ' asks you to delegate your stake to a pool. Your staked tSEQ does not move and the pool can never spend it.',
     rows,
   };
-  if (isSwitch) {
-    display.warning = 'Switching pools forfeits any unclaimed proportional pot rewards from your current pool (if it shares rewards via a split pot). Claim or have your share paid out before switching.';
-  } else {
+  if (warnings.length) {
+    display.warning = warnings.join(' ');
+  }
+  if (!isSwitch) {
     display.detail = 'You can leave without asking anyone. The delegation record returns to your wallet when you leave, less the network fee.';
   }
   return display;
 }
 
 /// Build the wallet's human-readable approval display for undelegatePool.
-export function buildUndelegateApprovalDisplay({ origin, review, fmtAtoms }) {
+export function buildUndelegateApprovalDisplay({ origin, review, fmtAtoms, pendingNotice = null, replacingPending = false }) {
   const backAtoms = decimalAtoms(review.back ?? '0');
   const feeAtoms = decimalAtoms(review.fee ?? '0');
   const rows = [
@@ -168,15 +242,24 @@ export function buildUndelegateApprovalDisplay({ origin, review, fmtAtoms }) {
     ['Max network fee', 'at most ' + fmtAtoms(feeAtoms, 8) + ' tSEQ (' + feeAtoms + ' atoms)'],
     ['Your stake', STAKE_WORDS.rowStakeStays],
   ];
+  if (replacingPending) {
+    rows.push(['Pending step', pendingNotice || 'An earlier delegation step is still unseen by the network; only one can go through.']);
+  }
   if (Array.isArray(review.waiting) && review.waiting.length) {
     rows.push(['Pending join', STAKE_WORDS.leaveWaiting(poolName(review.waiting[0]))]);
   } else if (review.waitingUnchecked) {
     rows.push(['Pending join', STAKE_WORDS.leaveWaitingUnchecked]);
   }
+  const warnings = [
+    'Leaving a pool forfeits any unclaimed proportional pot rewards (if the pool shares rewards via a split pot). Claim or have your share paid out before leaving.',
+  ];
+  if (replacingPending) {
+    warnings.push('An earlier move or leave has not been shown by the network yet; confirming this leave may replace or abandon it (only one can go through).');
+  }
   return {
     text: origin + ' asks you to leave your current staking pool. Your tSEQ stays staked and can be delegated to another pool later.',
     rows,
-    warning: 'Leaving a pool forfeits any unclaimed proportional pot rewards (if the pool shares rewards via a split pot). Claim or have your share paid out before leaving.',
+    warning: warnings.join(' '),
   };
 }
 
@@ -187,12 +270,12 @@ export async function delegateToPoolFlow({ origin, signer: rawSigner, deps }) {
   const signer = validatePoolSigner(rawSigner);
   const ownPub = deps.getStakerPublicKey();
   if (ownPub && signer === String(ownPub).toLowerCase()) {
-    throw makeCodedError('INVALID_PARAMS', 'INVALID_PARAMS: cannot delegate to your own staking key');
+    throw makeCodedError('SELF_DELEGATION', 'SELF_DELEGATION: cannot delegate to your own staking key');
   }
   const st = await deps.stakingStateNow();
   const row = inferRow(st || {});
   if (row === 1 || !st || st.state === 'unknown') {
-    throw new Error(STAKE_WORDS.couldNotRead);
+    throw makeCodedError('STAKING_UNAVAILABLE', STAKE_WORDS.couldNotRead);
   }
   let action;
   let review;
@@ -209,10 +292,27 @@ export async function delegateToPoolFlow({ origin, signer: rawSigner, deps }) {
     review = await deps.prepareJoinReview(signer);
     shown = { kind: 'join', signer: review.signer, kept: review.kept, fee: review.fee, coin: review.coin };
   } else {
-    throw new Error(STEP_WAITS);
+    throw makeCodedError('PENDING_DELEGATION', STEP_WAITS);
   }
-  const display = buildDelegateApprovalDisplay({ origin, action, review, fmtAtoms: deps.fmtAtoms });
   try {
+    let board;
+    if (typeof deps.fetchPools === 'function') {
+      try { board = await deps.fetchPools(); } catch { board = null; }
+    }
+    const rawState = st.state === 'rejoin' ? 'none' : st.state;
+    const state = VALID_STATES.has(rawState) ? rawState : 'unknown';
+    const pendingNotice = pendingNoticeFor(st, row, state, st.record && st.record.signer);
+    const replacingPending = !!(review.again || row === 3 || REJOIN_ROWS.has(row));
+    const display = buildDelegateApprovalDisplay({
+      origin,
+      action,
+      review,
+      fmtAtoms: deps.fmtAtoms,
+      board,
+      poolWarnings: deps.poolWarnings || delegationWarnings,
+      pendingNotice,
+      replacingPending,
+    });
     return await deps.requestApproval(display, async () => {
       const res = await deps.confirmRecordReview(review.id, shown);
       return { txid: res.txid, action, poolSigner: signer };
@@ -229,18 +329,26 @@ export async function undelegatePoolFlow({ origin, deps }) {
   const st = await deps.stakingStateNow();
   const row = inferRow(st || {});
   if (row === 1 || !st || st.state === 'unknown') {
-    throw new Error(STAKE_WORDS.couldNotRead);
+    throw makeCodedError('STAKING_UNAVAILABLE', STAKE_WORDS.couldNotRead);
   }
   if (JOIN_ROWS.has(row) || st.state === 'none' || st.state === 'rejoin') {
     throw makeCodedError('NOT_DELEGATED', 'this wallet is not currently delegated to a pool');
   }
   if (!SPEND_ROWS.has(row) || !st.record) {
-    throw new Error(STEP_WAITS);
+    throw makeCodedError('PENDING_DELEGATION', STEP_WAITS);
   }
   const review = await deps.prepareSpendReview(null);
   const shown = { kind: 'leave', signer: review.signer, record: review.record, fee: review.fee };
-  const display = buildUndelegateApprovalDisplay({ origin, review, fmtAtoms: deps.fmtAtoms });
   try {
+    const pendingNotice = pendingNoticeFor(st, row, 'in-pool', st.record && st.record.signer);
+    const replacingPending = row === 3;
+    const display = buildUndelegateApprovalDisplay({
+      origin,
+      review,
+      fmtAtoms: deps.fmtAtoms,
+      pendingNotice,
+      replacingPending,
+    });
     return await deps.requestApproval(display, async () => {
       const res = await deps.confirmRecordReview(review.id, shown);
       return { txid: res.txid, action: 'leave' };
