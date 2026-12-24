@@ -2596,7 +2596,7 @@ async function renderTrade() {
           await trpc('wallet.check'); life.check();
           const r = await tradeFetch(url, { ...init, cache: 'no-store', headers: { ...(init?.body != null ? { 'content-type': 'application/json' } : {}), ...init?.headers } }); life.check();
           const j = await r.json().catch(() => null); life.check();
-          if (!r.ok) throw new Error(j?.error || ('HTTP ' + r.status));
+          if (!r.ok) { const e = new Error(j?.error || ('HTTP ' + r.status)); e.status = r.status; e.body = j; throw e; }
           return j;
         }); } finally { console.log(`[trade] ${init ? 'POST' : 'GET'} ${url.replace(BASE, '')}: ${Date.now() - t} ms`); }
       },
