@@ -37,6 +37,7 @@ import { mountUserComposer } from '../vendor/user-composer.js';
 import { holdFollow, popupEngine, tradesKey } from '../src/trade-follow.js';
 import { makeComposerHooks } from '../src/composer-hooks.js';
 import { makeRestrictedDeps } from '../src/restricted-hook.js';
+import { makeOnchainDeps } from '../src/onchain-hook.js';
 import { walletStopped, isWalletStopped } from '../src/wallet-stopped.js';
 import { attachChooser, PICKER_WORDS } from '../vendor/asset-picker.js';
 import { admittedReceives } from '../vendor/tooling/lsp/single-step-book.mjs';
@@ -2631,7 +2632,12 @@ async function renderTrade() {
       vesting: (a) => vestingOf(a),
       prepare: () => { trpc('default.prepare').catch(() => {}); },
       get btc() { return arkUp ? arkBtc : null; },
-      onchain: null,
+      onchain: makeOnchainDeps({
+        ask: (method, params) => trpc('default.onchain', { method, params }),
+        check: () => life.check(),
+        fetchFn: tradeFetch,
+        depth: () => chainHooks.anchorDepth() ?? leafAnchorDepth,
+      }),
       // The operator's anchor depth, as the leaf library follows it: at 0 what is not ready yet
       // is on its way, ready a minute or two after its block.
       anchorDepth: () => chainHooks.anchorDepth() ?? leafAnchorDepth,

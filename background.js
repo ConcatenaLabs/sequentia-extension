@@ -57,9 +57,11 @@ import { ensureOffscreen, offscreenUp } from './src/offscreen-doc.js';
 import { walletStopped, isWalletStopped } from './src/wallet-stopped.js';
 import { feeMarginAtoms } from './vendor/confidential-pay.js';
 import { openCourierSession } from './vendor/xcourier.js';
+import * as wasmMod from './pkg/lwk_wasm.js';
 import { openampComputeAid } from './pkg/lwk_wasm.js';
 import { setSeqobBase } from './vendor/seqob.js';
 import { makeRestrictedWallet, isCosigned } from './src/restricted-wallet.js';
+import { makeOnchainWallet } from './src/onchain-wallet.js';
 
 // ---- crash breadcrumbs: record the worker's last breath so a death mid-
 // operation is diagnosable from the next boot (read via the debug method).
@@ -208,6 +210,31 @@ async function restrictedFor(method, params, guard) {
   return await restrictedAsk(String(method), params, live);
 }
 
+// The default composer's on-chain covenant fills (src/onchain-wallet.js): explicit
+// on-chain coins, fee rates, and covenant FILL signing/broadcasting in the service worker.
+const onchainAsk = makeOnchainWallet({
+  wasm: wasmMod,
+  wollet: () => engine.getWollet(),
+  network: () => engine.getNetwork(),
+  mnemonic: () => engine.getMnemonic(),
+  receiveAddress: () => engine.rawAddress(false).toString(),
+  withWollet: (fn) => engine.withWollet(fn),
+  holdOwnTx: (tx, where, gen) => engine.holdOwnTx(tx, where, gen),
+  walletGen: () => engine.getWalletGen(),
+  walletKey: () => engine.getSigner()?.openampXonlyPubkey() || '',
+  sync: () => engine.syncFresh(),
+  onchainLess: async (hex, atoms, guard) => await leaves.onchainLess(hex, atoms, engine.seqTxHeld, { guard }),
+  frozenOnchain: async (hex) => BigInt((((await leaves.leafSum().catch(() => null)) || {}).onchainFrozen || {})[hex] || 0),
+  feeRate: (hex) => A.feeRateFor(hex),
+});
+async function onchainFor(method, params, guard) {
+  const live = () => guard() && !!engine.getWollet();
+  if (!(await sessionMnemonic())) throw walletStopped();
+  await engine.ensureOpen(guard);
+  return await onchainAsk(String(method), params, live);
+}
+siteTrade.setOnchain(onchainFor);
+
 const bgTrades = makeConductor({
   unlocked: async () => { await walletReady; return !!(await sessionMnemonic()); },
   walletTag: () => openWalletTag(),
@@ -223,6 +250,11 @@ const bgTrades = makeConductor({
     const generation = walletGeneration();
     if (o.tag !== await walletTagNow()) throw walletStopped();
     return await restrictedFor(method, params, walletGuard(generation, o.guard));
+  },
+  onchain: async (method, params, o) => {
+    const generation = walletGeneration();
+    if (o.tag !== await walletTagNow()) throw walletStopped();
+    return await onchainFor(method, params, walletGuard(generation, o.guard));
   },
   // A pass's reads are the wallet's own work, in line with the upkeep (never a person's).
   leaf: (command, args, o) => leaves.runUser(command, args, { person: false, tag: o.tag, guard: o.guard }),
@@ -964,6 +996,14 @@ const uiMethods = {
     checkWallet(generation);
     if (tag !== await walletTagNow()) throw walletStopped();
     return await restrictedFor(method, params || {}, guard);
+  },
+  // An on-chain covenant fill (src/onchain-hook.js), for the wallet the composer was opened
+  // for only. The keys, coin selection, verification, and signing stay here.
+  'default.onchain': async ({ method, params, tag, generation }) => {
+    const guard = walletGuard(generation);
+    checkWallet(generation);
+    if (tag !== await walletTagNow()) throw walletStopped();
+    return await onchainFor(method, params || {}, guard);
   },
   // The popup confirmed a trade: followed from here whenever the popup is closed.
   'wallet.check': async ({ generation, tag }) => { checkWallet(generation); if (!(await sessionMnemonic()) || tag !== await walletTagNow()) throw walletStopped(); checkWallet(generation); return true; },

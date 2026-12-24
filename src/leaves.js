@@ -116,6 +116,8 @@ export async function rememberLeafSum(balance, frozen, redoing, boards, vesting)
   const all = (await stGet('local', SUM_KEY)) || {};
   const fz = {};
   for (const [a, v] of Object.entries(frozen || {})) if (BigInt(v) > 0n) fz[a] = String(v);
+  const onchainFrozen = {};
+  for (const [a, v] of Object.entries((balance && balance.sequentia_onchain_frozen) || {})) if (BigInt(v) > 0n) onchainFrozen[a] = String(v);
   // What is held but cannot be spent yet (a board not final, a payment not completed), which
   // default mode shows under the figure as arriving.
   const arriving = {};
@@ -132,7 +134,7 @@ export async function rememberLeafSum(balance, frozen, redoing, boards, vesting)
   // What vests later (vendor/default-arca.js vestingLots), as the host last read it: kept until a
   // new reading, so the figure shows it while the wallet opens, syncs or is offline.
   const vest = Array.isArray(vesting) ? vesting : ((all[tag] && all[tag].vesting) || []);
-  all[tag] = { at: Date.now(), perAsset, frozen: fz, arriving, redoing: rd, keptSafe: kept, vesting: vest, boards: { ...prev, ...(boards || {}) } };
+  all[tag] = { at: Date.now(), perAsset, frozen: fz, onchainFrozen, arriving, redoing: rd, keptSafe: kept, vesting: vest, boards: { ...prev, ...(boards || {}) } };
   await stSet('local', SUM_KEY, all);
 }
 

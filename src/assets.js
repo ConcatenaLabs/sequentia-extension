@@ -158,7 +158,7 @@ function _btcUsd() { for (const k of _BTC_KEYS) if (PRICES[k] > 0) return PRICES
 export function btcUsd() { return _btcUsd(); }
 // Every asset id this wallet can name, for the device's Lightning payment rates.
 export function knownAssetIds() {
-  return [POLICY_HEX, ...Object.keys(LABELS), ...Object.keys(REGISTRY_ASSETS), ...Object.keys(DEFAULT_ASSETS)];
+  return [...new Set([POLICY_HEX, ...Object.keys(LABELS), ...Object.keys(REGISTRY_ASSETS), ...Object.keys(DEFAULT_ASSETS)].filter(Boolean))];
 }
 export function priceFor(t) {
   if (!t) return null;

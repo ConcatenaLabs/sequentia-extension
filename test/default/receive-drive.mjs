@@ -51,7 +51,7 @@ function check(name, ok, detail) {
   if (!ok) failures++;
   return ok;
 }
-const USDX = '048c7943385563c3f74982760f88654a4acb1ecc0bd49803c2f52b304ee7ce11';
+const USDX = '2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de';
 const param = (c, k) => { const m = new RegExp('[?&]' + k + '=([^&]*)', 'i').exec(c); return m ? decodeURIComponent(m[1]) : null; };
 const addrOf = (c) => c.replace(/^bitcoin:/i, '').split('?')[0].toLowerCase();
 const LNADDR_BASE = process.env.LNADDR_BASE || 'https://sequentiatestnet.com/lsp';
