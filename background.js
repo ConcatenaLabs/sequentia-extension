@@ -105,7 +105,7 @@ chrome.runtime.onConnect.addListener((port) => {
           const result = await router.handleDappRequest(origin, m.method, m.params || {});
           try { port.postMessage({ __res: m.__req, ok: true, result }); } catch {}
         } catch (e) {
-          try { port.postMessage({ __res: m.__req, ok: false, error: String((e && e.message) ?? e) }); } catch {}
+          try { port.postMessage({ __res: m.__req, ok: false, error: String((e && e.message) ?? e), ...(e && e.code ? { code: e.code } : {}) }); } catch {}
         }
       })();
     });
@@ -1231,7 +1231,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sendResponse({ ok: false, error: 'unknown scope' });
     } catch (e) {
-      sendResponse({ ok: false, error: String((e && e.message) ?? e) });
+      sendResponse({ ok: false, error: String((e && e.message) ?? e), ...(e && e.code ? { code: e.code } : {}) });
     }
   })();
   return true;   // async response

@@ -320,6 +320,63 @@ with `message must be one line of text of at most 1000 characters`.
 `{ staker_pubkey }`: the wallet's staking key (derivation `m/2/0`), the key a
 stake is bonded to.
 
+### `getDelegationState()` — silent, requires connection and an unlocked wallet
+Reads the wallet's current staking delegation state, active bonded stake weight,
+and liquid on-chain `tSEQ` balance without prompting:
+```js
+{
+  stakerPubkey: '02…' | null,    // compressed 66-hex staking public key (m/2/0)
+  state: 'none' | 'in-pool' | 'waiting' | 'leaving' | 'unknown',
+  poolSigner: '02…' | null,      // current or pending pool signer key, if any
+  recordAtoms: '<atoms>',        // tSEQ atoms held in the delegation record ('0' when none)
+  recordTxid: '<txid>' | null,   // delegation record transaction id, if any
+  stakedAtoms: '<atoms>',        // active bonded tSEQ stake weight
+  liquidTseqAtoms: '<atoms>',    // liquid on-chain tSEQ balance
+  canJoin: true | false,
+  canMove: true | false,
+  canLeave: true | false,
+  pendingNotice: '<text>' | null // plain-words notice for waiting/rejoin/unread states
+}
+```
+All amounts are decimal atom strings. No private keys or seed material are ever
+returned.
+
+### `delegateToPool({ signer })` — approval per request
+Delegates the wallet's stake weight to the pool identified by `signer`, or
+atomically switches from the current pool to `signer` if already delegated to a
+different pool. Requires a prior `connect` and an unlocked wallet.
+
+- `signer` must be a 66-hex-character compressed secp256k1 public key (`02…` or
+  `03…`). Malformed values (or the wallet's own staking key) are rejected with
+  `INVALID_PARAMS` before any wallet work or approval window opens.
+- If the wallet is already delegated to `signer`, the request is rejected with
+  `ALREADY_DELEGATED` before any approval window opens.
+- The approval window always shows the requesting site origin, action
+  (`Join pool` or `Switch pool`), target pool key (and current pool key when
+  switching), delegation record atoms, max network fee, and — when switching —
+  a warning that unclaimed proportional pot rewards in the current pool are
+  forfeited on switch.
+- Only after explicit user approval does the wallet sign and broadcast the
+  delegation transaction, returning `{ txid, action: 'join' | 'move', poolSigner: signer }`.
+  Rejection drops the prepared review, broadcasts nothing, and rejects with
+  `the user rejected the request`.
+
+### `undelegatePool()` — approval per request
+Leaves the wallet's current staking pool, returning the delegation record's
+`tSEQ` (less the network fee) to the wallet while leaving staked `tSEQ` intact.
+Requires a prior `connect` and an unlocked wallet.
+
+- Rejected cleanly before any approval window opens if the wallet is not
+  currently in a pool (`NOT_DELEGATED`) or if another delegation step is
+  already waiting for confirmation.
+- The approval window always shows the requesting site origin, current pool key,
+  returned record atoms, max network fee, and a warning that unclaimed
+  proportional pot rewards are forfeited on leave.
+- Only after explicit user approval does the wallet sign and broadcast the
+  leave transaction, returning `{ txid, action: 'leave' }`. Rejection drops the
+  prepared review, broadcasts nothing, and rejects with
+  `the user rejected the request`.
+
 ### `getContractKey()` — silent, requires connection and an unlocked wallet
 `{ contract_key, path }`: the wallet's contract key, x-only hex, at
 `m/8383h/1h/0h/0/0`. It is the key a project puts on a capped sale's

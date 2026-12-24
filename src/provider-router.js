@@ -33,6 +33,8 @@ import { isAllowedDappOrigin } from './origin.js';
 import { prepareCoins as prepareCoinsFor, cancelPrepareCoins, sleep } from './prepare-coins.js';
 import { walletTag } from './mode.js';
 import { MOVE_WAIT_MS, KEEP_ON_CHAIN_MS } from './confidential-send.js';
+import * as staking from './staking.js';
+import { validatePoolSigner, formatDelegationState, delegateToPoolFlow, undelegatePoolFlow } from './staking-provider.js';
 
 // ---- pending approvals (src/approvals.js) ----
 import { originGone as approvalsOriginGone } from './approvals.js';
@@ -177,6 +179,7 @@ export async function handleDappRequest(origin, method, params = {}) {
         network: engine.getNetworkName(),
         methods: ['connect', 'getAccounts', 'getNetwork', 'getBalances', 'getAddress',
           'signPset', 'signMessage', 'signStakerMessage', 'getStakerPublicKey',
+          'getDelegationState', 'delegateToPool', 'undelegatePool',
           'broadcast', 'createInvoice', 'payInvoice',
           'getUtxos', 'prepareCoins', 'lnChannels', 'lnRequestInbound', 'dexFillOnchain', 'dexSwapLn', 'dexJobResult', 'dexMarketOrder', 'dexPlaceLimit', 'placeOrder', 'getOrders', 'cancelOrder', 'getBtcPublicKey', 'getBtcAddress', 'signBtcTaproot', 'prepareBtcSend',
           'openampGetIdentity', 'openampSignTagged', 'openampSignSpend', 'openampSignSupervision',
@@ -413,6 +416,68 @@ export async function handleDappRequest(origin, method, params = {}) {
     case 'getStakerPublicKey': {
       await requireUnlockedAndConnected(origin);
       return { staker_pubkey: engine.stakerPublicKey() };
+    }
+
+    case 'getDelegationState': {
+      await requireConnected(origin);
+      await requireUnlockedAndConnected(origin);
+      await engine.syncIfStale();
+      const [st, stakesInfo, b] = await Promise.all([
+        staking.stakingStateNow(),
+        staking.listStakes().catch(() => null),
+        engine.balances(),
+      ]);
+      const policy = engine.getPolicyHex();
+      const liquidTseqAtoms = String((b && b.seq && b.seq[policy]) || '0');
+      const stakedAtoms = String((stakesInfo && stakesInfo.counting) || '0');
+      return formatDelegationState({
+        stakerPubkey: engine.stakerPublicKey(),
+        stakingState: st,
+        stakedAtoms,
+        liquidTseqAtoms,
+      });
+    }
+
+    case 'delegateToPool': {
+      await requireConnected(origin);
+      const signer = validatePoolSigner(params && params.signer);
+      await ensureOpenOrThrow();
+      return await delegateToPoolFlow({
+        origin,
+        signer,
+        deps: {
+          getStakerPublicKey: () => engine.stakerPublicKey(),
+          stakingStateNow: () => staking.stakingStateNow(),
+          prepareJoinReview: (s) => staking.prepareJoinReview(s),
+          prepareSpendReview: (s) => staking.prepareSpendReview(s),
+          confirmRecordReview: async (id, shown) => {
+            await ensureOpenOrThrow();
+            return await staking.confirmRecordReview(id, shown);
+          },
+          dropRecordReview: (id) => staking.dropRecordReview(id),
+          requestApproval: (display, exec) => requestApproval(origin, 'delegateToPool', display, exec),
+          fmtAtoms,
+        },
+      });
+    }
+
+    case 'undelegatePool': {
+      await requireConnected(origin);
+      await ensureOpenOrThrow();
+      return await undelegatePoolFlow({
+        origin,
+        deps: {
+          stakingStateNow: () => staking.stakingStateNow(),
+          prepareSpendReview: (s) => staking.prepareSpendReview(s),
+          confirmRecordReview: async (id, shown) => {
+            await ensureOpenOrThrow();
+            return await staking.confirmRecordReview(id, shown);
+          },
+          dropRecordReview: (id) => staking.dropRecordReview(id),
+          requestApproval: (display, exec) => requestApproval(origin, 'undelegatePool', display, exec),
+          fmtAtoms,
+        },
+      });
     }
 
     case 'signStakerMessage': {

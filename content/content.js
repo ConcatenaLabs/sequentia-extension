@@ -30,7 +30,7 @@
         if (m.__res != null) {
           if (portPending.delete(m.__res)) {
             updatePinger();
-            window.postMessage({ [TAG]: 'res', id: m.__res, ok: !!m.ok, result: m.result, error: m.error }, window.location.origin);
+            window.postMessage({ [TAG]: 'res', id: m.__res, ok: !!m.ok, result: m.result, error: m.error, ...(m.code ? { code: m.code } : {}) }, window.location.origin);
           }
           return;
         }
@@ -59,7 +59,7 @@
         if (m.method === 'connect') ensureEventPort();
         window.postMessage({ [TAG]: 'res', id: m.id, ok: true, result: resp.result }, window.location.origin);
       } else {
-        window.postMessage({ [TAG]: 'res', id: m.id, ok: false, error: (resp && resp.error) || 'request failed' }, window.location.origin);
+        window.postMessage({ [TAG]: 'res', id: m.id, ok: false, error: (resp && resp.error) || 'request failed', ...(resp && resp.code ? { code: resp.code } : {}) }, window.location.origin);
       }
     });
   }
