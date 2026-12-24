@@ -34,6 +34,7 @@ import { chainGenesis } from './chain-genesis.js';
 import { servedPairs, supervisedAssets } from './leaf-profiles.js';
 import { toWire, fromWire } from './wire.js';
 import { makeRestrictedDeps } from './restricted-hook.js';
+import { makeOnchainDeps } from './onchain-hook.js';
 import { walletStopped, isWalletStopped, WALLET_STOPPED_CODE } from './wallet-stopped.js';
 
 // The engine's own key for a wallet's trade records (vendor/user-trade.js TRADES_KEY and its tag).
@@ -194,7 +195,11 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     vesting: (a) => vestingFor(ctx.vesting, a),
     prepare: () => { Promise.resolve(ask('prepare', {})).catch(() => {}); },
     get btc() { return ctx.ark ? arkBtc : null; },
-    onchain: null,
+    onchain: makeOnchainDeps({
+      ask: (method, params) => ask('onchain', { method, params }),
+      fetchFn,
+      depth: () => anchorDepth(info),
+    }),
     anchorDepth: () => anchorDepth(info),
     // A trade paid with money moved in counts the move's fee, followed here as in the popup.
     movedFees: createMoveLedger({ store: liveStore, tag: () => wallet.tag, now }).movedFees,

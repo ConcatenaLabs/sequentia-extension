@@ -28,10 +28,14 @@ import * as personalOrders from './leaf-orders.js';
 import * as personalResting from './leaf-resting.js';
 import * as lnCache from './ln-sum-cache.js';
 import { walletTag } from './mode.js';
+const activeWalletTag = () => walletTag();
 import * as engineMod from './engine.js';
 import { servedPairs, supervisedAssets } from './leaf-profiles.js';
 import { chainGenesis } from './chain-genesis.js';
 import { siteSide, keptSide, siteTag, keptRecords, sitesWithRecords, recordedElsewhere, reviewLeaves } from './site-context.js';
+import { makeOnchainDeps } from './onchain-hook.js';
+import { anchorDepth } from '../vendor/default-arca.js';
+import { walletStopped } from './wallet-stopped.js';
 
 // The kit wallet's own balances, for the figures.
 async function engineBalances() { const b = await engineMod.balances(); return { seq: b.seq, btc: b.btc }; }
@@ -41,15 +45,23 @@ const READ_TIMEOUT_MS = 20_000;
 const RELAY = BASE + '/seqob';
 
 // A synchronous store over chrome.storage, as the engine reads and writes it: loaded once,
-// each write kept in memory and saved in order.
-let mem = null, saving = Promise.resolve();
+// each write kept in memory and saved in order. `flushStore` awaits the latest write and
+// rejects if durable storage failed (used before broadcasting an on-chain fill).
+let mem = null, saving = Promise.resolve(), lastSave = Promise.resolve();
 async function store() {
   if (!mem) mem = (await stGet('local', STORE_KEY)) || {};
   return {
     getItem: (k) => (Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null),
-    setItem: (k, v) => { mem[k] = String(v); const snap = { ...mem }; saving = saving.then(() => stSet('local', STORE_KEY, snap)).catch(() => {}); },
+    setItem: (k, v) => {
+      mem[k] = String(v);
+      const snap = { ...mem };
+      const write = saving.then(() => stSet('local', STORE_KEY, snap));
+      lastSave = write;
+      saving = write.catch(() => {});
+    },
   };
 }
+const flushStore = () => lastSave;
 
 async function fetchJson(url, init) {
   const r = await fetch(url, init ? { ...init, headers: { 'content-type': 'application/json' } } : { cache: 'no-store', signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
@@ -69,7 +81,9 @@ async function relayPairBook(base, quote) {
   return [...a, ...b].filter((o) => { const k = (o.maker_pubkey || '') + ':' + (o.offer_id || ''); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-let pairs = null, pairsAt = 0, genesis = null, arkUp = false, sup = [], supAt = 0;
+let pairs = null, pairsAt = 0, genesis = null, arkUp = false, sup = [], supAt = 0, leafInfo = null;
+let onchainHandler = null;
+export function setOnchain(fn) { onchainHandler = typeof fn === 'function' ? fn : null; }
 export const arkBtcFor = (tag) => new Proxy({}, {
   get: (_, method) => async (arg) => {
     const guard = walletGuard(walletGeneration());
@@ -93,6 +107,7 @@ let base = null;             // { st, tag }
 // for the records kept before).
 function makeTrades(st, walletTag, tag, side) {
   const arkBtc = arkBtcFor(walletTag);
+  let onchainDeps = null, onchainDepsFor = null;
   const engine = createEngine({
     leaves: side.leaves,
     fetchJson,
@@ -111,11 +126,27 @@ function makeTrades(st, walletTag, tag, side) {
       if (!pairs || Date.now() - pairsAt > 300_000) { try { pairs = await (await fetch(USER_PAIRS_URL, { cache: 'no-store' })).json(); pairsAt = Date.now(); } catch { pairs = pairs || { chains: {} }; } }
       if (!genesis) genesis = await chainGenesis({ esplora: ESPLORA, info: () => leaves.runAny('info') });
       // Which assets the operator supervises, read behind the quote (never in its way) and kept.
-      if (Date.now() - supAt > 300_000) { supAt = Date.now(); leaves.runAny('info').then((i) => { sup = supervisedAssets(i); }, () => { supAt = 0; }); }
+      if (Date.now() - supAt > 300_000) { supAt = Date.now(); leaves.runAny('info').then((i) => { leafInfo = i; sup = supervisedAssets(i); }, () => { supAt = 0; }); }
       return { pairs: servedPairs(pairs, sup), genesis };
     },
     get btc() { return arkUp ? arkBtc : null; },
-    onchain: null,
+    get onchain() {
+      if (!onchainHandler) return null;
+      if (onchainDepsFor !== onchainHandler) {
+        const handler = onchainHandler;
+        onchainDepsFor = handler;
+        onchainDeps = makeOnchainDeps({
+          ask: async (method, params) => {
+            const generation = walletGeneration();
+            if (walletTag !== ((await activeWalletTag()) || 'default')) throw walletStopped();
+            return await handler(method, params, walletGuard(generation));
+          },
+          flush: flushStore,
+          depth: () => anchorDepth(leafInfo),
+        });
+      }
+      return onchainDeps;
+    },
     // What the wallet shows it holds of an asset, so one held but not payable yet reads as not
     // ready, never as none; and a sync of the leaf host at once, which boards coins on the chain.
     held: async (a) => {
@@ -140,7 +171,7 @@ function makeTrades(st, walletTag, tag, side) {
   return { side, engine, orders };
 }
 // Another wallet opened (or this one removed): its records are another's.
-export async function reset() { sites.clear(); kept = undefined; owners.clear(); base = null; mem = null; genesis = null; sup = []; supAt = 0; }
+export async function reset() { sites.clear(); kept = undefined; owners.clear(); base = null; mem = null; lastSave = Promise.resolve(); genesis = null; sup = []; supAt = 0; leafInfo = null; }
 
 async function fresh() {
   const tag = (await walletTag()) || 'default';
@@ -218,6 +249,7 @@ export async function confirmCancel(id) {
 // those kept before.
 export async function follow() {
   const b = await fresh();
+  if (!leafInfo) { try { leafInfo = await leaves.runAny('info'); } catch {} }
   for (const origin of sitesWithRecords(Object.keys(mem || {}), b.tag)) await forSite(origin);
   const k = await keptTrades();
   for (const s of [...sites.values(), ...(k ? [k] : [])]) await s.orders.follow().catch(() => {});

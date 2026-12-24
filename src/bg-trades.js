@@ -88,6 +88,7 @@ export function makeConductor(io) {
       case 'leaf': return await io.leaf(String(m.command), m.args || {}, { tag: w.tag, guard });
       case 'ark': return await io.ark(String(m.method), m.args, { tag: w.tag, guard });
       case 'restricted': return await io.restricted(String(m.method), m.params || {}, { tag: w.tag, guard });
+      case 'onchain': return await io.onchain(String(m.method), m.params || {}, { tag: w.tag, guard });
       case 'context': return await io.context(Array.isArray(m.assets) ? m.assets.map(String) : []);
       case 'btcAtAddress': return String(await io.btcAtAddress());
       case 'btcMove': if (!guard()) throw walletStopped(); await io.btcMove(String(m.sats), { tag: w.tag, generation: w.token, guard }); return true;
