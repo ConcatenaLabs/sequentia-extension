@@ -17,6 +17,8 @@ const TITLES = {
   unlock: 'Unlock your wallet',
   signMessage: 'Sign a message?',
   signStakerMessage: 'Sign a message with your staking key?',
+  delegateToPool: 'Delegate your stake to a pool?',
+  undelegatePool: 'Leave your staking pool?',
   signPset: 'Sign a transaction?',
   createInvoice: 'Create a Lightning invoice?',
   payInvoice: 'Pay a Lightning invoice?',
