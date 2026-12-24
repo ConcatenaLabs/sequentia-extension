@@ -500,10 +500,10 @@ test('hold-mode BTC buy: desk-cancel recovery returns trade cleanly in backgroun
   await W.popup.confirm(q.choice, q.ticket);
   await W.closePopup();
 
-  // Desk cancels hold -> Bark fails back HTLC -> payStatus reports 'none' and desk says 'cancelled'.
+  // Desk cancels hold -> Bark fails back HTLC -> payStatus reports 'none' and desk says 'void'.
   W.bark.holds = false;
   W.bark.paid = false;
-  deskState = 'cancelled';
+  deskState = 'void';
   const r = await W.sw.kick('popup-closed');
   await W.drain();
   assert.equal(r.why, 'done');
