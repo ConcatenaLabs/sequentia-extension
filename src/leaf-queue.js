@@ -145,7 +145,16 @@ export function createQueue({ send, now = () => Date.now(), hungAfter = () => 10
       if (prio !== UPKEEP) dropAfterMs = null;
       return new Promise((ok, no) => {
         const key = share ? op + '\n' + JSON.stringify(args) : null;
-        const same = key && waiting.find((w) => w.key === key && w.prio === prio);
+        // Share only with an identical waiting read at the same priority that has no intervening
+        // non-shared command (write) queued after it at this priority or higher.
+        let same = null;
+        if (key) {
+          for (let i = waiting.length - 1; i >= 0; i--) {
+            const w = waiting[i];
+            if (w.prio >= prio && !w.key) break;
+            if (w.key === key && w.prio === prio) { same = w; break; }
+          }
+        }
         if (same) {
           counts.shared++;
           same.subs.push({ ok, no });

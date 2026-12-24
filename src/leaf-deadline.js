@@ -8,7 +8,7 @@ const READS = new Set([
   'exit_quote', 'send_quote', 'take_quote', 'order_quote', 'plans', 'claims', 'distributions',
   'settle_quote', 'order_fill_resting_quote', 'offboard_quote',
   'lightning_pay_quote', 'lightning_receive_quote', 'lightning_payments',
-  'lightning_receives',
+  'lightning_receives', 'lightning_receive_ready', 'locks', 'lock_ready', 'coin_places',
 ]);
 export function isReadOnly(op, args = {}) {
   return op === 'run' && READS.has(args.command);

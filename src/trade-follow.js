@@ -122,6 +122,7 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     if (init) await ask('check', {});
     const r = await fetchFn(url, init ? { ...init, headers: { 'content-type': 'application/json' } } : { cache: 'no-store', signal: timeout() });
     const j = await r.json().catch(() => ({}));
+    if (init) await ask('check', {});
     if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
     return j;
   }
@@ -148,6 +149,13 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     ctx = { ark: !!(c && c.ark), held: (c && c.held) || {}, vesting: (c && Array.isArray(c.vesting)) ? c.vesting : [], prices: (c && c.prices) || {}, restricted: (c && c.restricted) || {} };
     try { sup = supervisedAssets(await leafInfo()); } catch (e) { if (isWalletStopped(e)) throw e; }
   }
+  // Writes from a pass are gated on its live signal: once stopped (lock, wallet switch, SW restart)
+  // an unwinding engine step cannot overwrite persisted trade records.
+  const liveStore = {
+    getItem: (k) => store.getItem(k),
+    setItem: (k, v) => { if (passSignal.aborted) throw walletStopped(); store.setItem(k, v); },
+    removeItem: (k) => { if (passSignal.aborted) throw walletStopped(); if (typeof store.removeItem === 'function') store.removeItem(k); },
+  };
   // The trade's BTC is paid and received on the Bitcoin ark (BigInt crosses as { $big }).
   const arkBtc = new Proxy({}, { get: (_, method) => async (arg) => fromWire(await ask('ark', { method: String(method), args: toWire(arg) })) });
   const deps = {
@@ -189,8 +197,8 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     onchain: null,
     anchorDepth: () => anchorDepth(info),
     // A trade paid with money moved in counts the move's fee, followed here as in the popup.
-    movedFees: createMoveLedger({ store, tag: () => wallet.tag, now }).movedFees,
-    store, tag: () => wallet.tag,
+    movedFees: createMoveLedger({ store: liveStore, tag: () => wallet.tag, now }).movedFees,
+    store: liveStore, tag: () => wallet.tag,
     now, log,
   };
   // A restricted asset's trade followed here goes on as in the popup, its wallet side asked of the
@@ -235,7 +243,7 @@ export function makeFollower({ createEngine, ask, depsOf, locks, now = () => Dat
   function bound(wallet) {
     if (cur && (cur.wallet.tag !== wallet.tag || cur.wallet.token !== wallet.token)) { cur.alive = false; cur.controller?.abort(); cur = null; }
     if (cur) return cur;
-    const b = { wallet: { tag: String(wallet.tag), token: String(wallet.token) }, alive: true, engine: null, refresh: null };
+    const b = { wallet: { tag: String(wallet.tag), token: String(wallet.token) }, alive: true, controller: new AbortController(), engine: null, refresh: null };
     const live = () => b.alive && cur === b;
     // Nothing is asked for a wallet let go of, and the first refusal for a stopped wallet lets go of it.
     const askFor = async (op, payload) => {
@@ -244,6 +252,7 @@ export function makeFollower({ createEngine, ask, depsOf, locks, now = () => Dat
     };
     const made = depsOf(b.wallet, askFor);
     b.setSignal = made.setSignal || (() => {});
+    b.setSignal(b.controller.signal);
     b.engine = createEngine(made.deps);
     b.refresh = made.refresh || (async () => {});
     b.live = live;
@@ -260,34 +269,30 @@ export function makeFollower({ createEngine, ask, depsOf, locks, now = () => Dat
     const openNow = () => b.engine.records().filter((r) => tradeNeedsFollow(r, now()));
     const res = await locks.request(name, { ifAvailable: true }, async (lock) => {
       if (!lock) return null;
-      const controller = new AbortController();
-      b.controller = controller;
-      b.setSignal(controller.signal);
+      const { signal } = b.controller;
+      const open = openNow();
+      if (!open.length) return { ran: true, why: 'done', moved: 0 };
+      if (!b.live()) return { ran: true, why: 'stopped', moved: 0 };
       try {
-        const open = openNow();
-        if (!open.length) return { ran: true, why: 'done', moved: 0 };
-        if (!b.live()) return { ran: true, why: 'stopped', moved: 0 };
-        try {
-          const assets = ['BTC'];
-          for (const r of open) if (r.ticket) assets.push(r.ticket.payAsset, r.ticket.receiveAsset);
-          await abortable(() => b.refresh(assets.filter(Boolean)), controller.signal);
-        } catch (e) {
-          if (isWalletStopped(e)) return { ran: true, why: 'stopped', moved: 0 };
-          log('[trades] context not read:', e && e.message);
+        const assets = ['BTC'];
+        for (const r of open) if (r.ticket) assets.push(r.ticket.payAsset, r.ticket.receiveAsset);
+        await abortable(() => b.refresh(assets.filter(Boolean)), signal);
+      } catch (e) {
+        if (isWalletStopped(e)) return { ran: true, why: 'stopped', moved: 0 };
+        log('[trades] context not read:', e && e.message);
+      }
+      let moved = 0;
+      for (const id of open.map((r) => r.id)) {
+        if (!b.live()) return { ran: true, why: 'stopped', moved };
+        if (await waits(locks, name)) return { ran: true, why: 'yielded', moved };
+        const rec = b.engine.records().find((x) => x.id === id);
+        if (!rec || !tradeNeedsFollow(rec, now())) continue;
+        try { await abortable(() => b.engine.advance(rec), signal); moved++; } catch (e) {
+          if (isWalletStopped(e) || !b.live()) return { ran: true, why: 'stopped', moved };
+          log('[trades] not moved on:', id, e && e.message);
         }
-        let moved = 0;
-        for (const id of open.map((r) => r.id)) {
-          if (!b.live()) return { ran: true, why: 'stopped', moved };
-          if (await waits(locks, name)) return { ran: true, why: 'yielded', moved };
-          const rec = b.engine.records().find((x) => x.id === id);
-          if (!rec || !tradeNeedsFollow(rec, now())) continue;
-          try { await abortable(() => b.engine.advance(rec), controller.signal); moved++; } catch (e) {
-            if (isWalletStopped(e) || !b.live()) return { ran: true, why: 'stopped', moved };
-            log('[trades] not moved on:', id, e && e.message);
-          }
-        }
-        return { ran: true, why: b.live() ? 'done' : 'stopped', moved };
-      } finally { controller.abort(); }
+      }
+      return { ran: true, why: b.live() ? 'done' : 'stopped', moved };
     });
     const open = openNow();
     return { ...(res || { ran: false, why: 'held', moved: 0 }), open: open.length, fast: followFast(open, now()) };

@@ -22,6 +22,8 @@ import * as A from './assets.js';
 import * as dm from './default-mode.js';
 import { BASE, ESPLORA, USER_PAIRS_URL, LEAF_MAKERS } from './config.js';
 import { stGet, stSet, fmtAtoms } from './util.js';
+import { toWire, fromWire } from './wire.js';
+import { walletGeneration, walletGuard } from './wallet-lifecycle.js';
 import * as personalOrders from './leaf-orders.js';
 import * as personalResting from './leaf-resting.js';
 import * as lnCache from './ln-sum-cache.js';
@@ -68,7 +70,12 @@ async function relayPairBook(base, quote) {
 }
 
 let pairs = null, pairsAt = 0, genesis = null, arkUp = false, sup = [], supAt = 0;
-const arkBtc = new Proxy({}, { get: (_, method) => (arg) => dm.arkLightning(String(method), arg) });
+export const arkBtcFor = (tag) => new Proxy({}, {
+  get: (_, method) => async (arg) => {
+    const guard = walletGuard(walletGeneration());
+    return fromWire(await dm.arkLightning(String(method), toWire(arg), { tag, guard }));
+  },
+});
 
 // One trade engine and one order review for each site, each over its own records and asking the
 // leaf library through its own side (src/site-context.js): what one site's engine asks is that site's
@@ -85,6 +92,7 @@ let base = null;             // { st, tag }
 // `walletTag`: the wallet's tag; `tag`: this engine's and review's (the site's, or the wallet's alone
 // for the records kept before).
 function makeTrades(st, walletTag, tag, side) {
+  const arkBtc = arkBtcFor(walletTag);
   const engine = createEngine({
     leaves: side.leaves,
     fetchJson,
