@@ -432,11 +432,12 @@ issuance, and a DEX trading UI.
 
 ## Security model
 
-- The mnemonic is stored AES-256-GCM-encrypted under a password
-  (PBKDF2-SHA256, 310k iterations) in `chrome.storage.local`; while unlocked
-  the plaintext lives only in `chrome.storage.session` (memory-backed,
-  extension-only, cleared when the browser exits). Auto-lock defaults to
-  30 minutes.
+- The mnemonic and the leaf wallet's node RPC password are stored
+  AES-256-GCM-encrypted under the user's password (PBKDF2-SHA256, 310k
+  iterations) in `chrome.storage.local`; while unlocked the plaintext values
+  and derived key live only in `chrome.storage.session` (memory-backed,
+  extension-only, cleared when the browser exits or the wallet locks).
+  Auto-lock defaults to 30 minutes.
 - Sites never see the seed and cannot sign anything themselves; every
   signature request opens an approval window showing the decoded effect.
 - OpenAMP transfers recompute every sighash locally from explorer-resolved

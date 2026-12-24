@@ -961,6 +961,8 @@ async function renderLeaves() {
   if (!st.joined) return;
   $('leafOperator').textContent = st.operator || '';
   $('leafServerShown').textContent = 'Server ' + (st.server || '') + ' · node ' + (st.nodeUrl || '');
+  $('leafNodePasswordState').textContent = st.hasNodePassword ? 'saved' : 'not set';
+  $('btnLeafNodePasswordClear').classList.toggle('hide', !st.hasNodePassword);
   const box = $('leafBalances'); box.innerHTML = '';
   const arca = (st.balance && st.balance.arca) || {};
   const ids = Object.keys(arca);
@@ -1170,14 +1172,32 @@ $('btnLeafJoin').onclick = async () => {
   const v = (id) => $(id).value.trim();
   const cfg = { server: v('leafServer'), node_url: v('leafNodeUrl') };
   if (v('leafNodeUser')) cfg.node_user = v('leafNodeUser');
-  if (v('leafNodePassword')) cfg.node_password = v('leafNodePassword');
+  if ($('leafNodePassword').value) cfg.node_password = $('leafNodePassword').value;
   if (v('leafDelay')) cfg.exit_delay_units = v('leafDelay');
   if (v('leafMinDelay')) cfg.min_exit_delay_units = v('leafMinDelay');
   $('btnLeafJoin').disabled = true;
   $('leafStatus').className = 'status'; $('leafStatus').textContent = 'Joining…';
-  try { await rpc('leaves.join', cfg); await renderLeaves(); }
+  try { await rpc('leaves.join', cfg); $('leafNodePassword').value = ''; await renderLeaves(); }
   catch (e) { $('leafStatus').className = 'status err'; $('leafStatus').textContent = e.message; }
   finally { $('btnLeafJoin').disabled = false; }
+};
+$('btnLeafNodePasswordSave').onclick = async () => {
+  const pw = $('leafNodePasswordEdit').value;
+  if (!pw) { $('leafStatus').className = 'status err'; $('leafStatus').textContent = 'Enter a node password, or clear the saved password.'; return; }
+  $('btnLeafNodePasswordSave').disabled = true;
+  $('btnLeafNodePasswordClear').disabled = true;
+  $('leafStatus').className = 'status'; $('leafStatus').textContent = 'Saving…';
+  try { await rpc('leaves.setNodePassword', { password: pw }); $('leafNodePasswordEdit').value = ''; $('leafStatus').textContent = ''; await renderLeaves(); }
+  catch (e) { await renderLeaves().catch(() => {}); $('leafStatus').className = 'status err'; $('leafStatus').textContent = e.message; }
+  finally { $('btnLeafNodePasswordSave').disabled = false; $('btnLeafNodePasswordClear').disabled = false; }
+};
+$('btnLeafNodePasswordClear').onclick = async () => {
+  $('btnLeafNodePasswordSave').disabled = true;
+  $('btnLeafNodePasswordClear').disabled = true;
+  $('leafStatus').className = 'status'; $('leafStatus').textContent = 'Clearing…';
+  try { await rpc('leaves.setNodePassword', { password: '' }); $('leafNodePasswordEdit').value = ''; $('leafStatus').textContent = ''; await renderLeaves(); }
+  catch (e) { await renderLeaves().catch(() => {}); $('leafStatus').className = 'status err'; $('leafStatus').textContent = e.message; }
+  finally { $('btnLeafNodePasswordSave').disabled = false; $('btnLeafNodePasswordClear').disabled = false; }
 };
 $('btnLeafSync').onclick = async () => {
   $('btnLeafSync').disabled = true;

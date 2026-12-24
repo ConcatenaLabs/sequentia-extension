@@ -348,7 +348,7 @@
           <label class="sub">Operator server URL</label><input id="leafServer" placeholder="https://…/operator">
           <label class="sub">Node JSON-RPC URL</label><input id="leafNodeUrl" placeholder="https://…/node">
           <label class="sub">Node user (if it asks for one)</label><input id="leafNodeUser">
-          <label class="sub">Node password (kept in this browser's extension storage)</label><input id="leafNodePassword" type="password">
+          <label class="sub">Node password (encrypted in this browser's vault)</label><input id="leafNodePassword" type="password">
           <label class="sub">Exit delay, in 512-second units (blank: the library's)</label><input id="leafDelay" inputmode="numeric">
           <label class="sub">Smallest exit delay accepted from a payer (blank: the library's)</label><input id="leafMinDelay" inputmode="numeric">
           <button id="btnLeafJoin" class="tiny" style="margin-top:8px">Join</button>
@@ -360,6 +360,14 @@
           <div id="leafBalances"></div>
           <div id="leafSchedule" class="sub"></div>
           <button id="btnLeafSync" class="ghost tiny" style="margin-top:8px">Sync now</button>
+          <div id="leafNodePasswordBox" style="margin-top:12px">
+            <label class="sub">Node password (encrypted in this browser's vault; <span id="leafNodePasswordState">not set</span>)</label>
+            <input id="leafNodePasswordEdit" type="password" placeholder="Node password">
+            <div class="row" style="margin-top:6px">
+              <button id="btnLeafNodePasswordSave" class="ghost tiny">Save password</button>
+              <button id="btnLeafNodePasswordClear" class="ghost tiny hide">Clear password</button>
+            </div>
+          </div>
           <div id="leafCare" style="margin-top:12px">
             <h2>Kept by itself: claims and refresh plans</h2>
             <p class="sub">After a sync, at most every ten minutes and once when the wallet opens, in either mode, the wallet takes up every claim named for one of its addresses, signs a refresh plan for every leaf of a round (so a closed wallet keeps it across its expiry, whenever it closes), and cancels the plan of a leaf that moved. A leaf received or boarded out of round is free to pay, and is sent into a round's refresh once that refresh could run within ten days. A planned leaf is paid out of round by no wallet: a payment the unplanned leaves cannot cover gives the planned leaves it needs up in the next round and is made once that round is final, by itself. Release does that for one plan now.</p>

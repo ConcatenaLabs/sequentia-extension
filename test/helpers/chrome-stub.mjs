@@ -4,13 +4,14 @@ const areas = { local: new Map(), session: new Map() };
 function mkArea(map) {
   return {
     async get(key) {
-      if (typeof key === 'string') return map.has(key) ? { [key]: map.get(key) } : {};
+      if (key == null) return structuredClone(Object.fromEntries(map.entries()));
+      if (typeof key === 'string') return map.has(key) ? { [key]: structuredClone(map.get(key)) } : {};
       const out = {};
-      for (const k of key) if (map.has(k)) out[k] = map.get(k);
+      for (const k of key) if (map.has(k)) out[k] = structuredClone(map.get(k));
       return out;
     },
     async set(obj) { for (const [k, v] of Object.entries(obj)) map.set(k, structuredClone(v)); },
-    async remove(key) { map.delete(key); },
+    async remove(key) { for (const k of [].concat(key)) map.delete(k); },
   };
 }
 
