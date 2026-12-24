@@ -124,7 +124,7 @@ export function backgroundDeps(wallet, { ask, store, fetchFn = (...a) => fetch(.
     const r = await fetchFn(url, init ? { ...init, headers: { 'content-type': 'application/json' } } : { cache: 'no-store', signal: timeout() });
     const j = await r.json().catch(() => ({}));
     if (init) await ask('check', {});
-    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    if (!r.ok) { const e = new Error(j?.error || ('HTTP ' + r.status)); e.status = r.status; e.body = j; throw e; }
     return j;
   }
   async function relayPairBook(base, quote) {

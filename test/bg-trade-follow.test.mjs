@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import './helpers/chrome-stub.mjs';
-import { createEngine, MAKER_COMPLETE_MS, forbiddenIn, spentElsewhere } from '../vendor/user-trade.js';
+import { createEngine, MAKER_COMPLETE_MS, forbiddenIn, spentElsewhere, acceptRefusalGone } from '../vendor/user-trade.js';
 import { FOLLOW_SLOW_MS } from '../vendor/user-composer.js';
 import { makeFollower, backgroundDeps, holdFollow, popupEngine, askThrough, followLock, tradesKey, FOLLOW_FAST_MS } from '../src/trade-follow.js';
 import { makeConductor, answerWire, PASS_FAST_MS, PASS_SLOW_MS } from '../src/bg-trades.js';
@@ -900,4 +900,25 @@ test('popup recovery refreshes the same unlocked wallet and rebuilds its compose
   const popup = read('popup/popup.js');
   assert.match(popup, /if \(isWalletStopped\(e\)\) recoverWallet\(\)/);
   assert.match(popup, /if \(msg\?\.scope === 'wallet-lifecycle'\) recoverWallet\(\)/);
+});
+
+test('trade fetchJson wrappers preserve HTTP status and JSON body for terminal accept refusals', async () => {
+  const body = { error: 'coin deadbeef01 is live now, not held for the swap', code: 'not_held', swap: 's1', coin: 'deadbeef01' };
+  const { deps } = backgroundDeps(
+    { tag: 'A', server: 'https://op.example' },
+    { ask: async () => ({}), store: memStore(), fetchFn: async () => ({ ok: false, status: 409, json: async () => body }) },
+  );
+  let err = null;
+  try { await deps.fetchJson(MAKER + '/v1/accept', { method: 'POST', body: JSON.stringify({ swap: 's1', accept: {} }) }); } catch (e) { err = e; }
+  assert.ok(err, 'HTTP 409 throws');
+  assert.equal(err.status, 409);
+  assert.deepEqual(err.body, body);
+  const gone = acceptRefusalGone(err, 's1');
+  assert.ok(gone && gone.gone === true && gone.code === 'not_held' && gone.coin === 'deadbeef01');
+
+  // Verify popup/popup.js and src/site-trade.js fetchJson wrappers attach e.status and e.body too.
+  for (const file of ['popup/popup.js', 'src/site-trade.js']) {
+    const src = read(file);
+    assert.match(src, /if \(!r\.ok\) \{ const e = new Error\(j\?\.error \|\| \('HTTP ' \+ r\.status\)\); e\.status = r\.status; e\.body = j; throw e; \}/, `${file} preserves status and body`);
+  }
 });
