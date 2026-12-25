@@ -922,3 +922,61 @@ test('trade fetchJson wrappers preserve HTTP status and JSON body for terminal a
     assert.match(src, /if \(!r\.ok\) \{ const e = new Error\(j\?\.error \|\| \('HTTP ' \+ r\.status\)\); e\.status = r\.status; e\.body = j; throw e; \}/, `${file} preserves status and body`);
   }
 });
+
+test('background trade follower classifies 409 margin refusals as terminal gone and fails closed on gone: false / sending / swap mismatch', async () => {
+  const fetchErr = async (body, status = 409) => {
+    const { deps } = backgroundDeps(
+      { tag: 'A', server: 'https://op.example' },
+      { ask: async () => ({}), store: memStore(), fetchFn: async () => ({ ok: false, status, json: async () => body }) },
+    );
+    try { await deps.fetchJson(MAKER + '/v1/accept', { method: 'POST', body: JSON.stringify({ swap: 's1', accept: {} }) }); } catch (e) { return e; }
+    throw new Error('expected HTTP error');
+  };
+
+  // Structured margin refusal code (error text intentionally does not match TERMINAL_MARGIN_RE).
+  const marginCode = acceptRefusalGone(await fetchErr({ error: 'offer rejected due to fee floor', code: 'margin', kind: 'refused', status: 422, swap: 's1' }), 's1');
+  assert.ok(marginCode && marginCode.gone === true && marginCode.code === 'margin' && marginCode.swap === 's1');
+
+  // Unstructured local top-up margin refusal message on HTTP 409.
+  const topUpMsg = `the acceptance takes 10 of asset ${AA} out of what the offer gives into the margin, and pays from one coin, which the offer's margin covers`;
+  const marginMsg = acceptRefusalGone(await fetchErr({ error: topUpMsg, kind: 'refused' }), 's1');
+  assert.ok(marginMsg && marginMsg.gone === true && marginMsg.code === 'margin');
+
+  // Uncertainty precedence and fail-closed guards.
+  assert.equal(acceptRefusalGone(await fetchErr({ error: '422 margin', code: 'margin', gone: false, swap: 's1' }), 's1'), null);
+  assert.equal(acceptRefusalGone(await fetchErr({ error: 'coin deadbeef01 is sending now, not held for the swap', gone: true, code: 'not_held', swap: 's1' }), 's1'), null);
+  assert.equal(acceptRefusalGone(await fetchErr({ error: '422 margin', code: 'margin', gone: true, swap: 'other' }), 's1'), null);
+
+  // End-to-end through the background follower: a 409 margin refusal cancels immediately and leaves sent
+  // (repricing immediately with no alternate maker returns the trade), while an explicit gone: false 409
+  // keeps the trade in sent without calling swap_cancel.
+  const W = world();
+  const baseFetch = W.fetch;
+  const seenAccepts = [];
+  W.libs.wA.swaps.set('s1', { swap: 's1', state: 'accepted' });
+  W.libs.wA.swaps.set('s2', { swap: 's2', state: 'accepted' });
+  W.fetch = async (url, init, by) => {
+    if (url === MAKER + '/v1/accept') {
+      const b = JSON.parse(init.body);
+      seenAccepts.push(b.swap);
+      if (b.swap === 's1') return { ok: false, status: 409, json: async () => ({ error: 'offer rejected due to fee floor', code: 'margin', swap: 's1' }) };
+      if (b.swap === 's2') return { ok: false, status: 409, json: async () => ({ error: '422 margin', code: 'margin', gone: false, swap: 's2' }) };
+    }
+    if (url.endsWith('/v1/quotes')) return { ok: true, status: 200, json: async () => ({ quotes: [] }) };
+    return baseFetch(url, init, by);
+  };
+  const nowMs = Date.now();
+  W.put('wA', [makerTrade('t1', 's1', { sentAt: nowMs - 1000 }), makerTrade('t2', 's2', { sentAt: nowMs - 1000 })]);
+  await W.sw.kick('boot');
+  assert.deepEqual(seenAccepts, ['s1', 's2'], 'both accept fixtures received their 409 refusal responses');
+  const t1 = W.rec('t1');
+  const t2 = W.rec('t2');
+  assert.equal(t1.state, 'returned', '409 margin refusal immediately cancels and exits sent via advanceGone');
+  assert.equal(t1.gave?.[0]?.swap, 's1');
+  assert.equal(t1.gave?.[0]?.why, 'offer rejected due to fee floor');
+  assert.equal(W.libs.wA.swaps.get('s1').state, 'cancelled');
+  assert.equal(t2.state, 'sent', 'explicit gone: false stays in sent without cancelling');
+  assert.equal(t2.gave, undefined);
+  assert.equal(W.libs.wA.swaps.get('s2').state, 'accepted');
+  await W.sw.stop();
+});
