@@ -30,6 +30,7 @@
 import * as wasmMod from '../pkg/lwk_wasm.js';
 import * as seqob from '../vendor/seqob.js';
 import { settleFill, planFillFromMatched, planPlaceOrder, postExisting, planRefund, orderFromCovenantTerms } from '../vendor/covenant-order.js';
+import { verifyAgainstSPK, deriveTaptreeForSpk } from '../vendor/covenant.js';
 import { makerPayout, revHexStr } from '../vendor/covenant-fill-host.js';
 import { orderExpiryTime, lockState } from '../vendor/covenant-flow.js';
 import { secp256k1 } from '../vendor/btc.js';
@@ -147,6 +148,7 @@ async function withChainAmounts(offers) {
       if (sp && sp.spent) return null;
       const out = await outputOf(ct.covenant_txid, vout);
       if (!out || out.value == null || String(out.asset || '').toLowerCase() !== String(o.offer_asset).toLowerCase()) return null;
+      verifyAgainstSPK(orderFromCovenantTerms(ct), out.scriptPubKey, true);
       return { ...o, offer_amount: String(out.value), _spk: out.scriptPubKey };
     } catch { return null; }
   }));
@@ -218,13 +220,15 @@ async function prepareChain(origin, { type, base, quote, side, amount, price, op
   const covs = all.filter((o) => P.covenantQuote(o, receive, payAsset));
   // An order resting in the joined operator's tree, when it is where the best price
   // is, is filled from leaves: no on-chain coin moves.
-  const leaf = await prepareResting(origin, { type, base, quote, side, amount, price, all, covs, receive, payAsset });
+  // Verify resting covenant outputs on-chain before comparing against operator-tree offers
+  // or walking the book so spent or pre-upgrade covenants cannot skew pricing.
+  const offers = await withChainAmounts(covs);
+  const leaf = await prepareResting(origin, { type, base, quote, side, amount, price, all, covs: offers, receive, payAsset });
   if (leaf && opts.postOnly) throw new Error(WOULD_TRADE);
   if (leaf) return leaf;
   // Coins are chosen from a scan begun now: one begun before the wallet's last trade
   // landed can still show a coin that trade spent.
   await engine.syncFresh();
-  const offers = await withChainAmounts(covs);
   const plan = P.planTrade({ offers, base, quote, side, amount, price, basePrecision: prec(base) });
   if (opts.postOnly && plan.slices.length) throw new Error(WOULD_TRADE);
   const rest = type === 'limit' && opts.rest
@@ -533,6 +537,25 @@ export function progressOrders() {
         Object.assign(rec, at);
       }
       if (!R.postDue(rec)) continue;
+      if (rec.spk) {
+        let isLegacy = false;
+        try {
+          const payout = makerPayout(engine.getSigner(), engine.getNetwork(), rec.maker_index);
+          const checkOrder = {
+            assetA: revHexStr(rec.sell), assetB: revHexStr(rec.want), rateNum: big(rec.rate_num), rateDen: big(rec.rate_den),
+            minLot: big(rec.min_lot), expiryLocktime: rec.expiry,
+            makerProg: payout.program, makerVer: 1, makerX: payout.internalKey,
+          };
+          isLegacy = !!deriveTaptreeForSpk(checkOrder, rec.spk, true).legacyFillLeaf;
+        } catch { /* let postExisting report any unexpected script mismatch */ }
+        if (isLegacy) {
+          const note = 'placed before the upgrade; can be taken back from ' + whenLine(rec.expiry);
+          if (rec.post_error !== note) {
+            try { await R.updateOrder(rec.id, { post_error: note }); } catch { /* retry next pass */ }
+          }
+          continue;
+        }
+      }
       try {
         const priv = await orderKey(rec.id);
         seqob.setSeqobBase(RELAY);
@@ -719,7 +742,7 @@ export async function prepareCancel(origin, params) {
       makerProg: payout.program, makerVer: 1,
       makerX: payout.internalKey,
     };
-    const recipe = { ...planRefund(order, { txid, vout: Number(vout), locked: prog.holds }), covenantAsset: rec.sell, makerKeyPath: rec.maker_path };
+    const recipe = { ...planRefund(order, { txid, vout: Number(vout), locked: prog.holds, ...(rec.spk ? { spkHex: rec.spk } : {}) }), covenantAsset: rec.sell, makerKeyPath: rec.maker_path };
     const refundTxid = await engine.withWollet(async () => {
       if (!engine.getWollet() || engine.getWalletGen() !== gen) throw new Error('the wallet was locked or switched');
       const transparent = engine.rawAddress(false).toString();
