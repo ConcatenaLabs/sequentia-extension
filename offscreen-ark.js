@@ -225,18 +225,20 @@ async function utxos(lim, check = () => {}) {
 function drain(sel, changeNext, check = () => {}) {
   check();
   const node = keys();
-  return async (address, sats) => {
+  return async (address, sats, opts = null) => {
     check();
-    const conf = sel.filter((u) => u.confirmed);
+    const conf = (opts && Array.isArray(opts.utxos) ? opts.utxos : sel).filter((u) => u && u.confirmed);
     if (!conf.length) throw new Error('no confirmed BTC to move');
     const inSum = conf.reduce((n, u) => n + u.value, 0n);
-    const fee = BigInt(Math.ceil((10.75 + 68 * conf.length + 31 * 2 + 12) * BTC_FEERATE));
+    const feeFor = (nout) => BigInt(Math.ceil((10.75 + 68 * conf.length + 31 * nout + 12) * BTC_FEERATE));
     const tx = new btc.Transaction();
     for (const u of conf) tx.addInput({ txid: u.txid, index: u.vout, witnessUtxo: { script: u.script, amount: u.value } });
     tx.addOutputAddress(address, BigInt(sats), btc.TEST_NETWORK);
-    const change = inSum - BigInt(sats) - fee;
+    const change = inSum - BigInt(sats) - feeFor(2);
+    const reserve = opts && opts.reserve != null ? BigInt(opts.reserve) : 0n;
+    if (reserve > 0n && (change < reserve || change <= BTC_DUST)) throw new Error('not enough BTC for the move, its fee, and exit reserve');
     if (change > BTC_DUST) tx.addOutputAddress(btc.p2wpkh(node(true, changeNext).publicKey, btc.TEST_NETWORK).address, change, btc.TEST_NETWORK);
-    else if (inSum <= BigInt(sats)) throw new Error('not enough BTC for the move and its fee');
+    else if (inSum - BigInt(sats) < feeFor(1)) throw new Error('not enough BTC for the move and its fee');
     const psbt = tx.toPSBT(0);
     const privs = [], seen = new Set();
     for (const u of conf) { const k = [...u.priv].join(','); if (!seen.has(k)) { seen.add(k); privs.push(u.priv); } }
