@@ -628,6 +628,74 @@ test('an approval that comes too late signs nothing', async () => {
   }
 });
 
+// The payloads of the same request made at each of these times, as the provider builds them, caught
+// on their way to confirm.
+async function heldAt(w, method, times) {
+  const start = w.clock, held = [];
+  const backend = { [method]: { prepare: w.hooks[method].prepare, confirm: async (p) => { held.push(p); throw new Error('held'); } } };
+  const provider = createSeqdexProvider({ ...w.providerDeps, backend });
+  for (const ms of times) {
+    w.clock = start + ms;
+    await assert.rejects(provider.request(SITE, method, ASKS[method]), failed);
+  }
+  assert.equal(held.length, times.length);
+  return held;
+}
+
+test('the same terms prepared again do not make the first approval last longer', async () => {
+  assert.equal(QUOTE_MS, 150_000);
+  for (const method of SIGNS) {
+    const w = walletFor(method), start = w.clock;
+    // One quote with prices that are fresh enough both times.
+    w.tamper = (q) => q.oracle ? { ...q, oracle: oracle({ time: TIME + 60 }) } : q;
+    const [first, second] = await heldAt(w, method, [0, 140_000]);
+    assert.deepEqual([first.params, first.review], [second.params, second.review], 'the same terms');
+    assert.notEqual(first.commitment, second.commitment);
+    w.clock = start + 160_000;
+    await assert.rejects(w.hooks[method].confirm(first), { ...mismatch, message: 'the quote expired' });
+    assert.deepEqual(w.calls, [], 'nothing was signed for the expired approval');
+    await w.hooks[method].confirm(second);
+    const signed = w.kinds();
+    assert.equal(signed.filter((k) => k === 'commit').length, 1, method);
+    for (const used of [first, second]) await assert.rejects(w.hooks[method].confirm(used), { ...mismatch, message: 'no such quote' });
+    assert.deepEqual(w.kinds(), signed, 'neither signs again');
+  }
+});
+
+test('the same quote approved twice in time is signed once', async () => {
+  for (const method of SIGNS) {
+    // One after the other, and the second already waiting for its turn.
+    for (const together of [false, true]) {
+      const w = walletFor(method);
+      const [first, second] = await heldAt(w, method, [0, 1000]);
+      const one = w.hooks[method].confirm(first);
+      if (!together) await one;
+      const two = w.hooks[method].confirm(second);
+      await Promise.all([one, assert.rejects(two, { ...mismatch, message: 'no such quote' })]);
+      assert.equal(w.kinds().filter((k) => k === 'commit').length, 1, method);
+    }
+  }
+});
+
+test('what is unavailable after the approval says so, until the signing begins', async () => {
+  const gone = () => { throw Object.assign(new Error(PSET), unavailable); };
+  for (const method of PERPS.filter((m) => SIGNS.includes(m))) {
+    const w = walletFor(method), [payload] = await heldAt(w, method, [0]);
+    w.deps.perp.policy = async () => gone();
+    await assert.rejects(w.hooks[method].confirm(payload), unavailable, method);
+    assert.deepEqual(w.calls, [], method);
+    // Through the provider: its own words, nothing of the adapter's.
+    const p = walletFor(method);
+    p.during = () => { p.deps.perp.policy = async () => gone(); return true; };
+    await assert.rejects(p.ask(method), { ...unavailable, message: 'This operation is unavailable in this wallet.' }, method);
+    assert.deepEqual(p.calls, [], method);
+    // Once a signature may have been made, nobody can tell.
+    const s = walletFor(method);
+    s.deps.perp[COSIGNED.includes(method) ? 'cosign' : 'commit'] = async ({ live }) => { live(); gone(); };
+    await assert.rejects(s.ask(method), { ...failed, message: /Check your wallet/ }, method);
+  }
+});
+
 test('a wallet locked or changed during the approval signs nothing', async () => {
   for (const method of SIGNS) {
     for (const next of [null, undefined, '', 'wallet-1/unlock-2', 'wallet-2/unlock-1']) {

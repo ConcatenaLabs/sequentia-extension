@@ -50,7 +50,8 @@
 // another one opened or the quote expired. An answer given without having called it is refused,
 // except the commit of a step, which signs nothing. A method whose deps are missing gets no hook, so
 // the provider never advertises it. Every answer that is checked here is JSON data: an undefined
-// field, `ok: false` or an `error` refuses it.
+// field, `ok: false` or an `error` refuses it. An adapter that cannot serve for now throws an error
+// with the code SEQDEX_UNAVAILABLE, which reaches the provider as it is before the signing begins.
 import { sha256 } from '../vendor/btc.js';
 import { bytesToHex } from './util.js';
 import { makeCodedError } from './staking-provider.js';
@@ -71,6 +72,7 @@ const SWAP_STATES = ['pending', 'settled'];
 const mismatch = (why) => makeCodedError('SEQDEX_MISMATCH', why);
 const failed = (why) => makeCodedError('SEQDEX_FAILED', why);
 const unavailable = (why) => makeCodedError('SEQDEX_UNAVAILABLE', why);
+const isUnavailable = (e) => e?.code === 'SEQDEX_UNAVAILABLE';
 function need(ok, why) { if (!ok) throw mismatch(why); }
 
 // Plain data, every field read once, frozen: nothing a getter or a later write could change
@@ -376,7 +378,10 @@ export function createSeqdexHooks(deps) {
 
   const buildVault = (method, build) => async ({ origin, params, quote, at }) => {
     const policy = await readPolicy(), vault = await readVault(origin, policy);
-    if ((method === 'openPerpAccount') !== (vault === null)) throw unavailable(vault ? 'this site has a vault already' : 'this site has no vault');
+    // With a quote in hand this is the check after the approval: the vault came or went meanwhile.
+    if ((method === 'openPerpAccount') !== (vault === null)) {
+      throw (quote ? mismatch : unavailable)(vault ? 'this site has a vault already' : 'this site has no vault');
+    }
     const ctx = { origin, params, at, policy, vault };
     ctx.quote = quote ?? await take(() => perp.quote({ method, params, vault }));
     return { ...await build(ctx), quote: ctx.quote };
@@ -437,13 +442,16 @@ export function createSeqdexHooks(deps) {
       return { origin: intent.origin, params: snapshot(normalize(method, intent.params)) };
     }
     // A builder's figures have to make an approval before one is ever shown. `digest` is the
-    // provider's for exactly that approval, so confirm knows it from any other.
-    function finish(origin, params, built) {
+    // provider's for exactly that approval, so confirm knows it from any other. `id` is of one
+    // preparation alone: the same terms prepared again are another commitment, with an expiry of its
+    // own. `terms` is what the two have in common.
+    function finish(id, origin, params, built) {
       const review = snapshot(built.review), operation = snapshot(built.operation);
-      const commitment = hash(['seqdex-hooks/1', origin, method, params, review, operation]);
+      const terms = hash([origin, method, params, review, operation]);
+      const commitment = hash(['seqdex-hooks/1', id, terms]);
       let display;
       try { display = approvalDisplay(origin, method, params, review); } catch (e) { throw mismatch(e.message); }
-      return { review, operation, commitment, digest: hash([{ origin, method, params, review, commitment }, display]) };
+      return { review, operation, terms, commitment, digest: hash([{ origin, method, params, review, commitment }, display]) };
     }
     function checkStill(rec) {
       need(signedIn() === rec.session, 'the wallet changed');
@@ -455,10 +463,11 @@ export function createSeqdexHooks(deps) {
       const held = signedIn(), at = now();
       const { origin, params } = readIntent(raw);
       const built = await build({ origin, params, at });
-      const { review, commitment, digest } = finish(origin, params, built);
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+      const { review, terms, commitment, digest } = finish(id, origin, params, built);
       const ends = built.quote.expires_at;
       need(ends === undefined || Number.isSafeInteger(ends), 'unreadable quote expiry');
-      const rec = { method, origin, params, review, digest, quote: built.quote, session: held, at, expires: Math.min(at + ttlMs, ends ?? Infinity) };
+      const rec = { id, terms, method, origin, params, review, digest, quote: built.quote, session: held, at, expires: Math.min(at + ttlMs, ends ?? Infinity) };
       checkStill(rec);
       for (const [k, r] of pending) if (now() >= r.expires) pending.delete(k);
       pending.set(commitment, rec);
@@ -467,20 +476,22 @@ export function createSeqdexHooks(deps) {
 
     async function signApproved(said, rec) {
       let operation;
-      // Nothing is signed in here, so every refusal says so.
+      // Nothing is signed in here. Every refusal says so, except that what is unavailable stays that.
       try {
         need(rec && rec.method === method, 'no such quote');
         const { origin, params } = readIntent(said);
         need(origin === rec.origin && same(params, rec.params) && same(said.review, rec.review), 'the approval is for other terms');
         need(said.digest === rec.digest, 'the approval showed something else');
         checkStill(rec);
-        const again = finish(origin, params, await build({ origin, params, at: rec.at, quote: rec.quote }));
+        const again = finish(rec.id, origin, params, await build({ origin, params, at: rec.at, quote: rec.quote }));
         need(again.commitment === said.commitment, 'the operation changed');
         operation = again.operation;
         checkStill(rec);
       } catch (e) {
-        throw mismatch(e?.message || 'unreadable approval');
+        throw isUnavailable(e) ? e : mismatch(e?.message || 'unreadable approval');
       }
+      // The same quote prepared more than once is still one quote: the other approvals of it end here.
+      for (const [k, r] of pending) if (r.terms === rec.terms) pending.delete(k);
       // From here on only the guard's own refusal, before it first let a signature through, can
       // promise that nothing was signed.
       let passed = false, refusal = null;
@@ -502,13 +513,17 @@ export function createSeqdexHooks(deps) {
     }
 
     async function confirm(raw) {
-      let said, rec;
+      let said, commitment;
       try {
         said = snapshot(raw);
-        rec = pending.get(said.commitment);
+        ({ commitment } = said);
       } catch { throw mismatch('unreadable approval'); }
-      pending.delete(said.commitment);   // a quote is used once, whatever comes of it
-      return inTurn(() => signApproved(said, rec));
+      // Looked up only in its turn, so that the approval before it can have ended this one.
+      return inTurn(() => {
+        const rec = pending.get(commitment);
+        pending.delete(commitment);   // an approval is used once, whatever comes of it
+        return signApproved(said, rec);
+      });
     }
     return Object.freeze({ prepare, confirm });
   }
