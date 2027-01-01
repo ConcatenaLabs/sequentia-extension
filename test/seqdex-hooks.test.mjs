@@ -784,6 +784,11 @@ test('a quote is read once too: a getter cannot show one fee and sign another', 
     odd.tamper = (q) => ({ ...q, transaction: { ...q.transaction, memo } });
     await reason(odd, 'exitPerpAccount', /expected (plain data|a plain object|whole numbers)/);
   }
+  for (const [length, why] of [[4096, null], [4097, /too many entries/]]) {
+    const long = wallet();
+    long.tamper = (q) => ({ ...q, transaction: { ...q.transaction, memo: Array(length).fill(0) } });
+    if (why) await reason(long, 'exitPerpAccount', why); else await long.ask('exitPerpAccount');
+  }
   for (const no of [{ ok: false }, { error: PSET }]) {
     const refusing = wallet();
     refusing.tamper = (q) => ({ ...q, ...no });
