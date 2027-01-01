@@ -26,6 +26,7 @@ import * as leafTrade from './leaf-trade.js';
 import * as leafSwap from './leaf-swap.js';
 import * as leafResting from './leaf-resting.js';
 import * as siteTrade from './site-trade.js';
+import { createSeqdexProvider } from './seqdex-provider.js';
 import { ORDER_FEATURES } from './market-plan.js';
 import { requestApproval } from './approvals.js';
 import { approvalLines } from './psetscope.js';
@@ -75,6 +76,16 @@ async function requireConnected(origin) {
 async function ensureOpenOrThrow() {
   if (!(await engine.ensureOpen())) throw new Error('the wallet is locked');
 }
+
+// Only advertise operations backed by a configured wallet implementation.
+const seqdex = createSeqdexProvider({
+  backend: engine.seqdex,
+  requireConnected,
+  unlocked: async () => !!(await sessionMnemonic()),
+  ensureOpen: ensureOpenOrThrow,
+  walletGen: engine.getWalletGen,
+  requestApproval,
+});
 
 // An asset and an amount of it, as the leaf approvals show them.
 function leafAsset(hex) {
@@ -192,7 +203,7 @@ export async function handleDappRequest(origin, method, params = {}) {
           'signContractSpend', 'getContractKey', 'signContractStatement', 'getWalletMode', 'getLeafBalances', 'getLeafAddress', 'requestLeafReceive', 'sendLeaves',
           'boardLeaves', 'exitLeaf', 'getLeafOperator', 'takeOrder', 'getLeafTakes', 'placeOrderFromLeaves', 'getLeafOrders',
           'leafSwapOffer', 'leafSwapAccept', 'leafSwapComplete', 'getLeafSwaps', 'leafSwapCancel',
-          'restOrder', 'fillRestingOrder', 'cancelRestingOrder', 'getRestingOrders'],
+          'restOrder', 'fillRestingOrder', 'cancelRestingOrder', 'getRestingOrders', ...seqdex.methods],
         // What this build can do beyond the method names, for sites that have
         // to know before they build something: 'pset-site-built' means
         // signPset fills in this wallet's key origins itself, so a PSET a site
@@ -215,7 +226,7 @@ export async function handleDappRequest(origin, method, params = {}) {
         // getBalances answers `total` and `arriving` (and `by_place` in developer mode).
         // ORDER_FEATURES name placeOrder's limit options (post only, rest: false, min_fill,
         // take_back_after), served in either mode.
-        features: ['sign-message', 'pset-site-built', 'pset-sighash', 'contract-spend', 'leaves', 'leaf-orders', 'leaf-swaps', 'resting-orders', 'orders', 'balances-total', ...ORDER_FEATURES],
+        features: ['sign-message', 'pset-site-built', 'pset-sighash', 'contract-spend', 'leaves', 'leaf-orders', 'leaf-swaps', 'resting-orders', 'orders', 'balances-total', ...ORDER_FEATURES, ...seqdex.features],
         events: ['accountsChanged', 'disconnect', 'modeChanged', 'leafArrived', 'leafSyncDue', 'leafTake', 'dexProgress', 'dexJobDone'],
       };
 
@@ -300,6 +311,17 @@ export async function handleDappRequest(origin, method, params = {}) {
       const b = await engine.balances();
       return await ln.channelsSerialized(Object.keys(b.seq));
     }
+
+    case 'dexFillPayLock':
+    case 'dexSwapConfidentialBtc':
+    case 'getFeeCreditStatus':
+    case 'getPerpAccount':
+    case 'openPerpAccount':
+    case 'placePerpOrder':
+    case 'splicePerpAccount':
+    case 'pledgePerpBtc':
+    case 'exitPerpAccount':
+      return seqdex.request(origin, method, params);
 
     case 'dexFillOnchain': {
       // Fill a resting same-chain (or confidential-book) order. The wallet

@@ -578,6 +578,146 @@ outcome is still `dexJobResult`'s:
 - `dexJobDone` — `{ job }` when that job has finished; read its outcome with
   `dexJobResult({ jobId: job })`.
 
+## SeqDEX Bitcoin fills and perpetuals
+
+Check `getCapabilities()` first. The wallet lists each method only when its
+backend is configured. The current extension package has no backend for these
+operations. Existing on-chain and Lightning methods keep their usual behavior.
+
+| Feature | Methods |
+|---|---|
+| `paylock` | `dexFillPayLock` for interactive and covenant fills |
+| `confidential-btc` | `dexSwapConfidentialBtc` |
+| `fee-credit` | `getFeeCreditStatus` |
+| `perp-vault` | `getPerpAccount`, `openPerpAccount`, `placePerpOrder`, `splicePerpAccount`, `pledgePerpBtc`, `exitPerpAccount` together |
+| `perp-btc-pairs` | `placePerpOrder` with atomic BTC cross-pairs |
+
+Every call here requires prior `connect` and an unlocked wallet, including
+the two silent reads. Use decimal integer strings for amounts, sizes and
+prices, without signs or leading zeros. Amounts to move must be positive.
+Sequentia asset ids are 64 hex characters. Only the fields listed here are
+accepted. The site supplies neither transaction data nor approval text.
+
+Each change requires a separate approval. The wallet independently checks
+the offer or current vault and computes the terms before opening the window.
+The digest covers the origin, method, normalized request, wallet quote,
+commitment to the complete operation and displayed facts. Confirmation
+requires the same wallet, connection and digest. The engine must check the
+commitment against the operation again before signing.
+
+Errors carry `code` when available. `INVALID_PARAMS` means the request was
+malformed. `SEQDEX_UNAVAILABLE` means the wallet lacks a configured backend.
+`SEQDEX_MISMATCH` means a quote, wallet or approval differed from the
+expected terms. `SEQDEX_FAILED` means verification failed or the wallet
+could not confirm the outcome. In the latter case check the wallet before
+retrying. Rejecting the approval returns `the user rejected the request`.
+
+### `dexFillPayLock({ base, quote, offerId, side, takeBase, paylock | paylock_covenant })`
+
+Fill a Bitcoin testnet4 order for a Sequentia asset. Use its id as `base`,
+`'BTC'` as `quote`, the relay's `offerId` (1 to 128 letters, digits, hyphens
+or underscores), `'buy'` or `'sell'` of the base as `side`, and the net base
+amount in atoms as `takeBase`. Give exactly one set of expected terms.
+
+- `paylock: { priceSat, feeMode }` names an interactive offer. `priceSat` is
+  the total price in satoshis. `PREPAID_CREDIT` burns that many BtcFeeCredit
+  atoms from escrow on claim. `SEQ_DRIP` pays stakers from the locked asset.
+- `paylock_covenant: { priceSat, feeMode, priceSatNum, priceSatDen, minLot, bond: { asset, atoms } }`
+  reserves a resting order to buy the base. The total price is
+  `ceil(takeBase * priceSatNum / priceSatDen)`. The minimum lot must be at
+  least two atoms and cost at least 546 sats. Claiming returns the Sequentia
+  reservation bond. A refund forfeits it to the seller.
+
+The approval shows both payments, network and settlement fees, the bond
+when applicable and Bitcoin heights. The cancellation lock time is two
+blocks before the target. A later payment can still settle. The emergency
+refund opens 288 blocks after the target. Returns `{ swapId, state }` with
+state `'pending'` or `'settled'`.
+
+### `dexSwapConfidentialBtc({ base, quote, offerId, side, takeBase, paylock })`
+
+Uses the interactive terms and result above. Requires `PREPAID_CREDIT`.
+The wallet must verify the unsupervised asset, confidential amounts and
+credit escrow. The approval shows the unblinded amounts and warns that
+the Bitcoin payment is public and the credit burn reveals the BTC price.
+
+### `getFeeCreditStatus({ asset })`
+
+Silent. Use a Sequentia asset id for FeeCredit or `'BTC'` for BtcFeeCredit.
+Returns `{ asset, creditAsset, availableAtoms, lockedAtoms }` with the credit
+asset id and two nonnegative balances in credit atoms.
+
+### `getPerpAccount()`
+
+Silent. Returns the active cross-margin vault for this site in SeqDEX units.
+
+```js
+{ settle: { ticker, decimals, balance }, realized_pnl_usd,
+  collateral: [{ market_id, balance, init_bps, maint_bps }],
+  btc_pledge: { sats, credit_active } | null,
+  positions: [{ market_id, size, entry_price, entry_funding }] }
+```
+
+Settlement balances use 6 or 8 decimals. Position sizes are signed base
+atoms. USD prices and profit or loss use 8 decimals. Funding uses signed
+units of 1/2^32 of a USD price atom.
+
+### `openPerpAccount({ asset, amount })`
+
+Deposit settlement collateral into a new cross-margin vault at funding
+epoch and state sequence zero. The approval shows the deposit, available
+margin, fee and vault id. Returns `{ txid }`.
+
+### `placePerpOrder({ market_id, side, type, size, priced_in, price, price_decimals, rest, reduce_only, leverage })`
+
+Sign one fully quoted state step. For example, buy one ETH priced in BTC.
+
+```js
+await window.sequentia.request({ method: 'placePerpOrder', params: {
+  market_id: 1, side: 'buy', type: 'market', size: '100000000',
+  priced_in: 'BTC', price: '31000000000', price_decimals: 12,
+  rest: false, reduce_only: false, leverage: 10,
+} });
+```
+
+Use the SeqDEX catalog's numeric `market_id` (0 through 24), integer
+`leverage`, positive base-atom `size`, and `side` of `'buy'` or `'sell'`.
+`price` is the worst acceptable price for `'market'` or the limit for
+`'limit'`. Use 8 price decimals for `'USD'` and 12 for `'BTC'`.
+`rest` and `reduce_only` are booleans. Only limits may request `rest`.
+This method accepts only an immediate full fill, even for a limit that
+could rest. It grants no authority for future fills.
+
+For `'BTC'`, use a nonzero market id. One signature covers the underlying
+USD leg and the opposite BTC-USD hedge in a single atomic transition.
+The hedge rounds to the nearest satoshi, ties away from zero. The approval
+shows both prices, changes to both positions, USD and BTC notionals,
+leverage, margin and one fee on the larger taker notional. A maker leg
+contributes zero. Both legs must reduce their positions for `reduce_only`.
+A full reduce-only close may unwind the original BTC position after the
+price ratio has changed. The approval calls out that difference.
+Returns `{ filled, state_seq }` with the base atoms and new sequence as strings.
+
+### `splicePerpAccount({ direction, asset, amount })`
+
+Use `'deposit'` or `'withdraw'` to change Sequentia collateral. Approval
+shows the amount, margin, fee and next funding epoch. The previous epoch
+remains enforceable until confirmation. Returns `{ txid }`.
+
+### `pledgePerpBtc({ sats })`
+
+Lock at least 50,000 sats on Bitcoin as collateral. The approval shows
+the BTC amount, USD value, fees, margin, credit expiry, seizure cutoff
+and reclaim height. Losses can consume the pledge. Without an early
+release the wait is 4,320 to 4,608 Bitcoin blocks. Returns `{ txid }`.
+
+### `exitPerpAccount()`
+
+Start a unilateral exit with the latest co-signed state. Returns `{ txid }`
+for initiation. The approval shows the exposure, margin, fee and initial
+120 Sequentia block wait. A higher state can restart the contest and
+settlement can take longer. The payout depends on settlement prices.
+
 ## OpenAMP account methods
 
 The wallet holds OpenAMP restricted assets in an enclave account derived at
